@@ -51,6 +51,7 @@ import { ApprovalCard } from './ApprovalCard'
 import { BrowserPanel } from './BrowserPanel'
 import { DocumentPanel } from './DocumentPanel'
 import { MessageView } from './ChatContent'
+import { SubagentPanel } from './SubagentPanel'
 import { isExternalLink, resolveDocumentPath, type LinkAction, type LinkActionContext } from './links'
 import { buildConversationGroups } from './conversation-groups'
 import { UsageDashboard } from './UsageDashboard'
@@ -599,6 +600,7 @@ function WorkspaceApp() {
   const [documentPreview, setDocumentPreview] = useState<DocumentPreview | null>(null)
   const [documentLoading, setDocumentLoading] = useState(false)
   const [documentError, setDocumentError] = useState('')
+  const [selectedSubagentId, setSelectedSubagentId] = useState<string | null>(null)
   const [view, setView] = useState<'chat' | 'imports' | 'usage'>('chat')
   const [detection, setDetection] = useState<CodexDetection | null>(null)
   const [detecting, setDetecting] = useState(false)
@@ -629,12 +631,17 @@ function WorkspaceApp() {
   const running = snapshot?.runningConversationIds.includes(conversation?.id || '') || false
   const approval = snapshot?.approvals.find((item) => item.conversationId === conversation?.id) || null
   const activeWorkspace = snapshot?.workspaces.find((item) => item.id === snapshot?.settings.activeWorkspaceId)
+  const selectedSubagent = snapshot?.subagents.find((item) => item.id === selectedSubagentId) || null
   const conversations = snapshot?.conversations || []
   const existingGroups = useMemo(() => [...new Set(conversations.map((conversation) => conversation.groupName).filter((name): name is string => Boolean(name)))].sort((a, b) => a.localeCompare(b, 'zh-CN')), [conversations])
 
   useEffect(() => {
     setSelectedIds((current) => current.filter((id) => conversations.some((conversation) => conversation.id === id)))
   }, [conversations])
+
+  useEffect(() => {
+    if (selectedSubagentId && !selectedSubagent) setSelectedSubagentId(null)
+  }, [selectedSubagentId, selectedSubagent])
 
   useEffect(() => setPendingFiles([]), [conversation?.id])
 
@@ -683,6 +690,12 @@ function WorkspaceApp() {
     setDocumentLoading(false)
     setDocumentError('')
   }, [])
+
+  const openSubagent = useCallback((conversationId: string) => {
+    closeDocument()
+    setBrowserOpen(false)
+    setSelectedSubagentId(conversationId)
+  }, [closeDocument])
 
   const openLink = useCallback((href: string, baseDirectory = '') => {
     if (isExternalLink(href)) {
@@ -1120,7 +1133,7 @@ function WorkspaceApp() {
             </div>
           </div>
           <div className="header-actions">
-            <Tooltip title="内置浏览器"><Button type="text" icon={<GlobalOutlined />} aria-label="打开内置浏览器" aria-pressed={browserOpen} className={browserOpen ? 'active' : ''} onClick={() => { closeDocument(); setBrowserOpen(true) }} /></Tooltip>
+            <Tooltip title="内置浏览器"><Button type="text" icon={<GlobalOutlined />} aria-label="打开内置浏览器" aria-pressed={browserOpen} className={browserOpen ? 'active' : ''} onClick={() => { closeDocument(); setSelectedSubagentId(null); setBrowserOpen(true) }} /></Tooltip>
             <Tooltip title="设置（⌘,）"><Button type="text" icon={<SettingOutlined />} aria-label="设置" onClick={() => setSettingsOpen(true)} /></Tooltip>
           </div>
         </header>
@@ -1158,7 +1171,7 @@ function WorkspaceApp() {
                   onCopy={() => void execute(() => navigator.clipboard.writeText(item.text), '插话已复制')}
                   onCancel={() => cancelQueuedMessage(conversation.id, item.id)}
                 />
-              ) : <MessageView key={item.id} message={item} onOpenLink={(href) => openLink(href, activeWorkspace?.path || '')} baseDirectory={activeWorkspace?.path || ''} onLinkAction={handleLinkAction} />)}
+              ) : <MessageView key={item.id} message={item} onOpenLink={(href) => openLink(href, activeWorkspace?.path || '')} baseDirectory={activeWorkspace?.path || ''} onLinkAction={handleLinkAction} onOpenSubagent={openSubagent} />)}
               {approval && <ApprovalCard approval={approval} busy={approvalBusy} onRespond={(decision) => {
                 setApprovalBusy(true)
                 void execute(async () => {
@@ -1294,13 +1307,22 @@ function WorkspaceApp() {
           </>
         )}
         {browserOpen && view === 'chat' && <BrowserPanel onClose={() => setBrowserOpen(false)} />}
-        {view === 'chat' && (documentPreview || documentLoading || documentError) && (
+        {view === 'chat' && !selectedSubagent && (documentPreview || documentLoading || documentError) && (
           <DocumentPanel
             document={documentPreview}
             loading={documentLoading}
             error={documentError}
             onClose={closeDocument}
             onOpenLink={(href) => openLink(href, documentPreview?.path.replace(/[^/]+$/, '') || activeWorkspace?.path || '')}
+            onLinkAction={handleLinkAction}
+          />
+        )}
+        {view === 'chat' && selectedSubagent && (
+          <SubagentPanel
+            subagent={selectedSubagent}
+            onClose={() => setSelectedSubagentId(null)}
+            onOpenLink={(href) => openLink(href, activeWorkspace?.path || '')}
+            baseDirectory={activeWorkspace?.path || ''}
             onLinkAction={handleLinkAction}
           />
         )}

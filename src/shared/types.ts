@@ -44,7 +44,8 @@ export type WorkspaceMetadataPatch = {
 
 export type MessageRole = 'user' | 'assistant' | 'system'
 export type ToolStatus = 'running' | 'completed' | 'failed'
-export type RunStepKind = 'thinking' | 'read' | 'search' | 'command' | 'edit' | 'web' | 'tool' | 'message'
+export type RunStepKind = 'thinking' | 'read' | 'search' | 'command' | 'edit' | 'web' | 'tool' | 'message' | 'subagent'
+export type SubagentStatus = 'running' | 'completed' | 'failed' | 'stopped'
 
 export interface RunStep {
   id: string
@@ -56,6 +57,7 @@ export interface RunStep {
   completedAt?: string
   durationMs?: number
   toolName?: string
+  subagentConversationId?: string
 }
 
 export interface ToolCall {
@@ -130,6 +132,17 @@ export type BrowserBounds = {
 
 export type ConversationSource = 'astra' | 'codex'
 
+export type SubagentMetadata = {
+  name: string
+  description: string
+  status: SubagentStatus
+  stepId: string
+  runId?: string
+  parentRunId?: string
+  result?: string
+  error?: string
+}
+
 export type DocumentPreview = {
   name: string
   path: string
@@ -162,6 +175,7 @@ export interface Conversation {
   archivedAt?: string
   sideTask?: boolean
   parentId?: string
+  subagent?: SubagentMetadata
 }
 
 export type ConversationMetadataPatch = {
@@ -257,6 +271,7 @@ export interface DesktopSnapshot {
   models: ModelInfo[]
   workspaces: Workspace[]
   conversations: Conversation[]
+  subagents: Conversation[]
   runningConversationIds: string[]
   approvals: Approval[]
   codexImport: CodexImportSummary | null

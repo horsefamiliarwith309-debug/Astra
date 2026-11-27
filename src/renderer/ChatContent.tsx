@@ -15,6 +15,7 @@ import {
   LoadingOutlined,
   MessageOutlined,
   RightOutlined,
+  RobotOutlined,
   SearchOutlined,
   ToolOutlined,
 } from '@ant-design/icons'
@@ -66,11 +67,34 @@ function StepIcon({ step }: { step: RunStep }) {
     web: <GlobalOutlined />,
     tool: <ToolOutlined />,
     message: <MessageOutlined />,
+    subagent: <RobotOutlined />,
   }
   return <span className="run-step-kind">{icons[step.kind]}</span>
 }
 
-function RunSteps({ steps, streaming }: { steps: NonNullable<ChatMessage['steps']>; streaming: boolean }) {
+function SubagentStep({ step, onOpen }: { step: RunStep; onOpen?: (conversationId: string) => void }) {
+  const conversationId = step.subagentConversationId
+  const status = step.status === 'running' ? '运行中' : step.status === 'failed' ? '失败' : '已完成'
+  return (
+    <button
+      className={`run-step subagent-step subagent-${step.status}`}
+      type="button"
+      disabled={!conversationId || !onOpen}
+      onClick={() => conversationId && onOpen?.(conversationId)}
+      aria-label={`查看子智能体对话：${step.detail || step.title}`}
+    >
+      <StepIcon step={step} />
+      <span className="run-step-copy">
+        <span className="run-step-title">{step.title}{step.durationMs !== undefined && step.status !== 'running' && <span>{formatDuration(step.durationMs)}</span>}</span>
+        {step.detail && <span className="run-step-detail" title={step.detail}>{step.detail}</span>}
+      </span>
+      <span className="subagent-step-state">{status}</span>
+      {conversationId && onOpen && <RightOutlined className="subagent-step-open" />}
+    </button>
+  )
+}
+
+function RunSteps({ steps, streaming, onOpenSubagent }: { steps: NonNullable<ChatMessage['steps']>; streaming: boolean; onOpenSubagent?: (conversationId: string) => void }) {
   const [expanded, setExpanded] = useState(true)
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -96,7 +120,9 @@ function RunSteps({ steps, streaming }: { steps: NonNullable<ChatMessage['steps'
       </button>
       {expanded && (
         <div className="run-steps-body">
-          {steps.map((step) => (
+          {steps.map((step) => step.kind === 'subagent' ? (
+            <SubagentStep key={step.id} step={step} onOpen={onOpenSubagent} />
+          ) : (
             <div className={`run-step run-step-${step.status}`} key={step.id}>
               <StepIcon step={step} />
               <div className="run-step-copy">
@@ -138,7 +164,7 @@ function MessageActions({ text }: { text: string }) {
   )
 }
 
-export function MessageView({ message, onOpenLink, baseDirectory, onLinkAction }: { message: ChatMessage; onOpenLink: (href: string) => void; baseDirectory: string; onLinkAction: (action: LinkAction, context: LinkActionContext) => void }) {
+export function MessageView({ message, onOpenLink, baseDirectory, onLinkAction, onOpenSubagent, agentName }: { message: ChatMessage; onOpenLink: (href: string) => void; baseDirectory?: string; onLinkAction?: (action: LinkAction, context: LinkActionContext) => void; onOpenSubagent?: (conversationId: string) => void; agentName?: string }) {
   const { message: antMessage } = AntApp.useApp()
   if (message.role === 'system') {
     return (
@@ -173,9 +199,9 @@ export function MessageView({ message, onOpenLink, baseDirectory, onLinkAction }
     <article className="assistant-message">
       <div className="assistant-avatar"><AstraMark size={19} /></div>
       <div className="assistant-body">
-        <div className="assistant-name">Astra</div>
+        <div className="assistant-name">{agentName || 'Astra'}</div>
         {message.steps && message.steps.length > 0 ? (
-          <RunSteps steps={message.steps} streaming={message.status === 'streaming'} />
+          <RunSteps steps={message.steps} streaming={message.status === 'streaming'} onOpenSubagent={onOpenSubagent} />
         ) : message.tools.length > 0 && (
           <div className="tool-list">
             {message.tools.map((tool) => <ToolRow key={tool.id} {...tool} />)}
