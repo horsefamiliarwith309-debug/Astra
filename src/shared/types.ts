@@ -13,6 +13,8 @@ export interface ModelInfo {
   name: string
   description: string
   contextWindow: number
+  maxCompletionTokens: number
+  reasoningEfforts: string[]
   active: boolean
 }
 
@@ -28,6 +30,7 @@ export interface Workspace {
   available?: boolean
   managed?: boolean
   codexSourcePath?: string
+  instructionsEnabled?: boolean
   nameCustomized?: boolean
   pinned?: boolean
   emoji?: string
@@ -38,9 +41,18 @@ export interface Workspace {
 export type WorkspaceMetadataPatch = {
   name?: string
   pinned?: boolean
+  instructionsEnabled?: boolean
   emoji?: string | null
   color?: WorkspaceColor
   shape?: WorkspaceShape
+}
+
+export interface WorkspaceInstructions {
+  path: string
+  workspacePath: string
+  exists: boolean
+  enabled: boolean
+  content: string
 }
 
 export type MessageRole = 'user' | 'assistant' | 'system'
@@ -85,6 +97,21 @@ export type ChatMessage = {
 export type TokenUsage = {
   input: number
   output: number
+}
+
+export type ConversationContextState = {
+  contextWindow: number
+  effectiveInputLimit: number
+  usedTokens?: number
+  estimatedInputTokens?: number
+  estimatedCacheEligibleTokens?: number
+  tokenPressure?: number
+  compactionTier?: string
+  compressionTriggered?: boolean
+  measuredAt?: string
+  lastCompactedAt?: string
+  updatedAt: string
+  includedFiles: string[]
 }
 
 // --------------------------- Chat attachments ------------
@@ -247,6 +274,7 @@ export interface Conversation {
   sourcePath?: string
   astraSnapshotPath?: string
   runtimeId?: string
+  context?: ConversationContextState
   contextSeeded?: boolean
   workspaceContextSeeded?: boolean
   references?: ConversationReference[]
@@ -360,6 +388,7 @@ export interface DesktopSnapshot {
   codexImport: CodexImportSummary | null
   settings: {
     model: string
+    reasoningEffort?: string
     permissionMode: PermissionMode
     activeWorkspaceId: string
     activeConversationId: string | null
@@ -372,6 +401,8 @@ export type DesktopApi = {
   addWorkspace(path: string): Promise<Workspace>
   createWorkspace(name: string): Promise<Workspace>
   updateWorkspace(id: string, input: WorkspaceMetadataPatch): Promise<Workspace>
+  getWorkspaceInstructions(id: string): Promise<WorkspaceInstructions>
+  saveWorkspaceInstructions(id: string, input: { content?: string; enabled?: boolean }): Promise<WorkspaceInstructions>
   archiveWorkspace(id: string): Promise<number>
   getExternalCapabilities(): Promise<ExternalCapabilities>
   configureWechatMcp(token: string): Promise<ExternalCapabilities>
@@ -399,6 +430,7 @@ export type DesktopApi = {
   deleteConversations(ids: string[]): Promise<void>
   deleteConversation(id: string): Promise<void>
   startSideTask(id: string): Promise<Conversation>
+  compactConversation(id: string): Promise<void>
   sendMessage(text: string, files?: FileAttachmentInput[]): Promise<void>
   updateQueuedMessage(conversationId: string, messageId: string, text: string): Promise<void>
   cancelQueuedMessage(conversationId: string, messageId: string): Promise<void>

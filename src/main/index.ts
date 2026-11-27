@@ -15,6 +15,8 @@ import { canRestartUnrestorableThread, codexContinuationPrompt, findEmptyConvers
 import { BrowserManager } from './browser'
 import { readDocumentPreview, resolveDocumentFile } from './document-preview'
 import { copyWorkspaceDocument, documentOpenCommand, readWorkspaceDocumentContent } from './document-actions'
+import { readWorkspaceInstructions, saveWorkspaceInstructions } from './workspace-instructions'
+import { applyModelContextChange, mergeRuntimeContext, parseRuntimeFeedbackContext, seedConversationContext } from './runtime-context'
 import { configureWechatMcp, getExternalCapabilities, removeMcpServer, testMcpServer } from './mcp'
 import { completeMessageStep, completeRunningSteps, completeToolStep, startMessageStep, startToolStep, updateThinkingStep } from './run-steps'
 import { applySubagentInspection, applySubagentStatusToParentStep, isSubagentControlAction, linkSubagentStep, messagesForRun, parseAstraSessionInspection } from './subagents'
@@ -262,7 +264,9 @@ async function startProcess(workspace: Workspace): Promise<AstraProcess> {
   if (workspace.available === false) throw new Error(`项目目录不存在：${workspace.path}`)
   const data = await store.load()
   await mkdir(attachmentRoot(), { recursive: true })
-  const current = new AstraProcess(executable, workspace.path, data.settings.model, undefined, [attachmentRoot()])
+  const current = new AstraProcess(executable, workspace.path, data.settings.model, undefined, [attachmentRoot()], {
+    instructionsEnabled: workspace.instructionsEnabled !== false,
+  })
   try {
     await current.start()
     liveProcesses.add(current)
@@ -536,6 +540,8 @@ async function handleNotification(conversationId: string, current: AstraProcess,
   } else if (method === 'turn/runtimeFeedback') {
     const feedback = params.runtimeFeedback as { identity?: { run_id?: string } } | undefined
     if (active && typeof feedback?.identity?.run_id === 'string') active.runId = feedback.identity.run_id
+    const measuredContext = parseRuntimeFeedbackContext(params)
+    if (measuredContext) mergeRuntimeContext(conversation, measuredContext)
   } else if (method === 'thread/tokenUsage/updated') {
     const last = (params.tokenUsage as { last?: { inputTokens?: number; outputTokens?: number } })?.last
     const message = streamingMessage(conversation)
@@ -888,6 +894,12 @@ async function startTurn(
           : requestText
     const turnText = withFilePrompt(contextualPrompt, attachments)
     const now = new Date().toISOString()
+    seedConversationContext(
+      conversation,
+      models.find((model) => model.name === data.settings.model),
+      attachments.map((attachment) => attachment.name),
+      new Date(now),
+    )
     if (queuedMessage) {
       pendingUserMessageId = queuedMessage.id
       queuedMessage.status = 'completed'
@@ -938,6 +950,9 @@ async function startTurn(
       const result = await current.request('turn/start', turnParams(bound.threadId, turnText, {
         model: data.settings.model,
         permissionMode: data.settings.permissionMode,
+        reasoningEffort: models.find((model) => model.name === data.settings.model)?.reasoningEfforts.includes(data.settings.reasoningEffort || '')
+          ? data.settings.reasoningEffort
+          : undefined,
       }))
       const id = (result.turn as { id?: string })?.id
       if (!id) throw new Error('Astra did not return a task ID.')
@@ -966,6 +981,41 @@ async function startTurn(
   } finally {
     startingTurns.delete(conversationId)
   }
+}
+
+async function compactConversation(id: string): Promise<void> {
+  await hydrateConversations()
+  const data = await store.load()
+  const conversation = data.conversations.find((item) => item.id === id)
+  if (!conversation) throw new Error('Conversation not found.')
+  if (activeTurns.has(id) || startingTurns.has(id)) throw new Error('请先停止运行中的任务，再手动压缩上下文。')
+  if (conversation.source === 'codex' && !conversation.runtimeId) throw new Error('Codex 导入会话需要先接续一次，才能手动压缩。')
+  if (conversation.resumeUnavailable) throw new Error('这个历史会话只读，无法手动压缩。')
+  if (conversation.messages.length === 0) throw new Error('空会话没有可压缩的上下文。')
+  const workspace = workspaceForConversation(conversation)
+  await runCli(executable, ['session', 'save-continuation', conversation.runtimeId || conversation.id], workspace.path, 120_000)
+  const now = new Date().toISOString()
+  const existing = conversation.context
+  conversation.context = {
+    contextWindow: existing?.contextWindow || 0,
+    effectiveInputLimit: existing?.effectiveInputLimit || 0,
+    includedFiles: [],
+    compressionTriggered: true,
+    lastCompactedAt: now,
+    updatedAt: now,
+  }
+  conversation.messages.push({
+    id: crypto.randomUUID(),
+    role: 'system',
+    text: '上下文已手动压缩。较早细节保留在压缩续接中，后续请求将使用压缩后的当前上下文。',
+    createdAt: now,
+    status: 'completed',
+    tools: [],
+  })
+  conversation.updatedAt = now
+  await persistConversationSnapshot(conversation)
+  await store.save()
+  await broadcast()
 }
 
 async function drainQueuedMessages(conversationId: string): Promise<void> {
@@ -1276,6 +1326,22 @@ function registerIpc(): void {
       await broadcast()
       return data.workspaces.find((item) => item.id === id)!
     },
+    getWorkspaceInstructions: async (id) => {
+      const data = await store.load()
+      const workspace = data.workspaces.find((item) => item.id === id)
+      if (!workspace) throw new Error('工作区不存在。')
+      return readWorkspaceInstructions(workspace)
+    },
+    saveWorkspaceInstructions: async (id, input) => {
+      const data = await store.load()
+      const index = data.workspaces.findIndex((item) => item.id === id)
+      if (index < 0) throw new Error('工作区不存在。')
+      const saved = await saveWorkspaceInstructions(data.workspaces[index], input)
+      data.workspaces[index] = { ...data.workspaces[index], instructionsEnabled: saved.enabled }
+      await store.save()
+      await broadcast()
+      return saved
+    },
     archiveWorkspace: async (id) => {
       const data = await store.load()
       if (!data.workspaces.some((item) => item.id === id)) throw new Error('工作区不存在。')
@@ -1321,9 +1387,13 @@ function registerIpc(): void {
     },
     updateSettings: async (input) => {
       const data = await store.load()
+      if (input.reasoningEffort !== undefined && typeof input.reasoningEffort !== 'string') throw new Error('推理强度无效。')
       data.settings = { ...data.settings, ...input }
       const conversation = activeConversation()
-      if (conversation && (conversation.source !== 'codex' || conversation.runtimeId) && input.model) conversation.model = input.model
+      if (conversation && (conversation.source !== 'codex' || conversation.runtimeId) && input.model) {
+        conversation.model = input.model
+        applyModelContextChange(conversation, models.find((model) => model.name === input.model))
+      }
       await store.save()
       await broadcast()
     },
@@ -1366,6 +1436,7 @@ function registerIpc(): void {
     deleteConversations,
     deleteConversation: (id) => deleteConversations([id]),
     startSideTask,
+    compactConversation,
     sendMessage,
     updateQueuedMessage,
     cancelQueuedMessage,

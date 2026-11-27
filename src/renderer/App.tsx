@@ -34,6 +34,7 @@ import {
   MoreOutlined,
   PushpinOutlined,
   PlusOutlined,
+  PieChartOutlined,
   ReloadOutlined,
   RollbackOutlined,
   SearchOutlined,
@@ -52,6 +53,7 @@ import { VISIBLE_PERMISSION_MODES } from '@shared/types'
 import { AstraMark } from './AstraMark'
 import { ApprovalCard } from './ApprovalCard'
 import { BrowserPanel } from './BrowserPanel'
+import { ContextDrawer } from './ContextDrawer'
 import { DocumentPanel } from './DocumentPanel'
 import { MessageView } from './ChatContent'
 import { SubagentPanel } from './SubagentPanel'
@@ -79,6 +81,12 @@ const permissionLabels: Record<PermissionMode, string> = {
   deny: '禁止工具',
   auto: '自动审批',
   bypass: '完全访问',
+}
+
+function contextPressure(value: number | undefined): number | undefined {
+  if (value === undefined || !Number.isFinite(value)) return undefined
+  const percent = value >= 0 && value <= 1 ? value * 100 : value
+  return percent > 0 && percent < 10 ? Number(percent.toFixed(1)) : Math.round(percent)
 }
 
 const permissionDescriptions: Record<PermissionMode, string> = {
@@ -617,6 +625,8 @@ function WorkspaceApp() {
   const [detection, setDetection] = useState<CodexDetection | null>(null)
   const [detecting, setDetecting] = useState(false)
   const [codexImporting, setCodexImporting] = useState(false)
+  const [contextOpen, setContextOpen] = useState(false)
+  const [compacting, setCompacting] = useState(false)
   const [approvalBusy, setApprovalBusy] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
   const followLatestRef = useRef(true)
@@ -643,6 +653,14 @@ function WorkspaceApp() {
   const running = snapshot?.runningConversationIds.includes(conversation?.id || '') || false
   const approval = snapshot?.approvals.find((item) => item.conversationId === conversation?.id) || null
   const activeWorkspace = snapshot?.workspaces.find((item) => item.id === snapshot?.settings.activeWorkspaceId)
+  const activeModel = snapshot?.models.find((item) => item.name === snapshot.settings.model)
+  const conversationContext = conversation?.context
+  const contextPressurePercent = contextPressure(
+    conversationContext?.tokenPressure
+      ?? (conversationContext?.usedTokens !== undefined && conversationContext?.effectiveInputLimit
+        ? conversationContext.usedTokens / conversationContext.effectiveInputLimit * 100
+        : undefined),
+  )
   const selectedSubagent = snapshot?.subagents.find((item) => item.id === selectedSubagentId) || null
   const conversations = snapshot?.conversations || []
   const existingGroups = useMemo(() => [...new Set(conversations.map((conversation) => conversation.groupName).filter((name): name is string => Boolean(name)))].sort((a, b) => a.localeCompare(b, 'zh-CN')), [conversations])
@@ -1155,6 +1173,25 @@ function WorkspaceApp() {
             </div>
           </div>
           <div className="header-actions">
+            <Tooltip title="实时上下文管理">
+              <Button
+                type="text"
+                icon={<PieChartOutlined />}
+                aria-label="打开实时上下文管理"
+                aria-expanded={contextOpen}
+                className={`header-context-button ${contextPressurePercent !== undefined ? 'has-value' : ''}`}
+                onClick={() => {
+                  closeDocument()
+                  setBrowserOpen(false)
+                  setSelectedSubagentId(null)
+                  setContextOpen(true)
+                }}
+              >
+                <span className="header-context-copy">
+                  上下文 {contextPressurePercent === undefined ? '未知' : `${contextPressurePercent}%`}
+                </span>
+              </Button>
+            </Tooltip>
             <Tooltip title="内置浏览器"><Button type="text" icon={<GlobalOutlined />} aria-label="打开内置浏览器" aria-pressed={browserOpen} className={browserOpen ? 'active' : ''} onClick={() => { closeDocument(); setSelectedSubagentId(null); setBrowserOpen(true) }} /></Tooltip>
             <Tooltip title="设置（⌘,）"><Button type="text" icon={<SettingOutlined />} aria-label="设置" onClick={() => setSettingsOpen(true)} /></Tooltip>
           </div>
@@ -1360,6 +1397,30 @@ function WorkspaceApp() {
             onOpenLink={(href) => openLink(href, activeWorkspace?.path || '')}
             baseDirectory={activeWorkspace?.path || ''}
             onLinkAction={handleLinkAction}
+          />
+        )}
+        {view === 'chat' && (
+          <ContextDrawer
+            open={contextOpen}
+            onClose={() => setContextOpen(false)}
+            conversation={conversation}
+            workspace={activeWorkspace}
+            model={activeModel}
+            reasoningEffort={snapshot.settings.reasoningEffort}
+            running={running}
+            compacting={compacting}
+            onReasoningEffortChange={(value) => void execute(
+              () => window.astraDesktop.updateSettings({ reasoningEffort: value }),
+              value ? '推理强度已更新，下一次请求生效' : '已恢复模型默认推理强度',
+            )}
+            onCompact={() => {
+              if (!conversation) return
+              setCompacting(true)
+              void execute(
+                () => window.astraDesktop.compactConversation(conversation.id),
+                '上下文已手动压缩',
+              ).finally(() => setCompacting(false))
+            }}
           />
         )}
       </main>
