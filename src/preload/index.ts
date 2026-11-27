@@ -25,6 +25,9 @@ const api: DesktopApi = {
   deleteConversations: (ids) => ipcRenderer.invoke('astra:deleteConversations', ids),
   deleteConversation: (id) => ipcRenderer.invoke('astra:deleteConversation', id),
   startSideTask: (id) => ipcRenderer.invoke('astra:startSideTask', id),
+  branchFromMessage: (conversationId, messageId) => ipcRenderer.invoke('astra:branchFromMessage', conversationId, messageId),
+  resendMessage: (conversationId, messageId, text) => ipcRenderer.invoke('astra:resendMessage', conversationId, messageId, text),
+  regenerateMessage: (conversationId, messageId) => ipcRenderer.invoke('astra:regenerateMessage', conversationId, messageId),
   sendMessage: (text, files) => ipcRenderer.invoke('astra:sendMessage', text, files),
   updateQueuedMessage: (conversationId, messageId, text) => ipcRenderer.invoke('astra:updateQueuedMessage', conversationId, messageId, text),
   cancelQueuedMessage: (conversationId, messageId) => ipcRenderer.invoke('astra:cancelQueuedMessage', conversationId, messageId),
@@ -41,6 +44,7 @@ const api: DesktopApi = {
   readDocumentContent: (path) => ipcRenderer.invoke('astra:readDocumentContent', path),
   revealDocument: (path) => ipcRenderer.invoke('astra:revealDocument', path),
   writeClipboard: (text) => ipcRenderer.invoke('astra:writeClipboard', text),
+  exportConversation: (id, format) => ipcRenderer.invoke('astra:exportConversation', id, format),
   browser: {
     open: (url) => ipcRenderer.invoke('astra:browser.open', url),
     close: () => ipcRenderer.invoke('astra:browser.close'),

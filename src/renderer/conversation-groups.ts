@@ -29,12 +29,20 @@ export function buildConversationGroups(
   archived: boolean,
 ): ConversationGroup[] {
   const search = query.trim().toLocaleLowerCase()
-  const matches = (conversation: Conversation) => !search || conversation.title.toLocaleLowerCase().includes(search)
+  const matches = (conversation: Conversation) => !search || (
+    conversation.title.toLocaleLowerCase().includes(search)
+    || conversation.messages.some((message) => message.text.toLocaleLowerCase().includes(search))
+  )
   if (archived) {
     const items = sorted(conversations.filter((conversation) => (
       conversation.workspaceId === workspaceId && Boolean(conversation.archivedAt) && matches(conversation)
     )))
     return [{ key: 'archived', label: '已归档', items }]
+  }
+
+  if (search) {
+    const items = sorted(conversations.filter((conversation) => !conversation.archivedAt && matches(conversation)))
+    return [{ key: 'results', label: `跨工作区搜索 · ${items.length}`, items }]
   }
 
   const globalPins = sorted(conversations.filter((conversation) => (
@@ -43,10 +51,6 @@ export function buildConversationGroups(
   const workspaceItems = conversations.filter((conversation) => (
     conversation.workspaceId === workspaceId && !conversation.archivedAt && !conversation.pinnedGlobal && matches(conversation)
   ))
-  if (search) {
-    return [{ key: 'results', label: `搜索结果 · ${globalPins.length + workspaceItems.length}`, items: sorted([...globalPins, ...workspaceItems]) }]
-  }
-
   const groups: ConversationGroup[] = []
   if (globalPins.length > 0) groups.push({ key: 'global-pins', label: '全局置顶', items: globalPins })
   const workspacePins = sorted(workspaceItems.filter((conversation) => conversation.pinnedWorkspace))

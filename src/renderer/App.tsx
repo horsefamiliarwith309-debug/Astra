@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type TouchEvent, type WheelEvent } from 'react'
-import { App as AntApp, Alert, Button, Checkbox, ConfigProvider, Drawer, Dropdown, Empty, Input, Modal, Select, Skeleton, Tooltip, type InputRef, type MenuProps } from 'antd'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type TouchEvent, type WheelEvent } from 'react'
+import { App as AntApp, Alert, Button, Checkbox, ConfigProvider, Drawer, Dropdown, Empty, Input, Listy, Modal, Select, Skeleton, Tooltip, type InputRef, type MenuProps } from 'antd'
 import {
   ArrowUpOutlined,
   ArrowLeftOutlined,
@@ -11,10 +11,12 @@ import {
   ClockCircleOutlined,
   CloseOutlined,
   CodeOutlined,
+  MacCommandOutlined,
   CopyOutlined,
   DeleteOutlined,
   DownloadOutlined,
   EditOutlined,
+  ExportOutlined,
   FileTextOutlined,
   FolderOpenOutlined,
   FolderOutlined,
@@ -82,6 +84,25 @@ const permissionDescriptions: Record<PermissionMode, string> = {
   deny: '只对话，不允许工具',
   auto: '仅在检测到潜在风险时询问',
   bypass: '不再询问，可自由访问文件、终端和网络',
+}
+
+const promptTemplates = [
+  { command: '/review', label: '审查改动', prompt: '检查当前 Git 改动，找出潜在问题、边界缺陷和缺失测试，并给出修改建议。' },
+  { command: '/plan', label: '制定计划', prompt: '为这个项目制定一个可执行的小步改进计划，包含实现顺序和验证方式。' },
+  { command: '/tests', label: '补测试', prompt: '结合现有测试体系，为当前改动补充必要测试，并说明覆盖的边界。' },
+  { command: '/explain', label: '解释代码', prompt: '梳理这个项目的核心结构和入口，解释关键模块如何协作。' },
+  { command: '/fix', label: '修复问题', prompt: '定位当前问题，修改相关代码，并运行必要的验证；遇到不确定处先说明依据。' },
+] as const
+
+type PromptTemplate = (typeof promptTemplates)[number]
+
+type PaletteItem = {
+  id: string
+  section: string
+  icon: ReactNode
+  label: string
+  detail: string
+  run: () => void | Promise<void>
 }
 
 function timeLabel(value: string): string {
@@ -281,6 +302,7 @@ function Sidebar({
   const groups = useMemo(() => buildConversationGroups(conversations, activeWorkspace?.id, query, archivedView), [conversations, activeWorkspace?.id, query, archivedView])
   const displayedIds = groups.flatMap((group) => group.items.map((conversation) => conversation.id))
   const selected = new Set(selectedIds)
+  const workspaceNames = new Map(snapshot.workspaces.map((workspace) => [workspace.id, workspace.name]))
   const toggleSelection = (id: string) => {
     onSelectionChange(selected.has(id) ? selectedIds.filter((item) => item !== id) : [...selectedIds, id])
   }
@@ -305,8 +327,8 @@ function Sidebar({
           size="small"
           allowClear
           prefix={<SearchOutlined />}
-          placeholder="搜索当前工作区会话"
-          aria-label="搜索当前工作区会话"
+          placeholder="搜索所有工作区会话"
+          aria-label="搜索所有工作区会话"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           className="conversation-search"
@@ -379,6 +401,9 @@ function Sidebar({
                     {(conversation.pinnedGlobal || conversation.pinnedWorkspace) && <PushpinOutlined className="conversation-pin" />}
                     {conversation.source === 'codex' && <small className="conversation-source">Codex</small>}
                     {conversation.source !== 'codex' && conversation.resumeUnavailable && <small className="conversation-source">只读</small>}
+                  {query.trim() && conversation.workspaceId !== activeWorkspace?.id && (
+                    <small className="conversation-source">{workspaceNames.get(conversation.workspaceId) || '其他工作区'}</small>
+                  )}
                   </button>
                   {conversation.unread && <span className="conversation-unread-dot" aria-label="未读" />}
                   {isRunning && <LoadingOutlined className="conversation-running" spin title="运行中" aria-label="运行中" />}
@@ -595,6 +620,13 @@ function WorkspaceApp() {
   const [queuedEditTarget, setQueuedEditTarget] = useState<ChatMessage | null>(null)
   const [queuedEditConversationId, setQueuedEditConversationId] = useState('')
   const [queuedEditValue, setQueuedEditValue] = useState('')
+  const [messageEditTarget, setMessageEditTarget] = useState<ChatMessage | null>(null)
+  const [messageEditValue, setMessageEditValue] = useState('')
+  const [messageActionBusy, setMessageActionBusy] = useState(false)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [paletteQuery, setPaletteQuery] = useState('')
+  const [paletteActiveIndex, setPaletteActiveIndex] = useState(0)
+  const [slashIndex, setSlashIndex] = useState(0)
   // The browser owns a native child view, so its visibility is coordinated with the React panel.
   const [browserOpen, setBrowserOpen] = useState(false)
   const [documentPreview, setDocumentPreview] = useState<DocumentPreview | null>(null)
@@ -634,6 +666,19 @@ function WorkspaceApp() {
   const selectedSubagent = snapshot?.subagents.find((item) => item.id === selectedSubagentId) || null
   const conversations = snapshot?.conversations || []
   const existingGroups = useMemo(() => [...new Set(conversations.map((conversation) => conversation.groupName).filter((name): name is string => Boolean(name)))].sort((a, b) => a.localeCompare(b, 'zh-CN')), [conversations])
+  const slashOptions = useMemo(() => {
+    if (!draft.startsWith('/')) return []
+    const search = draft.slice(1).trim().toLocaleLowerCase()
+    return promptTemplates.filter((template) => !search || (
+      template.command.slice(1).toLocaleLowerCase().includes(search)
+      || template.label.toLocaleLowerCase().includes(search)
+      || template.prompt.toLocaleLowerCase().includes(search)
+    ))
+  }, [draft])
+
+  useEffect(() => {
+    setSlashIndex((current) => Math.max(0, Math.min(slashOptions.length - 1, current)))
+  }, [slashOptions.length])
 
   useEffect(() => {
     setSelectedIds((current) => current.filter((id) => conversations.some((conversation) => conversation.id === id)))
@@ -799,6 +844,68 @@ function WorkspaceApp() {
     })
   }, [execute, message])
 
+  const exportConversation = useCallback((format: 'markdown' | 'json') => {
+    if (!conversation) {
+      message.warning('请先选择要导出的会话。')
+      return
+    }
+    const id = conversation.id
+    void execute(async () => {
+      const saved = await window.astraDesktop.exportConversation(id, format)
+      if (saved) message.success(`已导出到 ${saved}`)
+    })
+  }, [conversation, execute, message])
+
+  const branchFromMessage = useCallback((target: ChatMessage) => {
+    if (!conversation || messageActionBusy) return
+    const conversationId = conversation.id
+    setMessageActionBusy(true)
+    void execute(() => window.astraDesktop.branchFromMessage(conversationId, target.id), '已创建会话分支')
+      .finally(() => setMessageActionBusy(false))
+  }, [conversation, execute, messageActionBusy, message])
+
+  const regenerateMessage = useCallback((target: ChatMessage) => {
+    if (!conversation || messageActionBusy) return
+    const conversationId = conversation.id
+    setMessageActionBusy(true)
+    void execute(() => window.astraDesktop.regenerateMessage(conversationId, target.id), '正在重新生成回答')
+      .finally(() => setMessageActionBusy(false))
+  }, [conversation, execute, messageActionBusy, message])
+
+  const openMessageEdit = useCallback((target: ChatMessage) => {
+    setMessageEditTarget(target)
+    setMessageEditValue(target.text)
+  }, [])
+
+  const submitMessageEdit = useCallback(() => {
+    if (!messageEditTarget || (!messageEditValue.trim() && !messageEditTarget.attachments?.length) || messageActionBusy) return
+    const conversationId = conversation?.id
+    const messageId = messageEditTarget.id
+    if (!conversationId) {
+      message.warning('原会话不存在。')
+      return
+    }
+    const text = messageEditValue.trim()
+    setMessageActionBusy(true)
+    void execute(() => window.astraDesktop.resendMessage(conversationId, messageId, text), '已从编辑消息创建分支')
+      .finally(() => {
+        setMessageActionBusy(false)
+        setMessageEditTarget(null)
+      })
+  }, [conversation?.id, execute, message, messageActionBusy, messageEditTarget, messageEditValue])
+
+  const applyPromptTemplate = useCallback((template: PromptTemplate) => {
+    setDraft(template.prompt)
+    setSlashIndex(0)
+    inputRef.current?.focus()
+  }, [])
+
+  const selectConversationById = useCallback((id: string) => {
+    setView('chat')
+    setNavigationOpen(false)
+    void execute(() => window.astraDesktop.selectConversation(id))
+  }, [execute])
+
   const copyConversationId = useCallback((id: string) => {
     void execute(() => navigator.clipboard.writeText(id), '会话 ID 已复制')
   }, [execute])
@@ -916,10 +1023,127 @@ function WorkspaceApp() {
         event.preventDefault()
         setSettingsOpen(true)
       }
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        setPaletteOpen(true)
+        setPaletteQuery('')
+        setPaletteActiveIndex(0)
+      }
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
   }, [newConversation])
+
+  const paletteItems = useMemo<PaletteItem[]>(() => {
+    const query = paletteQuery.trim().toLocaleLowerCase()
+    const commands: PaletteItem[] = [
+      {
+        id: 'new-conversation',
+        section: '命令',
+        icon: <PlusOutlined />,
+        label: '新建会话',
+        detail: '当前工作区',
+        run: newConversation,
+      },
+      {
+        id: 'usage',
+        section: '命令',
+        icon: <BarChartOutlined />,
+        label: '打开 Token 用量',
+        detail: '本地会话统计',
+        run: openUsageView,
+      },
+      {
+        id: 'imports',
+        section: '命令',
+        icon: <ImportOutlined />,
+        label: '打开数据导入',
+        detail: 'Astra CLI 与 Codex 快照',
+        run: openImportView,
+      },
+      {
+        id: 'settings',
+        section: '命令',
+        icon: <SettingOutlined />,
+        label: '打开设置',
+        detail: '连接、模型与权限',
+        run: () => setSettingsOpen(true),
+      },
+      ...(conversation ? [
+        {
+          id: 'export-markdown',
+          section: '命令',
+          icon: <ExportOutlined />,
+          label: '导出为 Markdown',
+          detail: conversation.title,
+          run: () => exportConversation('markdown'),
+        },
+        {
+          id: 'export-json',
+          section: '命令',
+          icon: <CodeOutlined />,
+          label: '导出为 JSON',
+          detail: conversation.title,
+          run: () => exportConversation('json'),
+        },
+      ] as PaletteItem[] : []),
+      ...promptTemplates.map((template) => ({
+        id: `template:${template.command}`,
+        section: '提示词',
+        icon: <FileTextOutlined />,
+        label: `${template.command} ${template.label}`,
+        detail: template.prompt,
+        run: () => applyPromptTemplate(template),
+      })),
+    ]
+    const matchText = (value: string) => !query || value.toLocaleLowerCase().includes(query)
+    const commandMatches = commands.filter((item) => matchText(`${item.label} ${item.detail}`))
+    const workspaceNames = new Map((snapshot?.workspaces || []).map((workspace) => [workspace.id, workspace.name]))
+    const conversationMatches = (snapshot?.conversations || []).filter((item) => {
+      if (!query) return true
+      const haystack = [
+        item.title,
+        workspaceNames.get(item.workspaceId) || '',
+        ...item.messages.map((entry) => entry.text),
+      ].join('\n').toLocaleLowerCase()
+      return haystack.includes(query)
+    }).sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+      .slice(0, query ? 20 : 6)
+      .map((item) => {
+        const matched = query ? item.messages.find((entry) => entry.text.toLocaleLowerCase().includes(query)) : undefined
+        const detail = matched
+          ? matched.text.replace(/\s+/g, ' ').slice(0, 90)
+          : `${workspaceNames.get(item.workspaceId) || '工作区'} · ${timeLabel(item.updatedAt)}`
+        return {
+          id: `conversation:${item.id}`,
+          section: '会话',
+          icon: <MessageOutlined />,
+          label: item.title,
+          detail,
+          run: () => selectConversationById(item.id),
+        } satisfies PaletteItem
+      })
+    return [...commandMatches, ...conversationMatches]
+  }, [
+    applyPromptTemplate,
+    conversation,
+    exportConversation,
+    newConversation,
+    openImportView,
+    openUsageView,
+    paletteQuery,
+    selectConversationById,
+    snapshot,
+  ])
+
+  useEffect(() => {
+    setPaletteActiveIndex((current) => Math.max(0, Math.min(paletteItems.length - 1, current)))
+  }, [paletteItems.length])
+
+  const runPaletteItem = useCallback((item: PaletteItem) => {
+    setPaletteOpen(false)
+    void item.run()
+  }, [])
 
   async function addFiles(files: File[]) {
     if (files.length === 0) return
@@ -1133,6 +1357,19 @@ function WorkspaceApp() {
             </div>
           </div>
           <div className="header-actions">
+            <Tooltip title="命令面板（⌘K）"><Button type="text" icon={<MacCommandOutlined />} aria-label="打开命令面板" onClick={() => { setPaletteOpen(true); setPaletteQuery(''); setPaletteActiveIndex(0) }} /></Tooltip>
+            <Dropdown
+              menu={{
+                items: [
+                  { key: 'markdown', label: '导出为 Markdown', icon: <FileTextOutlined /> },
+                  { key: 'json', label: '导出为 JSON', icon: <CodeOutlined /> },
+                ],
+                onClick: ({ key }) => exportConversation(key === 'json' ? 'json' : 'markdown'),
+              }}
+              trigger={['click']}
+            >
+              <Tooltip title="导出会话"><Button type="text" icon={<ExportOutlined />} aria-label="导出会话" /></Tooltip>
+            </Dropdown>
             <Tooltip title="内置浏览器"><Button type="text" icon={<GlobalOutlined />} aria-label="打开内置浏览器" aria-pressed={browserOpen} className={browserOpen ? 'active' : ''} onClick={() => { closeDocument(); setSelectedSubagentId(null); setBrowserOpen(true) }} /></Tooltip>
             <Tooltip title="设置（⌘,）"><Button type="text" icon={<SettingOutlined />} aria-label="设置" onClick={() => setSettingsOpen(true)} /></Tooltip>
           </div>
@@ -1163,15 +1400,33 @@ function WorkspaceApp() {
         <div className="chat-scroll" ref={scrollRef} onScroll={handleChatScroll} onWheel={handleChatWheel} onTouchMove={handleChatTouchMove}>
           {conversation && conversation.messages.length > 0 ? (
             <div className="message-list">
-              {conversation.messages.map((item) => item.role === 'user' && item.status === 'queued' ? (
-                <QueuedMessageView
+              {conversation.messages.map((item) => {
+                if (item.role === 'user' && item.status === 'queued') {
+                  return (
+                    <QueuedMessageView
+                      key={item.id}
+                      message={item}
+                      onEdit={() => openQueuedEdit(conversation.id, item)}
+                      onCopy={() => void execute(() => navigator.clipboard.writeText(item.text), '插话已复制')}
+                      onCancel={() => cancelQueuedMessage(conversation.id, item.id)}
+                    />
+                  )
+                }
+                return (
+                <MessageView
                   key={item.id}
                   message={item}
-                  onEdit={() => openQueuedEdit(conversation.id, item)}
-                  onCopy={() => void execute(() => navigator.clipboard.writeText(item.text), '插话已复制')}
-                  onCancel={() => cancelQueuedMessage(conversation.id, item.id)}
+                  onOpenLink={(href) => openLink(href, activeWorkspace?.path || '')}
+                  baseDirectory={activeWorkspace?.path || ''}
+                  onLinkAction={handleLinkAction}
+                  onOpenSubagent={openSubagent}
+                  onEditMessage={openMessageEdit}
+                  onRegenerateMessage={regenerateMessage}
+                  onBranchMessage={branchFromMessage}
+                  canRetry={!running && !messageActionBusy}
                 />
-              ) : <MessageView key={item.id} message={item} onOpenLink={(href) => openLink(href, activeWorkspace?.path || '')} baseDirectory={activeWorkspace?.path || ''} onLinkAction={handleLinkAction} onOpenSubagent={openSubagent} />)}
+                )
+              })}
               {approval && <ApprovalCard approval={approval} busy={approvalBusy} onRespond={(decision) => {
                 setApprovalBusy(true)
                 void execute(async () => {
@@ -1227,6 +1482,22 @@ function WorkspaceApp() {
             <Input.TextArea
               ref={inputRef}
               value={draft}
+              onKeyDown={(event) => {
+                if (slashOptions.length === 0) return
+                if (event.key === 'ArrowDown') {
+                  event.preventDefault()
+                  setSlashIndex((current) => (current + 1) % slashOptions.length)
+                } else if (event.key === 'ArrowUp') {
+                  event.preventDefault()
+                  setSlashIndex((current) => (current - 1 + slashOptions.length) % slashOptions.length)
+                } else if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                  event.preventDefault()
+                  applyPromptTemplate(slashOptions[slashIndex] || slashOptions[0])
+                } else if (event.key === 'Escape') {
+                  event.preventDefault()
+                  setDraft('')
+                }
+              }}
               onChange={(event) => setDraft(event.target.value)}
               onPaste={(event) => {
                 const files = Array.from(event.clipboardData.files)
@@ -1243,6 +1514,7 @@ function WorkspaceApp() {
                 }
               }}
               onPressEnter={(event) => {
+                if (event.nativeEvent.isComposing || (draft.startsWith('/') && slashOptions.length > 0)) return
                 if (!event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault()
                   void submit()
@@ -1253,6 +1525,24 @@ function WorkspaceApp() {
               aria-label="消息输入"
               className="composer-input"
             />
+            {slashOptions.length > 0 && (
+              <div className="slash-menu" role="listbox" aria-label="提示词模板">
+                {slashOptions.map((template, index) => (
+                  <button
+                    key={template.command}
+                    type="button"
+                    role="option"
+                    aria-selected={index === slashIndex}
+                    className={index === slashIndex ? 'active' : ''}
+                    onMouseEnter={() => setSlashIndex(index)}
+                    onClick={() => applyPromptTemplate(template)}
+                  >
+                    <span className="slash-command">{template.command}</span>
+                    <span><strong>{template.label}</strong><small>{template.prompt}</small></span>
+                  </button>
+                ))}
+              </div>
+            )}
             <input
               ref={fileInputRef}
               className="attachment-file-input"
@@ -1348,6 +1638,29 @@ function WorkspaceApp() {
         />
       </Modal>
 
+      {Boolean(messageEditTarget) && (
+      <Modal
+        title="编辑并重发消息"
+        open
+        onCancel={() => !messageActionBusy && setMessageEditTarget(null)}
+        onOk={submitMessageEdit}
+        okText="创建分支并重发"
+        cancelText="取消"
+        confirmLoading={messageActionBusy}
+        destroyOnHidden
+      >
+        <div className="message-edit-note">原会话会保持不变，编辑后的消息将在新分支中继续。</div>
+        <Input.TextArea
+          aria-label="重发消息内容"
+          value={messageEditValue}
+          onChange={(event) => setMessageEditValue(event.target.value)}
+          autoSize={{ minRows: 3, maxRows: 10 }}
+          placeholder={messageEditTarget?.attachments?.length ? '可留空，原附件会一起发送' : '编辑这条消息'}
+          autoFocus
+        />
+      </Modal>
+      )}
+
       <Modal
         title="重命名会话"
         open={Boolean(renameTarget)}
@@ -1422,6 +1735,63 @@ function WorkspaceApp() {
         onCancel={() => setWorkspaceAppearanceTarget(null)}
         onSave={saveWorkspaceAppearance}
       />
+
+      {paletteOpen && (
+      <Modal
+        title="命令面板"
+        open
+        onCancel={() => setPaletteOpen(false)}
+        footer={null}
+        closable
+        className="command-palette"
+        width="min(640px, calc(100vw - 32px))"
+      >
+        <Input
+          aria-label="搜索命令、提示词和会话"
+          placeholder="搜索命令、提示词或所有工作区会话"
+          prefix={<SearchOutlined />}
+          value={paletteQuery}
+          autoFocus
+          onChange={(event) => {
+            setPaletteQuery(event.target.value)
+            setPaletteActiveIndex(0)
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'ArrowDown') {
+              event.preventDefault()
+              setPaletteActiveIndex((current) => Math.min(paletteItems.length - 1, current + 1))
+            } else if (event.key === 'ArrowUp') {
+              event.preventDefault()
+              setPaletteActiveIndex((current) => Math.max(0, current - 1))
+            } else if (event.key === 'Enter' && !event.nativeEvent.isComposing && paletteItems[paletteActiveIndex]) {
+              event.preventDefault()
+              runPaletteItem(paletteItems[paletteActiveIndex])
+            }
+          }}
+        />
+        <div className="command-palette-list" role="listbox" aria-label="命令面板结果">
+          {paletteItems.length > 0 ? (
+            <Listy
+              items={paletteItems}
+              rowKey={(item) => item.id}
+              rowHoverable={false}
+              itemRender={(item, index) => (
+                  <button type="button" role="option" className={`palette-option ${index === paletteActiveIndex ? 'active' : ''}`} aria-selected={index === paletteActiveIndex} onClick={() => runPaletteItem(item)}>
+                    <span className="command-icon">{item.icon}</span>
+                    <span className="command-copy">
+                      <span>{item.label}</span>
+                      <small>{item.detail}</small>
+                    </span>
+                    <span className="command-section">{item.section}</span>
+                  </button>
+              )}
+            />
+          ) : (
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配结果" />
+          )}
+        </div>
+      </Modal>
+      )}
 
       <Drawer title="导航" open={navigationOpen} onClose={() => setNavigationOpen(false)} placement="left" size={360} className="navigation-drawer">
         <div className="drawer-navigation">

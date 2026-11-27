@@ -176,6 +176,8 @@ export interface Conversation {
   archivedAt?: string
   sideTask?: boolean
   parentId?: string
+  branchSeed?: boolean
+  branchPointId?: string
   subagent?: SubagentMetadata
 }
 
@@ -308,6 +310,9 @@ export type DesktopApi = {
   deleteConversations(ids: string[]): Promise<void>
   deleteConversation(id: string): Promise<void>
   startSideTask(id: string): Promise<Conversation>
+  branchFromMessage(conversationId: string, messageId: string): Promise<Conversation>
+  resendMessage(conversationId: string, messageId: string, text: string): Promise<void>
+  regenerateMessage(conversationId: string, messageId: string): Promise<void>
   sendMessage(text: string, files?: FileAttachmentInput[]): Promise<void>
   updateQueuedMessage(conversationId: string, messageId: string, text: string): Promise<void>
   cancelQueuedMessage(conversationId: string, messageId: string): Promise<void>
@@ -320,6 +325,7 @@ export type DesktopApi = {
   readDocumentContent(path: string): Promise<string>
   revealDocument(path: string): Promise<void>
   writeClipboard(text: string): Promise<void>
+  exportConversation(id: string, format: 'markdown' | 'json'): Promise<string | null>
   interrupt(): Promise<void>
   respondApproval(id: string, decision: 'allow_once' | 'always' | 'deny'): Promise<void>
   refreshAuth(): Promise<AuthInfo>
