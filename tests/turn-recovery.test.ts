@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { describeTurnError, isActiveRunError, withActiveRunRetry } from '../src/main/turn-recovery'
+import { describeTurnError, isActiveRunError, isIntentionalInterruption, withActiveRunRetry } from '../src/main/turn-recovery'
 
 afterEach(() => {
   vi.useRealTimers()
@@ -10,6 +10,13 @@ describe('turn recovery', () => {
     expect(isActiveRunError(new Error('[invalid_request] Error: session already has an active run'))).toBe(true)
     expect(isActiveRunError(new Error('thread already has an active run'))).toBe(true)
     expect(isActiveRunError(new Error('model unavailable'))).toBe(false)
+  })
+
+  it('treats provider failure text after a user stop as an interruption', () => {
+    expect(isIntentionalInterruption('failed', true)).toBe(true)
+    expect(isIntentionalInterruption('interrupted', true)).toBe(true)
+    expect(isIntentionalInterruption('failed', false)).toBe(false)
+    expect(isIntentionalInterruption('completed', true)).toBe(false)
   })
 
   it('retries active-run conflicts with backoff', async () => {

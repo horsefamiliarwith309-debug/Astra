@@ -4,7 +4,7 @@ import { access, mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { AstraProcess, turnParams } from './astra-process'
-import { describeTurnError, delay, withActiveRunRetry } from './turn-recovery'
+import { describeTurnError, delay, isIntentionalInterruption, withActiveRunRetry } from './turn-recovery'
 import { readAuth, readModels, runCli } from './cli'
 import { DesktopStore } from './store'
 import { findAstraJournal, isAstraJournalPath, listAstraJournals, readAstraJournal } from './journal'
@@ -18,6 +18,7 @@ import { copyWorkspaceDocument, documentOpenCommand, readWorkspaceDocumentConten
 import { readWorkspaceInstructions, saveWorkspaceInstructions } from './workspace-instructions'
 import { applyModelContextChange, mergeRuntimeContext, parseRuntimeFeedbackContext, parseSavedContinuation, seedConversationContext } from './runtime-context'
 import {
+  applyConversationResend,
   branchTitle,
   conversationExportFileName,
   conversationToJson,
@@ -80,6 +81,7 @@ interface ActiveTurn {
   runId?: string
 }
 const activeTurns = new Map<string, ActiveTurn>()
+const interruptedTurns = new Set<string>()
 const startingTurns = new Set<string>()
 const queuedTurnDrains = new Set<string>()
 const recoveringTurns = new Set<string>()
@@ -316,6 +318,7 @@ async function persistConversationSnapshot(conversation: Conversation): Promise<
 async function bindConversation(
   conversation: Conversation,
   pendingMessageIds: readonly string[] = [],
+  freshRuntime = false,
 ): Promise<{ current: AstraProcess; threadId: string }> {
   const workspace = workspaceForConversation(conversation)
   const current = await startProcess(workspace)
@@ -330,7 +333,7 @@ async function bindConversation(
   })
   let threadId = conversation.runtimeId || conversation.id
   try {
-    if (conversation.source === 'codex' && !conversation.runtimeId) {
+    if (freshRuntime || (conversation.source === 'codex' && !conversation.runtimeId) || (conversation.branchSeed && !conversation.contextSeeded && !conversation.runtimeId)) {
       const result = await current.request('thread/start', {})
       threadId = (result.thread as { id?: string })?.id || ''
       if (!threadId) throw new Error('Astra did not return a session ID.')
@@ -586,10 +589,12 @@ async function handleNotification(conversationId: string, current: AstraProcess,
     window?.webContents.send('astra:approval', approval)
   } else if (method === 'turn/completed') {
     const status = String(params.status || 'failed')
+    const interrupted = isIntentionalInterruption(status, interruptedTurns.has(conversationId))
     const wasRecovering = recoveringTurns.has(conversationId)
     const message = [...conversation.messages].reverse().find((item) => item.role === 'assistant')
     if (message) {
       if (status === 'completed') message.status = 'completed'
+      else if (interrupted) message.status = 'interrupted'
       else if (message.status === 'streaming') message.status = 'interrupted'
       completeRunningSteps(messageSteps(message), status === 'completed' ? 'completed' : 'failed', now)
     }
@@ -600,11 +605,13 @@ async function handleNotification(conversationId: string, current: AstraProcess,
         role: 'system',
         text: wasRecovering
           ? 'Astra 长时间没有响应，任务已停止。请重试或发送插话继续。'
+          : interrupted
+            ? 'Task stopped.'
           : detail?.message
             ? describeTurnError(detail.message)
             : (status === 'interrupted' ? 'Task stopped.' : 'Astra task failed.'),
         createdAt: now,
-        status: status === 'interrupted' ? 'interrupted' : 'failed',
+        status: interrupted ? 'interrupted' : 'failed',
         tools: [],
       })
     }
@@ -617,6 +624,7 @@ async function handleNotification(conversationId: string, current: AstraProcess,
     }
     stopSubagentPolling(conversationId)
     activeTurns.delete(conversationId)
+    interruptedTurns.delete(conversationId)
     recoveringTurns.delete(conversationId)
     clearApprovals(conversationId)
     setRunning()
@@ -635,7 +643,10 @@ async function handleNotification(conversationId: string, current: AstraProcess,
   } else if (method === 'error') {
     const message = streamingMessage(conversation)
     const text = String(params.message || 'Astra reported an error.')
-    if (message?.role === 'assistant' && message.status === 'streaming') {
+    if (interruptedTurns.has(conversationId) && message?.role === 'assistant') {
+      message.status = 'interrupted'
+      completeRunningSteps(messageSteps(message), 'failed', now)
+    } else if (message?.role === 'assistant' && message.status === 'streaming') {
       message.status = 'failed'
       message.text += `${message.text ? '\n\n' : ''}> ${text}`
       completeRunningSteps(messageSteps(message), 'failed', now)
@@ -656,6 +667,7 @@ async function handleNotification(conversationId: string, current: AstraProcess,
 
 async function failTurn(conversationId: string, text: string, assistantMessageId?: string): Promise<void> {
   const active = activeTurns.get(conversationId)
+  const interrupted = interruptedTurns.delete(conversationId)
   activeTurns.delete(conversationId)
   recoveringTurns.delete(conversationId)
   clearApprovals(conversationId)
@@ -670,16 +682,16 @@ async function failTurn(conversationId: string, text: string, assistantMessageId
   const streaming = message?.status === 'streaming'
   if (!active && !streaming) return
   if (conversation && message && streaming) {
-    message.status = 'failed'
+    message.status = interrupted ? 'interrupted' : 'failed'
     completeRunningSteps(messageSteps(message), 'failed', new Date().toISOString())
   }
   if (conversation) {
     conversation.messages.push({
       id: crypto.randomUUID(),
       role: 'system',
-      text,
+      text: interrupted ? 'Task stopped.' : text,
       createdAt: new Date().toISOString(),
-      status: 'failed',
+      status: interrupted ? 'interrupted' : 'failed',
       tools: [],
     })
     conversation.updatedAt = new Date().toISOString()
@@ -728,7 +740,7 @@ async function importHistory(): Promise<{ imported: number; updated: number }> {
     const journal = await readAstraJournal(sourcePath)
     if (!journal) continue
     if (data.deletedConversationIds.includes(journal.id)) continue
-    const existing = data.conversations.find((conversation) => conversation.id === journal.id || conversation.sourcePath === sourcePath)
+    const existing = data.conversations.find((conversation) => conversation.id === journal.id || conversation.runtimeId === journal.id || conversation.sourcePath === sourcePath)
     if (existing) {
       if (activeTurns.has(existing.id) || startingTurns.has(existing.id)) continue
       existing.source = 'astra'
@@ -887,9 +899,11 @@ async function startTurn(
   prompt: string,
   attachments: FileAttachment[],
   queuedMessageId?: string,
+  freshRuntime = false,
 ): Promise<void> {
   const conversationId = conversation.id
   if (activeTurns.has(conversationId) || startingTurns.has(conversationId)) throw new Error('This conversation is still working on the previous task.')
+  interruptedTurns.delete(conversationId)
   const queuedMessage = queuedMessageId
     ? conversation.messages.find((message) => message.id === queuedMessageId && message.role === 'user' && message.status === 'queued')
     : undefined
@@ -975,7 +989,7 @@ async function startTurn(
         await stopProcessInstance(current)
         current = null
       }
-      const bound = await bindConversation(conversation, [pendingUserMessageId, assistantMessageId].filter((id): id is string => Boolean(id)))
+      const bound = await bindConversation(conversation, [pendingUserMessageId, assistantMessageId].filter((id): id is string => Boolean(id)), freshRuntime)
       current = bound.current
       const result = await current.request('turn/start', turnParams(bound.threadId, turnText, {
         model: data.settings.model,
@@ -1356,9 +1370,20 @@ async function branchFromMessage(conversationId: string, messageId: string): Pro
 }
 
 async function resendMessage(conversationId: string, messageId: string, text: string): Promise<void> {
-  const { conversation, prompt, attachments } = await createMessageBranch(conversationId, messageId, 'resend', text)
+  await hydrateConversations()
+  const data = await store.load()
+  const conversation = data.conversations.find((item) => item.id === conversationId)
+  if (!conversation) throw new Error('Conversation not found.')
+  if (activeTurns.has(conversationId) || startingTurns.has(conversationId)) {
+    throw new Error('请先停止当前任务，再编辑并重发消息。')
+  }
+  const plan = planConversationBranch(conversation, messageId, 'resend', text)
+  const { prompt, attachments } = applyConversationResend(conversation, plan)
   if (!prompt && attachments.length === 0) throw new Error('Resent message cannot be empty.')
-  await startTurn(conversation, prompt || '', attachments)
+  await persistConversationSnapshot(conversation)
+  await store.save()
+  await broadcast()
+  await startTurn(conversation, prompt || '', attachments, undefined, true)
 }
 
 async function regenerateMessage(conversationId: string, messageId: string): Promise<void> {
@@ -1659,9 +1684,16 @@ function registerIpc(): void {
     flushQueuedMessages: (id) => drainQueuedMessages(String(id)),
     interrupt: async () => {
       const conversationId = store.getCurrent().settings.activeConversationId
-      const active = conversationId ? activeTurns.get(conversationId) : undefined
+      if (!conversationId) return
+      const active = activeTurns.get(conversationId)
       if (!active) return
-      await active.process.request('turn/interrupt', { threadId: active.threadId, turnId: active.turnId })
+      interruptedTurns.add(conversationId)
+      try {
+        await active.process.request('turn/interrupt', { threadId: active.threadId, turnId: active.turnId })
+      } catch (error) {
+        interruptedTurns.delete(conversationId)
+        throw error
+      }
     },
     respondApproval: async (id, decision) => {
       const entry = approvals.get(id)

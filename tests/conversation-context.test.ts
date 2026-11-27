@@ -44,6 +44,20 @@ describe('Unrestorable thread recovery', () => {
       ['pending-user', 'pending-assistant'],
     )).toBe(true)
   })
+
+  it('allows replacing a runtime when prior history will be seeded again', () => {
+    const resend = {
+      ...conversation([message('prior', 'assistant', 'Keep this context')]),
+      source: 'astra' as const,
+      branchSeed: true,
+      contextSeeded: false,
+    }
+    expect(canRestartUnrestorableThread(
+      resend,
+      'selected Server session has no restorable canonical state',
+      ['pending-user', 'pending-assistant'],
+    )).toBe(true)
+  })
 })
 
 describe('Codex continuation context', () => {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ChatMessage, Conversation } from '@shared/types'
 import {
+  applyConversationResend,
   branchHistory,
   branchTitle,
   conversationExportFileName,
@@ -48,6 +49,53 @@ describe('conversation branches', () => {
     expect(plan.messages.map((item) => item.id)).toEqual(['1', '2'])
     expect(plan.prompt).toBe('Fix it with tests')
     expect(parent.messages[2].text).toBe('Fix it safely')
+  })
+
+  it('resends within the same conversation and resets only the runtime state', () => {
+    const parent = {
+      ...conversation(messages),
+      runtimeId: 'old-runtime',
+      contextSeeded: true,
+      workspaceContextSeeded: true,
+      context: {
+        contextWindow: 128000,
+        effectiveInputLimit: 100000,
+        usedTokens: 5000,
+        includedFiles: [],
+        updatedAt: '2026-11-27T10:04:00.000Z',
+      },
+    }
+    const originalId = parent.id
+    const plan = planConversationBranch(parent, '3', 'resend', 'Fix it with tests')
+    const result = applyConversationResend(parent, plan, 'new-runtime')
+
+    expect(parent.id).toBe(originalId)
+    expect(parent.messages.map((item) => item.id)).toEqual(['1', '2'])
+    expect(parent.runtimeId).toBe('new-runtime')
+    expect(parent.branchSeed).toBe(true)
+    expect(parent.contextSeeded).toBe(false)
+    expect(parent.workspaceContextSeeded).toBe(true)
+    expect(parent.context).toBeUndefined()
+    expect(result.prompt).toBe('Fix it with tests')
+  })
+
+  it('re-seeds workspace context when resending the first message', () => {
+    const parent = { ...conversation(messages), workspaceContextSeeded: true, runtimeId: 'old-runtime' }
+    const plan = planConversationBranch(parent, '1', 'resend', 'Start again')
+    applyConversationResend(parent, plan, 'new-runtime')
+
+    expect(parent.messages).toEqual([])
+    expect(parent.branchSeed).toBe(true)
+    expect(parent.workspaceContextSeeded).toBe(false)
+  })
+
+  it('clears the old runtime so the current process can start a fresh one', () => {
+    const parent = { ...conversation(messages), runtimeId: 'old-runtime' }
+    const plan = planConversationBranch(parent, '3', 'resend', 'Start fresh')
+    applyConversationResend(parent, plan)
+
+    expect(parent.runtimeId).toBeUndefined()
+    expect(parent.branchSeed).toBe(true)
   })
 
   it('regenerates from the original user message and excludes the previous answer', () => {
