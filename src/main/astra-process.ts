@@ -157,6 +157,7 @@ export interface TurnOptions {
   model: string
   permissionMode: PermissionMode
   reasoningEffort?: string
+  workspaceInstructions?: string
 }
 
 export function serveArgs(
@@ -176,8 +177,8 @@ export function turnParams(threadId: string, text: string, options: TurnOptions)
   return {
     threadId,
     input: [{ type: 'text', text }],
-    model: options.model,
+    model: options.reasoningEffort ? `${options.model}(thinking:${options.reasoningEffort})` : options.model,
     permissionMode: options.permissionMode,
-    ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
+    ...(options.workspaceInstructions?.trim() ? { developerInstructions: options.workspaceInstructions } : {}),
   }
 }

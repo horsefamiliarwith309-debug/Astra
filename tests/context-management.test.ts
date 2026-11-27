@@ -4,6 +4,7 @@ import {
   contextLimitsForModel,
   mergeRuntimeContext,
   parseRuntimeFeedbackContext,
+  parseSavedContinuation,
   seedConversationContext,
 } from '../src/main/runtime-context'
 import type { Conversation, ModelInfo } from '../src/shared/types'
@@ -30,6 +31,15 @@ function conversation(): Conversation {
 }
 
 describe('runtime context', () => {
+  it('validates the saved continuation belongs to the current session', () => {
+    expect(parseSavedContinuation(JSON.stringify({ session_id: 'conversation-1', compaction_generation: 3 }), 'conversation-1')).toEqual({
+      sessionId: 'conversation-1',
+      compactionGeneration: 3,
+    })
+    expect(() => parseSavedContinuation(JSON.stringify({ session_id: 'other' }), 'conversation-1')).toThrow('与当前会话不一致')
+    expect(() => parseSavedContinuation('not-json', 'conversation-1')).toThrow('有效的压缩续接')
+  })
+
   it('derives the effective input limit from model limits', () => {
     expect(contextLimitsForModel(model)).toEqual({ contextWindow: 100_000, effectiveInputLimit: 80_000 })
     expect(contextLimitsForModel({ ...model, maxCompletionTokens: 0 })).toEqual({

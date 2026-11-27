@@ -177,14 +177,21 @@ describe('turnParams', () => {
     expect(turnParams('thread-1', '检查项目', { model: 'glm-5.3', permissionMode: 'accept_edits', reasoningEffort: 'low' })).toEqual({
       threadId: 'thread-1',
       input: [{ type: 'text', text: '检查项目' }],
-      model: 'glm-5.3',
+      model: 'glm-5.3(thinking:low)',
       permissionMode: 'accept_edits',
-      reasoningEffort: 'low',
     })
   })
 
   it('omits reasoning effort when no level is selected', () => {
     expect(turnParams('thread-1', '检查项目', { model: 'glm-5.3', permissionMode: 'accept_edits' }))
       .not.toHaveProperty('reasoningEffort')
+  })
+
+  it('passes workspace instructions through the App Server developer channel', () => {
+    expect(turnParams('thread-1', '检查项目', {
+      model: 'glm-5.3',
+      permissionMode: 'accept_edits',
+      workspaceInstructions: '只使用 pnpm',
+    })).toMatchObject({ developerInstructions: '只使用 pnpm' })
   })
 })

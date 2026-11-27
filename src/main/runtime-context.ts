@@ -115,3 +115,19 @@ export function mergeRuntimeContext(
     updatedAt: now.toISOString(),
   }
 }
+
+export function parseSavedContinuation(stdout: string, expectedSessionId: string): { sessionId: string; compactionGeneration: number } {
+  let value: unknown
+  try {
+    value = JSON.parse(stdout)
+  } catch {
+    throw new Error('Astra 没有返回有效的压缩续接。')
+  }
+  const result = record(value)
+  const sessionId = result ? text(result, 'session_id', 'sessionId') : undefined
+  if (sessionId !== expectedSessionId) throw new Error('Astra 返回的压缩续接与当前会话不一致。')
+  return {
+    sessionId,
+    compactionGeneration: result ? numeric(result, 'compaction_generation', 'compactionGeneration') || 0 : 0,
+  }
+}

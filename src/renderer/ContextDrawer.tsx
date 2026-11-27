@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { App as AntApp, Button, Drawer, Empty, Popconfirm, Progress, Select, Switch, Tooltip } from 'antd'
+import { App as AntApp, Alert, Button, Drawer, Empty, Progress, Select, Switch, Tooltip } from 'antd'
 import { CheckCircleOutlined, ClockCircleOutlined, FileTextOutlined, SaveOutlined } from '@ant-design/icons'
 import type { Conversation, ModelInfo, Workspace, WorkspaceInstructions } from '@shared/types'
 
@@ -66,6 +66,7 @@ export function ContextDrawer({
   const [instructionsLoading, setInstructionsLoading] = useState(false)
   const [instructionsSaving, setInstructionsSaving] = useState(false)
   const [instructionsError, setInstructionsError] = useState('')
+  const [compactConfirming, setCompactConfirming] = useState(false)
 
   useEffect(() => {
     if (!open || !workspace) return
@@ -102,8 +103,9 @@ export function ContextDrawer({
     || (conversation.source === 'codex' && !conversation.runtimeId)
   const includedFiles = useMemo(() => {
     const files = [...new Set(context?.includedFiles || [])]
-    return files.map((name) => ({ name, source: '请求附件' }))
-  }, [context?.includedFiles])
+    return files.filter((name) => name !== (instructions?.path || '.astra/instructions.md')).map((name) => ({ name, source: '请求附件' }))
+  }, [context?.includedFiles, instructions?.path])
+  const hasWorkspaceInstructions = instructionsEnabled && Boolean(instructions?.exists && instructions.content.trim())
   const instructionChanged = instructions?.content !== instructionsDraft
     || (instructions?.enabled ?? true) !== instructionsEnabled
 
@@ -177,9 +179,9 @@ export function ContextDrawer({
         <section className="context-section">
           <div className="context-section-heading">
             <h3>包含内容</h3>
-            <span>{includedFiles.length + (instructionsEnabled ? 1 : 0)} 项</span>
+            <span>{includedFiles.length + (hasWorkspaceInstructions ? 1 : 0)} 项</span>
           </div>
-          {instructionsEnabled && (
+          {hasWorkspaceInstructions && (
             <div className="context-file is-instruction">
               <FileTextOutlined />
               <div>
@@ -197,7 +199,7 @@ export function ContextDrawer({
               </div>
             </div>
           ))}
-          {includedFiles.length === 0 && !instructionsEnabled && <Empty className="context-empty" description="当前请求没有显式文件" />}
+          {includedFiles.length === 0 && !hasWorkspaceInstructions && <Empty className="context-empty" description="当前请求没有显式文件" />}
           <div className="context-note">清单来自桌面端请求附件和启用的工作区指令；工具运行中读取的项目文件不会由当前 App Server 协议回传为独立清单。</div>
         </section>
 
@@ -259,18 +261,24 @@ export function ContextDrawer({
           <div className="context-section-heading">
             <h3>手动压缩</h3>
           </div>
-          <Popconfirm
-            title="手动压缩这个会话？"
-            description="Astra 会生成压缩续接，较早细节可能只能通过摘要回溯。"
-            okText="压缩"
-            cancelText="取消"
-            disabled={compactDisabled || compacting}
-            onConfirm={onCompact}
-          >
-            <Button danger loading={compacting} disabled={compactDisabled}>
+          {compactConfirming ? (
+            <Alert
+              type="warning"
+              showIcon
+              title="手动压缩这个会话？"
+              description="Astra 会生成压缩续接，较早细节可能只能通过摘要回溯。"
+              action={(
+                <div className="context-actions">
+                  <Button size="small" disabled={compacting} onClick={() => setCompactConfirming(false)}>取消</Button>
+                  <Button danger size="small" loading={compacting} onClick={() => { setCompactConfirming(false); onCompact() }}>确认压缩</Button>
+                </div>
+              )}
+            />
+          ) : (
+            <Button danger disabled={compactDisabled} onClick={() => setCompactConfirming(true)}>
               手动压缩上下文
             </Button>
-          </Popconfirm>
+          )}
           <div className="context-note">
             {running
               ? '任务运行中暂不可压缩。'
