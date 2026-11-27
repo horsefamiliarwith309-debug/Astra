@@ -80,8 +80,8 @@ export async function getExternalCapabilities(workspacePath: string): Promise<Ex
   return {
     shell: true,
     fileEditing: true,
-    browserControl: false,
-    guiAutomation: false,
+    browserControl: true,
+    guiAutomation: process.platform === 'darwin',
     wechatCli: Boolean(wechatIde),
     wechatMcp: Boolean(wechatIde) && mcpServers.some((server) => server.name === 'wechatide'),
     mcpServers,

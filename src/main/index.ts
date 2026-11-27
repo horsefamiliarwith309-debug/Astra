@@ -13,6 +13,11 @@ import { isCodexWorkspacePath } from './codex-workspace'
 import { isAstraConversationPath, readAstraConversationSnapshot, saveAstraConversationSnapshot } from './astra-conversations'
 import { canRestartUnrestorableThread, codexContinuationPrompt, findEmptyConversation, normalizeEmptyConversations, sideTaskContinuationPrompt } from './conversation-context'
 import { BrowserManager } from './browser'
+import { AutomationBridge } from './automation-bridge'
+import { automationInstructions } from './automation-instructions'
+import { automationRoot, automationWrapperPath } from './automation-paths'
+import { AutomationService } from './automation-service'
+import { DesktopAutomationDriver } from './desktop-driver'
 import { readDocumentPreview, resolveDocumentFile } from './document-preview'
 import { copyWorkspaceDocument, documentOpenCommand, readWorkspaceDocumentContent } from './document-actions'
 import { configureWechatMcp, getExternalCapabilities, removeMcpServer, testMcpServer } from './mcp'
@@ -26,6 +31,7 @@ import type {
   Approval,
   AstraEvent,
   AuthInfo,
+  AutomationState,
   ChatMessage,
   CodexImportResult,
   Conversation,
@@ -48,6 +54,9 @@ const store = new DesktopStore()
 const singleInstanceLock = app.requestSingleInstanceLock()
 let window: BrowserWindow | null = null
 let browserManager: BrowserManager | null = null
+let desktopDriver: DesktopAutomationDriver | null = null
+let automationService: AutomationService | null = null
+let automationBridge: AutomationBridge | null = null
 let executable = ''
 let version = ''
 let auth: AuthInfo = { signedIn: false, summary: 'Checking Astra…' }
@@ -69,6 +78,7 @@ const TURN_STALL_TIMEOUT_MS = Number(process.env.ASTRA_DESKTOP_TURN_STALL_MS) ||
 const TURN_STALL_CHECK_MS = 15_000
 const conversationCreations = new Map<string, Promise<Conversation>>()
 const liveProcesses = new Set<AstraProcess>()
+const automationProcesses = new Map<string, AstraProcess>()
 const approvals = new Map<string, { approval: Approval; process: AstraProcess }>()
 const hydratedCodexConversations = new Set<string>()
 const hydratedAstraConversations = new Set<string>()
@@ -79,6 +89,15 @@ let codexRecoveryAttempted = false
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+function currentAutomationState(): AutomationState {
+  return desktopDriver?.getState() || { mode: 'idle', activeApp: '', lastAction: '', error: '' }
+}
+
+function requireDesktopDriver(): DesktopAutomationDriver {
+  if (!desktopDriver) throw new Error('桌面自动化尚未就绪。')
+  return desktopDriver
 }
 
 function activeWorkspace(): Workspace {
@@ -201,6 +220,7 @@ async function snapshot(): Promise<DesktopSnapshot> {
     subagents: data.subagents,
     runningConversationIds: [...new Set([...activeTurns.keys(), ...startingTurns.keys()])],
     approvals: [...approvals.values()].map(({ approval }) => approval),
+    automation: currentAutomationState(),
     codexImport: data.codexImport || null,
     settings: data.settings,
   }
@@ -244,20 +264,30 @@ async function findExecutable(): Promise<string> {
 
 async function stopProcessInstance(current: AstraProcess): Promise<void> {
   liveProcesses.delete(current)
+  for (const [conversationId, process] of automationProcesses) {
+    if (process === current) automationProcesses.delete(conversationId)
+  }
   await current.stop()
 }
 
-async function startProcess(workspace: Workspace): Promise<AstraProcess> {
+async function startProcess(workspace: Workspace, conversationId = ''): Promise<AstraProcess> {
   if (workspace.codexSourcePath && !isCodexWorkspacePath(workspace.path)) {
     throw new Error('Codex 导入工作区尚未完成隔离，请重新打开 Astra Desktop。')
   }
   if (workspace.available === false) throw new Error(`项目目录不存在：${workspace.path}`)
   const data = await store.load()
   await mkdir(attachmentRoot(), { recursive: true })
-  const current = new AstraProcess(executable, workspace.path, data.settings.model, undefined, [attachmentRoot()])
+  await mkdir(automationRoot(), { recursive: true })
+  const binDirectory = path.dirname(automationWrapperPath())
+  const current = new AstraProcess(executable, workspace.path, data.settings.model, undefined, [attachmentRoot(), automationRoot()], {
+    PATH: [binDirectory, process.env.PATH || ''].filter(Boolean).join(path.delimiter),
+    ASTRA_DESKTOP_AUTOMATION_CONVERSATION: conversationId,
+    ASTRA_DESKTOP_AUTOMATION_TOKEN: automationBridge?.tokenFor(conversationId) || '',
+  })
   try {
     await current.start()
     liveProcesses.add(current)
+    if (conversationId) automationProcesses.set(conversationId, current)
     return current
   } catch (error) {
     await stopProcessInstance(current)
@@ -276,12 +306,13 @@ async function bindConversation(
   pendingMessageIds: readonly string[] = [],
 ): Promise<{ current: AstraProcess; threadId: string }> {
   const workspace = workspaceForConversation(conversation)
-  const current = await startProcess(workspace)
+  const current = await startProcess(workspace, conversation.id)
   current.events.on('notification', (method: string, params: Record<string, unknown>) => {
     void handleNotification(conversation.id, current, method, params)
   })
   current.events.on('exit', () => {
     liveProcesses.delete(current)
+    if (automationProcesses.get(conversation.id) === current) automationProcesses.delete(conversation.id)
     if (activeTurns.get(conversation.id)?.process === current) {
       void failTurn(conversation.id, 'Astra App Server stopped unexpectedly.')
     }
@@ -492,7 +523,9 @@ async function handleNotification(conversationId: string, current: AstraProcess,
       const description = item.arguments?.description || item.input?.description || ''
       const id = crypto.randomUUID()
       message.tools.push({ id, name, description, status: 'running' })
-      const step = startToolStep(messageSteps(message), name, description, now, id)
+      const automationAction = /astra-desktop-automate\s+([a-z_]+)/i.exec(description)?.[1]
+      const step = startToolStep(messageSteps(message), automationAction || name, description, now, id)
+      step.toolName = name
       if (name === 'agent') {
         const controlAction = isSubagentControlAction(description)
         if (controlAction) {
@@ -854,6 +887,7 @@ async function startTurn(
       const result = await current.request('turn/start', turnParams(bound.threadId, turnText, {
         model: data.settings.model,
         permissionMode: data.settings.permissionMode,
+        developerInstructions: automationInstructions(),
       }))
       const id = (result.turn as { id?: string })?.id
       if (!id) throw new Error('Astra did not return a task ID.')
@@ -1276,6 +1310,10 @@ function registerIpc(): void {
       approvals.delete(id)
       void broadcast()
     },
+    getAutomationState: async () => currentAutomationState(),
+    takeoverAutomation: async () => requireDesktopDriver().takeover(),
+    resumeAutomation: async () => requireDesktopDriver().resume(),
+    stopAutomation: async () => requireDesktopDriver().stop(),
     refreshAuth: async () => {
       auth = await readAuth(executable)
       await broadcast()
@@ -1347,6 +1385,8 @@ function registerIpc(): void {
     onApproval: (listener) => subscribe('astra:approval', listener),
     onSnapshot: (listener) => subscribe('astra:snapshot', listener),
     onBrowserState: (listener) => subscribe('astra:browserState', listener),
+    onAutomationState: (listener) => subscribe('astra:automationState', listener),
+    onBrowserOpenRequested: (listener) => subscribe('astra:browserOpenRequested', listener),
   }
   for (const [key, value] of Object.entries(api)) {
     if (key.startsWith('on') || key === 'browser') continue
@@ -1423,6 +1463,33 @@ async function createWorkspace(name: string): Promise<Workspace> {
   return workspace
 }
 
+async function setupAutomation(): Promise<void> {
+  await automationBridge?.stop()
+  automationBridge = null
+  automationService = null
+  desktopDriver = null
+  if (!browserManager) return
+  const manager = browserManager
+  desktopDriver = new DesktopAutomationDriver((state) => {
+    window?.webContents.send('astra:automationState', state)
+  })
+  automationService = new AutomationService(manager, desktopDriver, async () => {
+    window?.webContents.send('astra:browserOpenRequested')
+    if (window && !window.isDestroyed()) {
+      window.show()
+      window.focus()
+      manager.focus()
+    }
+    await delay(220)
+  })
+  automationBridge = new AutomationBridge(automationService, async (conversationId) => automationProcesses.has(conversationId))
+  try {
+    await automationBridge.start()
+  } catch (error) {
+    desktopDriver.reportError(errorText(error))
+  }
+}
+
 async function createWindow(): Promise<void> {
   window = new BrowserWindow({
     width: 1440,
@@ -1444,6 +1511,10 @@ async function createWindow(): Promise<void> {
   window.on('closed', () => {
     browserManager?.destroy()
     browserManager = null
+    void automationBridge?.stop()
+    automationBridge = null
+    automationService = null
+    desktopDriver = null
     window = null
   })
   window.webContents.setWindowOpenHandler(({ url }) => {
@@ -1456,6 +1527,7 @@ async function createWindow(): Promise<void> {
   } else {
     await window.loadFile(path.join(__dirname, '../renderer/index.html'))
   }
+  await setupAutomation()
 }
 
 if (!singleInstanceLock) {
@@ -1502,6 +1574,7 @@ if (!singleInstanceLock) {
     clearInterval(turnStallWatchdog)
     for (const conversationId of subagentPollers.keys()) stopSubagentPolling(conversationId)
     for (const current of liveProcesses) void stopProcessInstance(current)
+    void automationBridge?.stop()
   })
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) void createWindow()

@@ -12,6 +12,7 @@ describe('run steps', () => {
     expect(stepDefinitionForTool('bash')).toEqual({ kind: 'command', title: '终端命令' })
     expect(stepDefinitionForTool('str_replace')).toEqual({ kind: 'edit', title: '修改文件' })
     expect(stepDefinitionForTool('web_fetch')).toEqual({ kind: 'web', title: '网页操作' })
+    expect(stepDefinitionForTool('astra-desktop-automate desktop_click')).toEqual({ kind: 'tool', title: '桌面自动化' })
     expect(stepDefinitionForTool('agent')).toEqual({ kind: 'subagent', title: '子智能体' })
   })
 

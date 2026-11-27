@@ -1,4 +1,14 @@
 import type { FileAttachmentKind } from '@shared/files'
+import type { AutomationState } from '@shared/automation'
+
+export type {
+  AutomationMode,
+  AutomationState,
+  BrowserDownloadResult,
+  BrowserPageContent,
+  BrowserScreenshotResult,
+  DesktopScreenshotResult,
+} from '@shared/automation'
 
 export const PERMISSION_MODES = ['prompt', 'accept_edits', 'plan', 'deny', 'auto', 'bypass'] as const
 export type PermissionMode = (typeof PERMISSION_MODES)[number]
@@ -275,6 +285,7 @@ export interface DesktopSnapshot {
   subagents: Conversation[]
   runningConversationIds: string[]
   approvals: Approval[]
+  automation: AutomationState
   codexImport: CodexImportSummary | null
   settings: {
     model: string
@@ -322,6 +333,10 @@ export type DesktopApi = {
   writeClipboard(text: string): Promise<void>
   interrupt(): Promise<void>
   respondApproval(id: string, decision: 'allow_once' | 'always' | 'deny'): Promise<void>
+  getAutomationState(): Promise<AutomationState>
+  takeoverAutomation(): Promise<AutomationState>
+  resumeAutomation(): Promise<AutomationState>
+  stopAutomation(): Promise<AutomationState>
   refreshAuth(): Promise<AuthInfo>
   openWorkspace(id?: string): Promise<void>
   browser: {
@@ -339,4 +354,6 @@ export type DesktopApi = {
   onApproval(listener: (approval: Approval) => void): () => void
   onSnapshot(listener: (snapshot: DesktopSnapshot) => void): () => void
   onBrowserState(listener: (state: BrowserSnapshot) => void): () => void
+  onAutomationState(listener: (state: AutomationState) => void): () => void
+  onBrowserOpenRequested(listener: () => void): () => void
 }
