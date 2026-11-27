@@ -3,6 +3,11 @@ import type { FileAttachmentKind } from '@shared/files'
 export const PERMISSION_MODES = ['prompt', 'accept_edits', 'plan', 'deny', 'auto', 'bypass'] as const
 export type PermissionMode = (typeof PERMISSION_MODES)[number]
 export const VISIBLE_PERMISSION_MODES = ['prompt', 'auto', 'bypass'] as const
+export const WORKSPACE_COLORS = ['terracotta', 'blue', 'green', 'gold', 'purple', 'cyan', 'pink', 'slate'] as const
+export type WorkspaceColor = (typeof WORKSPACE_COLORS)[number]
+export const WORKSPACE_SHAPES = ['rounded', 'circle', 'square', 'diamond'] as const
+export type WorkspaceShape = (typeof WORKSPACE_SHAPES)[number]
+export const WORKSPACE_EMOJIS = ['📁', '🚀', '🎮', '📚', '🧪', '🤖', '💼', '🎨', '🛠️', '🌱', '🔬', '💡'] as const
 
 export interface ModelInfo {
   name: string
@@ -22,6 +27,19 @@ export interface Workspace {
   name: string
   available?: boolean
   managed?: boolean
+  nameCustomized?: boolean
+  pinned?: boolean
+  emoji?: string
+  color?: WorkspaceColor
+  shape?: WorkspaceShape
+}
+
+export type WorkspaceMetadataPatch = {
+  name?: string
+  pinned?: boolean
+  emoji?: string | null
+  color?: WorkspaceColor
+  shape?: WorkspaceShape
 }
 
 export type MessageRole = 'user' | 'assistant' | 'system'
@@ -268,6 +286,8 @@ export type DesktopApi = {
   chooseWorkspace(): Promise<Workspace | null>
   addWorkspace(path: string): Promise<Workspace>
   createWorkspace(name: string): Promise<Workspace>
+  updateWorkspace(id: string, input: WorkspaceMetadataPatch): Promise<Workspace>
+  archiveWorkspace(id: string): Promise<number>
   getExternalCapabilities(): Promise<ExternalCapabilities>
   configureWechatMcp(token: string): Promise<ExternalCapabilities>
   testMcpServer(name: string, scope: 'user' | 'project'): Promise<McpTestResult>
@@ -295,7 +315,7 @@ export type DesktopApi = {
   interrupt(): Promise<void>
   respondApproval(id: string, decision: 'allow_once' | 'always' | 'deny'): Promise<void>
   refreshAuth(): Promise<AuthInfo>
-  openWorkspace(): Promise<void>
+  openWorkspace(id?: string): Promise<void>
   browser: {
     open(url?: string): Promise<BrowserSnapshot>
     close(): Promise<void>

@@ -1,5 +1,6 @@
 import path from 'node:path'
 import type { Conversation, DesktopSnapshot, Workspace } from '@shared/types'
+import { orderWorkspaces } from './workspace-metadata'
 
 export const DESKTOP_WORKSPACES = [
   { name: 'matirxflow', directory: 'matirxflow' },
@@ -50,11 +51,11 @@ export function selectDesktopWorkspaces(workspaces: Workspace[]): Workspace[] {
     return definition ? [{ workspace, definition }] : []
   })
     .sort((a, b) => DESKTOP_WORKSPACES.indexOf(a.definition) - DESKTOP_WORKSPACES.indexOf(b.definition))
-    .map(({ workspace, definition }) => workspace.name === definition.name ? workspace : { ...workspace, name: definition.name })
+    .map(({ workspace, definition }) => workspace.nameCustomized || workspace.name === definition.name ? workspace : { ...workspace, name: definition.name })
   const managed = workspaces.filter((workspace) => workspace.managed)
     .slice()
     .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
-  return [...preferred, ...managed]
+  return orderWorkspaces([...preferred, ...managed])
 }
 
 export function applyWorkspacePolicy(data: WorkspaceState): WorkspacePolicyResult {
