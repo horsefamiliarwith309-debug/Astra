@@ -36,6 +36,11 @@ const api: DesktopApi = {
   openAttachment: (path) => ipcRenderer.invoke('astra:openAttachment', path),
   openExternal: (url) => ipcRenderer.invoke('astra:openExternal', url),
   readDocument: (path) => ipcRenderer.invoke('astra:readDocument', path),
+  openDocument: (path, target) => ipcRenderer.invoke('astra:openDocument', path, target),
+  saveDocumentAs: (path) => ipcRenderer.invoke('astra:saveDocumentAs', path),
+  readDocumentContent: (path) => ipcRenderer.invoke('astra:readDocumentContent', path),
+  revealDocument: (path) => ipcRenderer.invoke('astra:revealDocument', path),
+  writeClipboard: (text) => ipcRenderer.invoke('astra:writeClipboard', text),
   browser: {
     open: (url) => ipcRenderer.invoke('astra:browser.open', url),
     close: () => ipcRenderer.invoke('astra:browser.close'),

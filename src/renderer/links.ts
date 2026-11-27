@@ -1,3 +1,16 @@
+import { classifyFile } from '@shared/files'
+
+export type LinkAction = 'open-file' | 'preview-app' | 'choose-application' | 'save-as' | 'copy-path' | 'copy-content' | 'reveal' | 'open-external' | 'open-embedded' | 'copy-link'
+
+export type LinkActionContext = {
+  href: string
+  filePath: string | null
+}
+
+export function canCopyDocumentContent(filePath: string): boolean {
+  return classifyFile(filePath)?.kind === 'text'
+}
+
 export function isExternalLink(href: string): boolean {
   try {
     const url = new URL(href)
