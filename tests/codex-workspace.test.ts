@@ -69,6 +69,16 @@ describe('copyCodexWorkspace', () => {
     expect(await readFile(path.join(reused.path, 'index.ts'), 'utf8')).toBe('export const value = 2\n')
   })
 
+  it('copies initialized Git repositories that do not have a first commit', async () => {
+    await writeFile(path.join(source, 'uncommitted.txt'), 'work in progress\n')
+    await execute('git', ['init', '--quiet', source])
+
+    const copy = await copyCodexWorkspace(source)
+    expect(await readFile(path.join(copy.path, 'uncommitted.txt'), 'utf8')).toBe('work in progress\n')
+    expect((await lstat(path.join(copy.path, '.git'))).isDirectory()).toBe(true)
+    expect((await execute('git', ['-C', copy.path, 'remote', '-v'])).stdout.trim()).toBe('')
+  })
+
   it('preserves Git context when the Codex cwd is a repository subdirectory', async () => {
     const repository = path.join(root, 'repository')
     const nested = path.join(repository, 'packages', 'app')
