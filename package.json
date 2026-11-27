@@ -7,11 +7,12 @@
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
-    "build": "electron-vite build",
+    "predev": "node scripts/build-desktop-input.mjs",
+    "build": "electron-vite build && node scripts/build-desktop-input.mjs",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json",
     "test": "vitest run",
-    "pack": "electron-vite build && electron-builder --dir",
-    "dist": "electron-vite build && electron-builder",
+    "pack": "npm run build && electron-builder --dir",
+    "dist": "npm run build && electron-builder",
     "postdist": "node scripts/cleanup-release.mjs"
   },
   "dependencies": {
@@ -46,6 +47,9 @@
     "files": [
       "out/**/*",
       "package.json"
+    ],
+    "asarUnpack": [
+      "out/main/desktop-input"
     ],
     "afterSign": "scripts/adhoc-sign.cjs",
     "mac": {

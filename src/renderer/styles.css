@@ -197,6 +197,16 @@ button:focus-visible, textarea:focus-visible { outline: 2px solid var(--color-ac
 .model-select { width: 186px; }
 .permission-select { width: 126px; }
 .connection-alert, .error-alert { flex: 0 0 auto; margin: 12px var(--space-page) 0; }
+.automation-bar { flex: 0 0 auto; display: flex; align-items: center; gap: 10px; margin: 12px var(--space-page) 0; padding: 10px 12px; border: 1px solid var(--color-border); border-radius: var(--radius-panel); background: var(--color-canvas); }
+.automation-bar-icon { flex: 0 0 auto; color: var(--color-accent); font-size: 16px; }
+.automation-bar-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.automation-bar-copy strong { font-size: 12px; font-weight: 600; }
+.automation-bar-copy span, .automation-bar-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-muted); font-size: 10px; }
+.automation-bar-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; }
+.automation-human { border-color: color-mix(in srgb, var(--color-accent) 35%, var(--color-border)); background: var(--color-accent-soft); }
+.automation-running .automation-bar-icon { animation: pulse 1.4s ease-in-out infinite; }
+.automation-error { border-color: color-mix(in srgb, var(--color-danger) 35%, var(--color-border)); }
+.automation-error .automation-bar-icon, .automation-error .automation-bar-copy span { color: var(--color-danger); }
 
 .chat-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .message-list { width: min(100%, 824px); margin: 0 auto; padding: 32px 24px 40px; }
@@ -670,6 +680,9 @@ button:focus-visible, textarea:focus-visible { outline: 2px solid var(--color-ac
   .header-actions > .ant-btn { padding-inline: 6px; }
   .header-context-copy, .header-context-button { padding-inline: 6px; }
   .header-context-copy { display: none; }
+  .automation-bar { flex-wrap: wrap; align-items: flex-start; }
+  .automation-bar-copy { flex: 1 1 calc(100% - 32px); }
+  .automation-bar-actions { width: 100%; justify-content: flex-end; }
   .import-scroll { padding: 28px 20px 40px; }
   .import-source-main { flex-wrap: wrap; padding: 16px; }
   .source-selection { margin-left: 56px; }

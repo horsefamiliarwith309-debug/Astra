@@ -12,7 +12,13 @@ export default defineConfig({
     },
     build: {
       rollupOptions: {
-        input: path.resolve(__dirname, 'src/main/index.ts'),
+        input: {
+          index: path.resolve(__dirname, 'src/main/index.ts'),
+          'automation-cli': path.resolve(__dirname, 'src/main/automation-cli.ts'),
+        },
+        output: {
+          entryFileNames: '[name].js',
+        },
       },
     },
   },

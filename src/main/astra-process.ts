@@ -26,6 +26,7 @@ export class AstraProcess {
     private readonly launcher: Launcher = spawn,
     private readonly additionalDirectories: readonly string[] = [],
     private readonly options: { instructionsEnabled?: boolean } = {},
+    private readonly environment: Record<string, string> = {},
   ) {}
 
   async start(): Promise<void> {
@@ -40,7 +41,7 @@ export class AstraProcess {
   }
 
   private async launch(): Promise<void> {
-    const env = { ...process.env }
+    const env = { ...process.env, ...this.environment }
     delete env.ASTRA_CLI_AUTO_APPROVE
     const child = this.launcher(this.executable, serveArgs(this.model, this.additionalDirectories, this.options), {
       cwd: this.cwd,
@@ -158,6 +159,7 @@ export interface TurnOptions {
   permissionMode: PermissionMode
   reasoningEffort?: string
   workspaceInstructions?: string
+  developerInstructions?: string
 }
 
 export function serveArgs(
@@ -174,11 +176,14 @@ export function serveArgs(
 }
 
 export function turnParams(threadId: string, text: string, options: TurnOptions) {
+  const developerInstructions = [options.developerInstructions, options.workspaceInstructions?.trim()]
+    .filter((value): value is string => Boolean(value))
+    .join('\n\n')
   return {
     threadId,
     input: [{ type: 'text', text }],
     model: options.reasoningEffort ? `${options.model}(thinking:${options.reasoningEffort})` : options.model,
     permissionMode: options.permissionMode,
-    ...(options.workspaceInstructions?.trim() ? { developerInstructions: options.workspaceInstructions } : {}),
+    ...(developerInstructions ? { developerInstructions } : {}),
   }
 }

@@ -22,6 +22,9 @@ export function stepDefinitionForTool(name: string): { kind: RunStepKind; title:
   if (normalized.includes('web') || normalized.includes('browser')) {
     return { kind: 'web', title: '网页操作' }
   }
+  if (normalized.includes('desktop') || normalized.includes('gui')) {
+    return { kind: 'tool', title: '桌面自动化' }
+  }
   return { kind: 'tool', title: name || '工具调用' }
 }
 

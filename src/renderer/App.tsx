@@ -16,6 +16,7 @@ import {
   MacCommandOutlined,
   CopyOutlined,
   DeleteOutlined,
+  DesktopOutlined,
   DownloadOutlined,
   EditOutlined,
   ExportOutlined,
@@ -38,6 +39,7 @@ import {
   PushpinOutlined,
   PlusOutlined,
   PieChartOutlined,
+  PlayCircleOutlined,
   ReloadOutlined,
   RollbackOutlined,
   SearchOutlined,
@@ -51,10 +53,11 @@ import {
 import zhCN from 'antd/locale/zh_CN'
 import { MAX_FILE_ATTACHMENTS } from '@shared/constants'
 import { classifyFile, FILE_ACCEPT, formatFileSize, maxBytesForFile } from '@shared/files'
-import type { ChatMessage, CodexDetection, Conversation, ConversationMetadataPatch, DesktopApi, DesktopSnapshot, DocumentPreview, FileAttachmentInput, PermissionMode, Workspace, WorkspaceMetadataPatch } from '@shared/types'
+import type { AutomationState, ChatMessage, CodexDetection, Conversation, ConversationMetadataPatch, DesktopApi, DesktopSnapshot, DocumentPreview, ExternalCapabilities, FileAttachmentInput, McpTestResult, PermissionMode, Workspace, WorkspaceMetadataPatch } from '@shared/types'
 import { VISIBLE_PERMISSION_MODES } from '@shared/types'
 import { AstraMark } from './AstraMark'
 import { ApprovalCard } from './ApprovalCard'
+import { AutomationBar } from './AutomationBar'
 import { BrowserPanel } from './BrowserPanel'
 import { ContextDrawer } from './ContextDrawer'
 import { CapabilityCenter } from './CapabilityCenter'
@@ -628,6 +631,12 @@ function WorkspaceApp() {
   const [workspaceRenameValue, setWorkspaceRenameValue] = useState('')
   const [workspaceAppearanceTarget, setWorkspaceAppearanceTarget] = useState<Workspace | null>(null)
   const [workspaceMetadataBusy, setWorkspaceMetadataBusy] = useState(false)
+  const [externalCapabilities, setExternalCapabilities] = useState<ExternalCapabilities | null>(null)
+  const [externalLoading, setExternalLoading] = useState(false)
+  const [wechatToken, setWechatToken] = useState('')
+  const [configuringWechat, setConfiguringWechat] = useState(false)
+  const [mcpBusy, setMcpBusy] = useState('')
+  const [mcpTestResult, setMcpTestResult] = useState<McpTestResult | null>(null)
   const [navigationOpen, setNavigationOpen] = useState(false)
   const [conversationPanelOpen, setConversationPanelOpen] = useState(true)
   const [batchMode, setBatchMode] = useState(false)
@@ -661,6 +670,8 @@ function WorkspaceApp() {
   const [contextOpen, setContextOpen] = useState(false)
   const [compacting, setCompacting] = useState(false)
   const [approvalBusy, setApprovalBusy] = useState(false)
+  const [automation, setAutomation] = useState<AutomationState>({ mode: 'idle', activeApp: '', lastAction: '', error: '' })
+  const [automationBusy, setAutomationBusy] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
   const followLatestRef = useRef(true)
   const documentRequestRef = useRef(0)
@@ -669,7 +680,9 @@ function WorkspaceApp() {
 
   const refresh = useCallback(async () => {
     try {
-      setSnapshot(await window.astraDesktop.getSnapshot())
+      const next = await window.astraDesktop.getSnapshot()
+      setSnapshot(next)
+      setAutomation(next.automation)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     }
@@ -766,6 +779,34 @@ function WorkspaceApp() {
     setDocumentLoading(false)
     setDocumentError('')
   }, [])
+
+  const controlAutomation = useCallback(async (action: () => Promise<AutomationState>) => {
+    setAutomationBusy(true)
+    try {
+      setAutomation(await action())
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setAutomationBusy(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    const unsubscribeState = window.astraDesktop.onAutomationState(setAutomation)
+    const unsubscribeBrowser = window.astraDesktop.onBrowserOpenRequested(() => {
+      setView('chat')
+      closeDocument()
+      setSelectedSubagentId(null)
+      setBrowserOpen(true)
+    })
+    void window.astraDesktop.getAutomationState().then(setAutomation).catch((cause: unknown) => {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    })
+    return () => {
+      unsubscribeState()
+      unsubscribeBrowser()
+    }
+  }, [closeDocument])
 
   const openSubagent = useCallback((conversationId: string) => {
     closeDocument()
@@ -1031,6 +1072,25 @@ function WorkspaceApp() {
     setNavigationOpen(false)
     setView('capabilities')
   }, [])
+
+  const refreshExternalCapabilities = useCallback(async () => {
+    setExternalLoading(true)
+    try {
+      setExternalCapabilities(await window.astraDesktop.getExternalCapabilities())
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setExternalLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (snapshot) void refreshExternalCapabilities()
+  }, [snapshot?.settings.activeWorkspaceId, refreshExternalCapabilities])
+
+  useEffect(() => {
+    if (settingsOpen) void refreshExternalCapabilities()
+  }, [settingsOpen, refreshExternalCapabilities])
 
   const newConversation = useCallback(() => {
     setNavigationOpen(false)
@@ -1427,6 +1487,19 @@ function WorkspaceApp() {
             >
               <Tooltip title="导出会话"><Button type="text" icon={<ExportOutlined />} aria-label="导出会话" /></Tooltip>
             </Dropdown>
+            {externalCapabilities?.guiAutomation && (
+              <Tooltip title={automation.mode === 'human' || automation.mode === 'stopped' ? '恢复桌面自动化' : '人工接管桌面自动化'}>
+                <Button
+                  type="text"
+                  icon={automation.mode === 'human' || automation.mode === 'stopped' ? <PlayCircleOutlined /> : <DesktopOutlined />}
+                  aria-label={automation.mode === 'human' || automation.mode === 'stopped' ? '恢复桌面自动化' : '人工接管桌面自动化'}
+                  aria-pressed={automation.mode === 'human' || automation.mode === 'stopped'}
+                  className={automation.mode === 'human' || automation.mode === 'stopped' ? 'active' : ''}
+                  loading={automationBusy}
+                  onClick={() => void controlAutomation(() => automation.mode === 'human' || automation.mode === 'stopped' ? window.astraDesktop.resumeAutomation() : window.astraDesktop.takeoverAutomation())}
+                />
+              </Tooltip>
+            )}
             <Tooltip title="内置浏览器"><Button type="text" icon={<GlobalOutlined />} aria-label="打开内置浏览器" aria-pressed={browserOpen} className={browserOpen ? 'active' : ''} onClick={() => { closeDocument(); setSelectedSubagentId(null); setBrowserOpen(true) }} /></Tooltip>
             <Tooltip title="设置（⌘,）"><Button type="text" icon={<SettingOutlined />} aria-label="设置" onClick={() => setSettingsOpen(true)} /></Tooltip>
           </div>
@@ -1443,6 +1516,13 @@ function WorkspaceApp() {
           />
         )}
         {error && <Alert className="error-alert" type="error" showIcon closable={{ onClose: () => setError('') }} title="操作失败" description={error} />}
+        <AutomationBar
+          state={automation}
+          busy={automationBusy}
+          onTakeover={() => void controlAutomation(() => window.astraDesktop.takeoverAutomation())}
+          onResume={() => void controlAutomation(() => window.astraDesktop.resumeAutomation())}
+          onStop={() => void controlAutomation(() => window.astraDesktop.stopAutomation())}
+        />
         {conversation && conversation.source !== 'codex' && conversation.resumeUnavailable && (
           <Alert
             className="readonly-alert"
@@ -2001,6 +2081,65 @@ function WorkspaceApp() {
             <h3>能力中心</h3>
             <Button icon={<AppstoreOutlined />} onClick={() => { setSettingsOpen(false); openCapabilityView() }}>打开能力中心</Button>
             <p className="settings-help">统一管理 Skill、MCP、工具权限和调用日志。</p>
+          </section>
+          <section className="settings-section">
+            <h3>外部应用与自动化</h3>
+            <div className="capability-list">
+              <div><span>Shell 与文件编辑</span><strong className="capability-yes">已支持</strong></div>
+              <div><span>内置浏览器</span><strong className="capability-yes">人工导航 · 模型读取/点击/输入/截图/下载</strong></div>
+              <div><span>通用 macOS GUI 自动化</span><strong className={externalCapabilities?.guiAutomation ? 'capability-yes' : ''}>{externalCapabilities?.guiAutomation ? '独立驱动 · 支持人工接管' : '仅 macOS 可用'}</strong></div>
+              <div><span>微信开发者工具 CLI</span><strong className={externalCapabilities?.wechatCli ? 'capability-yes' : ''}>{externalLoading ? '检测中…' : externalCapabilities?.wechatCli ? '已检测到' : '未检测到'}</strong></div>
+              <div><span>微信开发者工具 MCP</span><strong className={externalCapabilities?.wechatMcp ? 'capability-yes' : ''}>{externalLoading ? '检测中…' : externalCapabilities?.wechatMcp ? '已配置' : '未配置'}</strong></div>
+            </div>
+            <p className="settings-help">模型通过 Astra Desktop 私有驱动操作内置浏览器和 macOS 应用。工具调用沿用当前权限模式；桌面自动化可随时人工接管，接管后模型不能继续发送鼠标或键盘动作。密码、令牌等敏感信息必须由你手动输入，不能交给桌面输入。微信开发者工具通过官方 MCP 接入后，可继续使用编译、刷新、预览和上传能力。</p>
+            <div className="mcp-server-list">
+              {(externalCapabilities?.mcpServers || []).map((server) => (
+                <div className="mcp-server-row" key={`${server.scope}:${server.name}`}>
+                  <div><strong>{server.name}</strong><span>{server.scope === 'user' ? '用户级' : '项目级'} · {server.transport}</span></div>
+                  <Button size="small" loading={mcpBusy === `${server.scope}:${server.name}`} onClick={() => void execute(async () => {
+                    setMcpBusy(`${server.scope}:${server.name}`)
+                    setMcpTestResult(null)
+                    try { setMcpTestResult(await window.astraDesktop.testMcpServer(server.name, server.scope)) }
+                    finally { setMcpBusy('') }
+                  })}>测试</Button>
+                  <Tooltip title="移除 MCP"><Button size="small" danger type="text" aria-label={`移除 MCP ${server.name}`} onClick={() => void execute(async () => {
+                    setExternalCapabilities(await window.astraDesktop.removeMcpServer(server.name, server.scope))
+                    setMcpTestResult(null)
+                  })}>移除</Button></Tooltip>
+                </div>
+              ))}
+              {externalCapabilities && externalCapabilities.mcpServers.length === 0 && <p className="settings-help">暂无 MCP 连接器。</p>}
+            </div>
+            {mcpTestResult && <Alert className="mcp-test-result" type={mcpTestResult.ok ? 'success' : 'error'} showIcon title={mcpTestResult.ok ? 'MCP 连接成功' : 'MCP 连接失败'} description={mcpTestResult.detail} />}
+            <div className="wechat-mcp-form">
+              <Input.Password
+                aria-label="微信开发者工具 MCP Token"
+                placeholder="从微信开发者工具 设置 → 安全 复制 MCP Token"
+                value={wechatToken}
+                onChange={(event) => setWechatToken(event.target.value)}
+                onPressEnter={() => void execute(async () => {
+                  setConfiguringWechat(true)
+                  try {
+                    setExternalCapabilities(await window.astraDesktop.configureWechatMcp(wechatToken))
+                    setWechatToken('')
+                    message.success('微信开发者工具 MCP 已配置，新建对话后生效')
+                  } finally {
+                    setConfiguringWechat(false)
+                  }
+                })}
+              />
+              <Button type="primary" loading={configuringWechat} disabled={!wechatToken.trim()} onClick={() => void execute(async () => {
+                setConfiguringWechat(true)
+                try {
+                  setExternalCapabilities(await window.astraDesktop.configureWechatMcp(wechatToken))
+                  setWechatToken('')
+                  message.success('微信开发者工具 MCP 已配置，新建对话后生效')
+                } finally {
+                  setConfiguringWechat(false)
+                }
+              })}>配置微信 MCP</Button>
+            </div>
+            <p className="settings-help">Token 只保存在本机 macOS 钥匙串中，不会写入项目、日志或 Codex 配置。配置修改在下一次新建对话时加载。</p>
           </section>
         </div>
       </Drawer>

@@ -95,6 +95,18 @@ describe('AstraProcess', () => {
     await client.stop()
   })
 
+  it('passes the private automation command path and conversation context to Astra', async () => {
+    let options: SpawnOptionsWithoutStdio | undefined
+    const client = new AstraProcess('/test/astra', '/tmp', 'test-model', (_command, _args, input) => {
+      options = input
+      return new FakeChild() as unknown as ChildProcessWithoutNullStreams
+    }, [], {}, { PATH: '/app/bin', ASTRA_DESKTOP_AUTOMATION_CONVERSATION: 'conversation-1' })
+    await client.start()
+    expect(options?.env?.PATH).toBe('/app/bin')
+    expect(options?.env?.ASTRA_DESKTOP_AUTOMATION_CONVERSATION).toBe('conversation-1')
+    await client.stop()
+  })
+
   it('initializes and correlates JSON-RPC responses with requests', async () => {
     const client = new AstraProcess('/test/astra', '/tmp', 'test-model', fakeLauncher)
     await client.start()
@@ -173,6 +185,20 @@ describe('serveArgs', () => {
 })
 
 describe('turnParams', () => {
+  it('includes automation instructions only when supplied', () => {
+    expect(turnParams('thread-1', '检查项目', {
+      model: 'glm-5.3',
+      permissionMode: 'accept_edits',
+      developerInstructions: 'Use astra-desktop-automate.',
+    })).toEqual({
+      threadId: 'thread-1',
+      input: [{ type: 'text', text: '检查项目' }],
+      model: 'glm-5.3',
+      permissionMode: 'accept_edits',
+      developerInstructions: 'Use astra-desktop-automate.',
+    })
+  })
+
   it('uses the exact App Server field names and selected safeguards', () => {
     expect(turnParams('thread-1', '检查项目', { model: 'glm-5.3', permissionMode: 'accept_edits', reasoningEffort: 'low' })).toEqual({
       threadId: 'thread-1',
@@ -193,5 +219,14 @@ describe('turnParams', () => {
       permissionMode: 'accept_edits',
       workspaceInstructions: '只使用 pnpm',
     })).toMatchObject({ developerInstructions: '只使用 pnpm' })
+  })
+
+  it('combines automation and workspace instructions without dropping either', () => {
+    expect(turnParams('thread-1', '检查项目', {
+      model: 'glm-5.3',
+      permissionMode: 'accept_edits',
+      developerInstructions: 'Use astra-desktop-automate.',
+      workspaceInstructions: '只使用 pnpm',
+    })).toMatchObject({ developerInstructions: 'Use astra-desktop-automate.\n\n只使用 pnpm' })
   })
 })

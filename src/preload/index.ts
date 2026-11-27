@@ -49,6 +49,10 @@ const api: DesktopApi = {
   flushQueuedMessages: (conversationId) => ipcRenderer.invoke('astra:flushQueuedMessages', conversationId),
   interrupt: () => ipcRenderer.invoke('astra:interrupt'),
   respondApproval: (id, decision) => ipcRenderer.invoke('astra:respondApproval', id, decision),
+  getAutomationState: () => ipcRenderer.invoke('astra:getAutomationState'),
+  takeoverAutomation: () => ipcRenderer.invoke('astra:takeoverAutomation'),
+  resumeAutomation: () => ipcRenderer.invoke('astra:resumeAutomation'),
+  stopAutomation: () => ipcRenderer.invoke('astra:stopAutomation'),
   refreshAuth: () => ipcRenderer.invoke('astra:refreshAuth'),
   openWorkspace: (id) => ipcRenderer.invoke('astra:openWorkspace', id),
   openAttachment: (path) => ipcRenderer.invoke('astra:openAttachment', path),
@@ -75,6 +79,8 @@ const api: DesktopApi = {
   onApproval: (listener) => subscribe('astra:approval', listener),
   onSnapshot: (listener) => subscribe('astra:snapshot', listener),
   onBrowserState: (listener) => subscribe('astra:browserState', listener),
+  onAutomationState: (listener) => subscribe('astra:automationState', listener),
+  onBrowserOpenRequested: (listener) => subscribe('astra:browserOpenRequested', listener),
 }
 
 function subscribe<T>(channel: string, listener: (value: T) => void): () => void {
