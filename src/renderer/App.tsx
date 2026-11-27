@@ -918,7 +918,7 @@ function WorkspaceApp() {
     }
     const text = messageEditValue.trim()
     setMessageActionBusy(true)
-    void execute(() => window.astraDesktop.resendMessage(conversationId, messageId, text), '已从编辑消息创建分支')
+    void execute(() => window.astraDesktop.resendMessage(conversationId, messageId, text), '已重发消息')
       .finally(() => {
         setMessageActionBusy(false)
         setMessageEditTarget(null)
@@ -1753,12 +1753,12 @@ function WorkspaceApp() {
         open
         onCancel={() => !messageActionBusy && setMessageEditTarget(null)}
         onOk={submitMessageEdit}
-        okText="创建分支并重发"
+        okText="重发"
         cancelText="取消"
         confirmLoading={messageActionBusy}
         destroyOnHidden
       >
-        <div className="message-edit-note">原会话会保持不变，编辑后的消息将在新分支中继续。</div>
+        <div className="message-edit-note">将从这条消息重新发送，当前会话中它后面的内容会被替换。</div>
         <Input.TextArea
           aria-label="重发消息内容"
           value={messageEditValue}

@@ -10,6 +10,10 @@ export function isActiveRunError(error: unknown): boolean {
   return /already has an active run/i.test(message)
 }
 
+export function isIntentionalInterruption(status: string, requested: boolean): boolean {
+  return status === 'interrupted' || (status !== 'completed' && requested)
+}
+
 export function describeTurnError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)
   if (isActiveRunError(error)) return 'Astra 仍在结束上一个任务，请稍后重试。'

@@ -57,6 +57,7 @@ export function canRestartUnrestorableThread(
   error: string,
   pendingMessageIds: readonly string[] = [],
 ): boolean {
+  if (conversation.branchSeed && !conversation.contextSeeded && /no restorable canonical state/i.test(error)) return true
   if (conversation.source === 'codex') {
     return /could not be restored|resume authentication failed|session.*not found|cannot be resumed.*does not exist/i.test(error)
   }

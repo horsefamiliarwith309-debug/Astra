@@ -85,6 +85,21 @@ export function branchTitle(parentTitle: string, plan: BranchPlan): string {
   return `${plan.titlePrefix} · ${source}`
 }
 
+export function applyConversationResend(
+  conversation: Conversation,
+  plan: BranchPlan,
+  runtimeId?: string,
+): { prompt: string; attachments: FileAttachment[] } {
+  conversation.messages = plan.messages
+  conversation.runtimeId = runtimeId
+  conversation.context = undefined
+  conversation.contextSeeded = false
+  conversation.branchSeed = true
+  if (plan.messages.length === 0) conversation.workspaceContextSeeded = false
+  conversation.resumeUnavailable = false
+  return { prompt: plan.prompt || '', attachments: plan.attachments || [] }
+}
+
 export function conversationExportFileName(
   conversation: Pick<Conversation, 'title' | 'updatedAt'>,
   format: ConversationExportFormat,
