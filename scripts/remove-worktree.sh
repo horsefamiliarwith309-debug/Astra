@@ -17,10 +17,12 @@ if ! git -C "$repo_root" show-ref --verify --quiet "refs/heads/$branch"; then
 fi
 
 worktree_path="$(git -C "$repo_root" worktree list --porcelain | awk -v target="refs/heads/$branch" '
+  /^worktree / {
+    path = $0
+    sub(/^worktree /, "", path)
+  }
   $0 == "branch " target {
-    getline
-    sub(/^worktree /, "")
-    print
+    print path
     exit
   }
 ')"
