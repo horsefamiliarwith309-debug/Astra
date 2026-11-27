@@ -132,6 +132,86 @@ export type BrowserBounds = {
 
 export type ConversationSource = 'astra' | 'codex'
 
+export const WORKSPACE_MEMORY_KINDS = ['preference', 'convention', 'verification', 'decision'] as const
+export type WorkspaceMemoryKind = (typeof WORKSPACE_MEMORY_KINDS)[number]
+export type WorkspaceMemoryStatus = 'candidate' | 'confirmed'
+
+export interface WorkspaceMemory {
+  id: string
+  workspaceId: string
+  kind: WorkspaceMemoryKind
+  content: string
+  status: WorkspaceMemoryStatus
+  enabled: boolean
+  sourceConversationId?: string
+  sourceMessageId?: string
+  createdAt: string
+  updatedAt: string
+}
+
+export type WorkspaceMemoryPatch = {
+  kind?: WorkspaceMemoryKind
+  content?: string
+  enabled?: boolean
+}
+
+export interface ConversationReference {
+  conversationId: string
+  workspaceId: string
+  workspaceName: string
+  title: string
+  sourceUpdatedAt: string
+  referencedAt: string
+  summary: string
+}
+
+export interface ConversationSearchResult {
+  conversationId: string
+  workspaceId: string
+  workspaceName: string
+  title: string
+  updatedAt: string
+  snippet: string
+  archived: boolean
+}
+
+export interface WorkspaceChange {
+  status: string
+  path: string
+}
+
+export interface ProjectKnowledge {
+  checkedAt: string
+  isGit: boolean
+  branch?: string
+  changes: WorkspaceChange[]
+  changeCount: number
+  changesTruncated: boolean
+  diffStat: string
+  topLevelEntries: string[]
+  entriesTruncated: boolean
+  testCommands: string[]
+  error?: string
+}
+
+export interface WorkspaceBriefingItem {
+  conversationId: string
+  title: string
+  summary: string
+  updatedAt: string
+}
+
+export interface WorkspaceBriefing {
+  workspaceId: string
+  workspaceName: string
+  workspacePath: string
+  generatedAt: string
+  memories: WorkspaceMemory[]
+  recentCompleted: WorkspaceBriefingItem[]
+  unresolved: WorkspaceBriefingItem[]
+  project: ProjectKnowledge
+}
+
 export type SubagentMetadata = {
   name: string
   description: string
@@ -167,6 +247,8 @@ export interface Conversation {
   astraSnapshotPath?: string
   runtimeId?: string
   contextSeeded?: boolean
+  workspaceContextSeeded?: boolean
+  references?: ConversationReference[]
   resumeUnavailable?: boolean
   pinnedGlobal?: boolean
   pinnedWorkspace?: boolean
@@ -298,6 +380,15 @@ export type DesktopApi = {
   activateWorkspace(id: string): Promise<void>
   updateSettings(input: Partial<DesktopSnapshot['settings']>): Promise<void>
   newConversation(): Promise<Conversation>
+  getWorkspaceBriefing(workspaceId?: string): Promise<WorkspaceBriefing>
+  listWorkspaceMemories(workspaceId?: string): Promise<WorkspaceMemory[]>
+  createWorkspaceMemory(workspaceId: string, kind: WorkspaceMemoryKind, content: string): Promise<WorkspaceMemory>
+  updateWorkspaceMemory(id: string, patch: WorkspaceMemoryPatch): Promise<WorkspaceMemory>
+  confirmWorkspaceMemory(id: string): Promise<WorkspaceMemory>
+  deleteWorkspaceMemory(id: string): Promise<void>
+  clearWorkspaceMemories(workspaceId: string): Promise<number>
+  searchConversations(query: string, allWorkspaces?: boolean): Promise<ConversationSearchResult[]>
+  referenceConversations(ids: string[]): Promise<Conversation>
   importHistory(): Promise<{ imported: number; updated: number }>
   importCodex(): Promise<CodexImportResult>
   detectCodex(): Promise<CodexDetection>

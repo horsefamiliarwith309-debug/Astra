@@ -5,6 +5,7 @@ import {
   ArrowLeftOutlined,
   ArrowRightOutlined,
   BarChartOutlined,
+  BookOutlined,
   BranchesOutlined,
   CheckCircleFilled,
   CheckSquareOutlined,
@@ -21,8 +22,10 @@ import {
   GlobalOutlined,
   ImportOutlined,
   InboxOutlined,
+  HistoryOutlined,
   KeyOutlined,
   LoadingOutlined,
+  LinkOutlined,
   MailOutlined,
   MenuOutlined,
   MessageOutlined,
@@ -57,6 +60,9 @@ import { buildConversationGroups } from './conversation-groups'
 import { UsageDashboard } from './UsageDashboard'
 import { WorkspaceAppearanceModal } from './WorkspaceAppearanceModal'
 import { WorkspaceIcon } from './WorkspaceIcon'
+import { WorkspaceBriefingPanel } from './WorkspaceBriefingPanel'
+import { ConversationReferenceModal } from './ConversationReferenceModal'
+import { MemoryCenter } from './MemoryCenter'
 import { theme } from './theme'
 import './styles.css'
 
@@ -117,6 +123,7 @@ function WorkspaceRail({
   onAdd,
   onOpenImport,
   onOpenUsage,
+  onOpenMemory,
   onSettings,
   onAction,
 }: {
@@ -128,6 +135,7 @@ function WorkspaceRail({
   onAdd: () => void
   onOpenImport: () => void
   onOpenUsage: () => void
+  onOpenMemory: () => void
   onSettings: () => void
   onAction: (workspace: Workspace, action: WorkspaceAction) => void
 }) {
@@ -208,6 +216,9 @@ function WorkspaceRail({
         <Button type="text" shape="circle" icon={<PlusOutlined />} aria-label="添加或新建工作区" onClick={onAdd} className="rail-button rail-add-workspace" />
       </Tooltip>
       <div className="rail-footer">
+        <Tooltip title="记忆中心" placement="right">
+          <Button type="text" shape="circle" icon={<BookOutlined />} aria-label="打开记忆中心" onClick={onOpenMemory} className="rail-button" />
+        </Tooltip>
         <Tooltip title="数据导入" placement="right">
           <Button type="text" shape="circle" icon={<ImportOutlined />} aria-label="打开数据导入" onClick={onOpenImport} className="rail-button" />
         </Tooltip>
@@ -601,7 +612,8 @@ function WorkspaceApp() {
   const [documentLoading, setDocumentLoading] = useState(false)
   const [documentError, setDocumentError] = useState('')
   const [selectedSubagentId, setSelectedSubagentId] = useState<string | null>(null)
-  const [view, setView] = useState<'chat' | 'imports' | 'usage'>('chat')
+  const [view, setView] = useState<'chat' | 'imports' | 'usage' | 'memory'>('chat')
+  const [referenceOpen, setReferenceOpen] = useState(false)
   const [detection, setDetection] = useState<CodexDetection | null>(null)
   const [detecting, setDetecting] = useState(false)
   const [codexImporting, setCodexImporting] = useState(false)
@@ -884,6 +896,11 @@ function WorkspaceApp() {
     setView('usage')
   }, [])
 
+  const openMemoryView = useCallback(() => {
+    setNavigationOpen(false)
+    setView('memory')
+  }, [])
+
   const refreshExternalCapabilities = useCallback(async () => {
     setExternalLoading(true)
     try {
@@ -903,6 +920,7 @@ function WorkspaceApp() {
     setNavigationOpen(false)
     setBatchMode(false)
     setSelectedIds([])
+    setView('chat')
     void execute(() => window.astraDesktop.newConversation())
   }, [execute])
 
@@ -1045,6 +1063,7 @@ function WorkspaceApp() {
       setConversationPanelOpen(true)
       setBatchMode(false)
       setSelectedIds([])
+      setView('chat')
       void execute(() => window.astraDesktop.selectConversation(id))
     },
     onNew: newConversation,
@@ -1074,6 +1093,7 @@ function WorkspaceApp() {
     onAdd: () => setWorkspaceCreatorOpen(true),
     onOpenImport: openImportView,
     onOpenUsage: openUsageView,
+    onOpenMemory: openMemoryView,
     onSettings: () => setSettingsOpen(true),
     onAction: workspaceAction,
   }
@@ -1085,7 +1105,9 @@ function WorkspaceApp() {
         <div className="desktop-sidebar"><Sidebar {...sidebarProps} /></div>
       </div>
       <main className="main-panel">
-        {view === 'imports' ? (
+        {view === 'memory' ? (
+          <MemoryCenter snapshot={snapshot} onBack={() => setView('chat')} />
+        ) : view === 'imports' ? (
           <DataImportView
             snapshot={snapshot}
             detection={detection}
@@ -1180,6 +1202,7 @@ function WorkspaceApp() {
               }} />}
             </div>
           ) : (
+            <div className="welcome-layout">
             <div className="welcome-state">
               <div className="welcome-mark"><AstraMark size={42} /></div>
               <h2>今天想完成什么？</h2>
@@ -1197,10 +1220,22 @@ function WorkspaceApp() {
               </div>
               <div className="welcome-hint"><KeyOutlined /> Enter 发送 · Shift + Enter 换行 · 支持粘贴图片与拖拽文件 · ⌘N 新建会话</div>
             </div>
+            {activeWorkspace && <WorkspaceBriefingPanel workspaceId={activeWorkspace.id} compact />}
+            </div>
           )}
         </div>
 
         <div className="composer-area">
+          {Boolean(conversation?.references?.length) && (
+            <div className="reference-context-bar" aria-label="已引用对话摘要">
+              <span><LinkOutlined />已引用 {conversation?.references?.length} 段摘要</span>
+              <div>{conversation?.references?.map((reference) => (
+                <Tooltip key={reference.conversationId} title={<span>{reference.workspaceName} · {new Date(reference.sourceUpdatedAt).toLocaleString('zh-CN')}<br />{reference.summary}</span>}>
+                  <span className="reference-chip"><HistoryOutlined />{reference.title}</span>
+                </Tooltip>
+              ))}</div>
+            </div>
+          )}
           {queuedMessages.length > 0 && !running && (
             <div className="queued-pending-bar">
               <ClockCircleOutlined />
@@ -1266,6 +1301,7 @@ function WorkspaceApp() {
             />
             <div className="composer-toolbar">
               <div className="composer-tools">
+                <Tooltip title="引用旧对话摘要"><Button type="text" size="small" icon={<HistoryOutlined />} aria-label="引用旧对话" disabled={running} onClick={() => setReferenceOpen(true)} /></Tooltip>
                 <Tooltip title="添加文件（图片也可直接粘贴）"><Button type="text" size="small" icon={<UploadOutlined />} aria-label="添加文件" disabled={pendingFiles.length >= MAX_FILE_ATTACHMENTS} onClick={() => fileInputRef.current?.click()} /></Tooltip>
                 <div className="composer-context">{activeWorkspace ? <WorkspaceIcon workspace={activeWorkspace} size="composer" /> : <FolderOutlined />}<span>{activeWorkspace?.name || '选择项目'}</span></div>
               </div>
@@ -1327,6 +1363,20 @@ function WorkspaceApp() {
           />
         )}
       </main>
+
+      {activeWorkspace && (
+        <ConversationReferenceModal
+          open={referenceOpen}
+          workspace={activeWorkspace}
+          onClose={() => setReferenceOpen(false)}
+          onReferenced={(created) => {
+            setReferenceOpen(false)
+            setView('chat')
+            void execute(() => window.astraDesktop.selectConversation(created.id))
+            inputRef.current?.focus()
+          }}
+        />
+      )}
 
       <Modal
         title="编辑插话"
@@ -1458,6 +1508,10 @@ function WorkspaceApp() {
 
       <Drawer title="工作台设置" open={settingsOpen} onClose={() => setSettingsOpen(false)} size={420}>
         <div className="settings-content">
+          <section className="settings-section">
+            <h3>记忆与工作区接续</h3>
+            <Button icon={<BookOutlined />} onClick={() => { setSettingsOpen(false); openMemoryView() }}>打开记忆中心</Button>
+          </section>
           <section className="settings-section">
             <h3>数据导入</h3>
             <Button icon={<ImportOutlined />} onClick={() => { setSettingsOpen(false); openImportView() }}>打开数据导入</Button>
