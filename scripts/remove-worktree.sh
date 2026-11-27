@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+script_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+git_dir="$(git -C "$script_root" rev-parse --path-format=absolute --git-common-dir)"
+repo_root="$(cd "$git_dir/.." && pwd)"
 branch="${1:-}"
 
 if [[ -z "$branch" ]]; then
@@ -15,10 +17,12 @@ if ! git -C "$repo_root" show-ref --verify --quiet "refs/heads/$branch"; then
 fi
 
 worktree_path="$(git -C "$repo_root" worktree list --porcelain | awk -v target="refs/heads/$branch" '
+  /^worktree / {
+    path = $0
+    sub(/^worktree /, "", path)
+  }
   $0 == "branch " target {
-    getline
-    sub(/^worktree /, "")
-    print
+    print path
     exit
   }
 ')"
