@@ -84,6 +84,17 @@ afterEach(() => {
 })
 
 describe('AstraProcess', () => {
+  it('starts the App Server in the supplied Astra workspace directory', async () => {
+    let cwd = ''
+    const client = new AstraProcess('/test/astra', '/app/workspaces/codex/copy', 'test-model', (_command, _args, options) => {
+      cwd = String(options.cwd)
+      return new FakeChild() as unknown as ChildProcessWithoutNullStreams
+    })
+    await client.start()
+    expect(cwd).toBe('/app/workspaces/codex/copy')
+    await client.stop()
+  })
+
   it('initializes and correlates JSON-RPC responses with requests', async () => {
     const client = new AstraProcess('/test/astra', '/tmp', 'test-model', fakeLauncher)
     await client.start()

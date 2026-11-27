@@ -27,6 +27,7 @@ export interface Workspace {
   name: string
   available?: boolean
   managed?: boolean
+  codexSourcePath?: string
   nameCustomized?: boolean
   pinned?: boolean
   emoji?: string
