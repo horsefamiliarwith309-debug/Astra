@@ -118,6 +118,15 @@ button:focus-visible, textarea:focus-visible { outline: 2px solid var(--color-ac
 .browser-caption > span:last-child { flex: 0 0 auto; color: var(--color-faint); }
 .browser-error { flex: 0 0 auto; padding: 8px 12px; border-bottom: 1px solid color-mix(in srgb, var(--color-danger) 25%, var(--color-border)); color: var(--color-danger); background: color-mix(in srgb, var(--color-danger) 6%, var(--color-surface)); font-size: 11px; line-height: 1.5; }
 .browser-viewport { flex: 1; min-height: 0; background: var(--color-surface); }
+.document-panel { width: min(620px, 68vw); }
+.document-icon { flex: 0 0 auto; color: var(--color-accent); font-size: 16px; }
+.document-heading { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.document-heading strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; }
+.document-heading span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-faint); font-size: 10px; }
+.document-scroll { flex: 1; min-height: 0; overflow: auto; padding: 24px; }
+.document-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--color-text); font: 12px/1.7 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.document-status { flex: 1; display: grid; place-items: center; padding: 24px; color: var(--color-muted); font-size: 12px; }
+.document-caption { flex: 0 0 auto; padding: 7px 12px; border-top: 1px solid var(--color-border); color: var(--color-faint); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-select { width: 186px; }
 .permission-select { width: 126px; }
 .connection-alert, .error-alert { flex: 0 0 auto; margin: 12px var(--space-page) 0; }

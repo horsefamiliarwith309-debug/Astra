@@ -18,11 +18,10 @@ import {
   SearchOutlined,
   ToolOutlined,
 } from '@ant-design/icons'
-import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
+import { AstraMark } from './AstraMark'
+import { MarkdownContent } from './MarkdownContent'
 import type { ChatMessage, RunStep } from '@shared/types'
 import { formatFileSize } from '@shared/files'
-import { AstraMark } from './AstraMark'
 
 function ToolRow({ name, description, status, durationMs }: ChatMessage['tools'][number]) {
   const [expanded, setExpanded] = useState(false)
@@ -138,7 +137,7 @@ function MessageActions({ text }: { text: string }) {
   )
 }
 
-export function MessageView({ message }: { message: ChatMessage }) {
+export function MessageView({ message, onOpenLink }: { message: ChatMessage; onOpenLink: (href: string) => void }) {
   const { message: antMessage } = AntApp.useApp()
   if (message.role === 'system') {
     return (
@@ -182,9 +181,7 @@ export function MessageView({ message }: { message: ChatMessage }) {
           </div>
         )}
         {message.text ? (
-          <div className="markdown-body">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.text}</ReactMarkdown>
-          </div>
+          <MarkdownContent content={message.text} onOpenLink={onOpenLink} />
         ) : message.status === 'streaming' ? (
           <div className="thinking-indicator" aria-label="Astra 正在思考">
             <span /><span /><span />

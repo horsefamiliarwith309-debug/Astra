@@ -112,6 +112,14 @@ export type BrowserBounds = {
 
 export type ConversationSource = 'astra' | 'codex'
 
+export type DocumentPreview = {
+  name: string
+  path: string
+  content: string
+  kind: 'markdown' | 'text'
+  truncated: boolean
+}
+
 export interface Conversation {
   id: string
   workspaceId: string
@@ -267,6 +275,8 @@ export type DesktopApi = {
   cancelQueuedMessage(conversationId: string, messageId: string): Promise<void>
   flushQueuedMessages(conversationId: string): Promise<void>
   openAttachment(path: string): Promise<void>
+  openExternal(url: string): Promise<void>
+  readDocument(path: string): Promise<DocumentPreview>
   interrupt(): Promise<void>
   respondApproval(id: string, decision: 'allow_once' | 'always' | 'deny'): Promise<void>
   refreshAuth(): Promise<AuthInfo>
