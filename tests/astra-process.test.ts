@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { PassThrough, Writable } from 'node:stream'
 import type { ChildProcessWithoutNullStreams, SpawnOptionsWithoutStdio } from 'node:child_process'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AstraProcess, serveArgs, turnParams } from '../src/main/astra-process'
 
 class FakeChild extends EventEmitter {
@@ -55,9 +55,33 @@ class ConcurrentChild extends EventEmitter {
   }
 }
 
+class SlowExitChild extends EventEmitter {
+  stdin = new Writable({
+    write: (chunk, _encoding, callback) => {
+      const frame = JSON.parse(String(chunk)) as { id: number }
+      queueMicrotask(() => this.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: {} })}\n`))
+      callback()
+    },
+  })
+  stdout = new PassThrough()
+  stderr = new PassThrough()
+  exitCode: number | null = null
+  signals: NodeJS.Signals[] = []
+
+  kill(signal: NodeJS.Signals = 'SIGTERM') {
+    this.signals.push(signal)
+    if (signal === 'SIGKILL') queueMicrotask(() => this.emit('exit', null, signal))
+    return true
+  }
+}
+
 function fakeLauncher(_command: string, _args: string[], _options: SpawnOptionsWithoutStdio): ChildProcessWithoutNullStreams {
   return new FakeChild() as unknown as ChildProcessWithoutNullStreams
 }
+
+afterEach(() => {
+  vi.useRealTimers()
+})
 
 describe('AstraProcess', () => {
   it('initializes and correlates JSON-RPC responses with requests', async () => {
@@ -105,6 +129,21 @@ describe('AstraProcess', () => {
     child.exitCode = 1
     child.emit('exit', 1)
     await expect(pending).rejects.toThrow('Astra exited with code 1')
+  })
+
+  it('waits for exit and escalates when the child ignores SIGTERM', async () => {
+    vi.useFakeTimers()
+    const child = new SlowExitChild()
+    const client = new AstraProcess('/test/astra', '/tmp', 'test-model', () => child as unknown as ChildProcessWithoutNullStreams)
+    await client.start()
+
+    const stopping = client.stop()
+    await vi.advanceTimersByTimeAsync(800)
+    expect(child.signals).toEqual(['SIGTERM'])
+
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(child.signals).toEqual(['SIGTERM', 'SIGKILL'])
+    await stopping
   })
 })
 
