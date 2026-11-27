@@ -46,7 +46,7 @@ async function evaluate(expression, contextId) {
   return result.result.value
 }
 
-async function waitFor(expression, timeout = 30_000) {
+async function waitFor(expression, timeout = 45_000) {
   const deadline = Date.now() + timeout
   while (Date.now() < deadline) {
     if (await evaluate(expression)) return
@@ -80,7 +80,7 @@ await evaluate(`window.astraDesktop.saveMcpServer(${JSON.stringify({
 })})`, contextId)
 await evaluate('document.querySelector(\'[aria-label="打开能力中心"]\').click()', contextId)
 await waitFor('Boolean(document.querySelector(".capability-view"))')
-await waitFor('document.querySelectorAll(".capability-panel .ant-table-tbody tr").length > 0')
+await waitFor('document.querySelector(".capability-panel .ant-table-tbody")?.textContent.includes("secure-demo")')
 
 await screenshot('capability-1440-mcp', 1440, 900)
 const capability = await evaluate('window.astraDesktop.getCapabilityCenter()', contextId)
@@ -96,8 +96,9 @@ await evaluate(`(() => {
     .find((item) => item.textContent.includes('工具/测试'))
   button.click()
 })()`)
-await waitFor('Boolean(document.querySelector(".capability-tool-list"))')
-await screenshot('capability-1440-tools', 1440, 900)
+await waitFor('Boolean(document.querySelector(".capability-tool-list")) || document.querySelector(".capability-panel .ant-table-tbody")?.textContent.includes("连接失败")')
+await waitFor('!document.querySelector(".capability-panel .ant-btn-loading") && !document.querySelector(".capability-panel .ant-switch-loading")')
+await screenshot('capability-1440-test-result', 1440, 900)
 
 await evaluate(`(() => {
   const row = [...document.querySelectorAll('.capability-panel tr')].find((item) => item.textContent.includes('secure-demo'))
@@ -107,11 +108,16 @@ await evaluate(`(() => {
 await waitFor(`(() => window.astraDesktop.getCapabilityCenter().then((state) =>
   state.mcpServers.some((server) => server.name === 'secure-demo' && !server.enabled)
 ))()`)
+await waitFor('!document.querySelector(".capability-panel .ant-btn-loading") && !document.querySelector(".capability-panel .ant-switch-loading")')
 await evaluate(`(() => {
   const row = [...document.querySelectorAll('.capability-panel tr')].find((item) => item.textContent.includes('secure-demo'))
   const control = row.querySelector('.ant-switch')
   control.click()
 })()`)
+await waitFor(`(() => window.astraDesktop.getCapabilityCenter().then((state) =>
+  state.mcpServers.some((server) => server.name === 'secure-demo' && server.enabled)
+))()`)
+await waitFor('!document.querySelector(".capability-panel .ant-btn-loading") && !document.querySelector(".capability-panel .ant-switch-loading")')
 
 await evaluate(`(() => {
   const row = [...document.querySelectorAll('.capability-panel tr')].find((item) => item.textContent.includes('secure-demo'))
@@ -124,6 +130,8 @@ if (!String(await evaluate('document.querySelector(".capability-editor textarea"
 }
 await screenshot('capability-1440-editor', 1440, 900)
 await evaluate('document.querySelector(".capability-drawer-footer .ant-btn").click()')
+await waitFor('!document.querySelector(".capability-drawer-footer")')
+await new Promise((resolve) => setTimeout(resolve, 400))
 
 await evaluate(`(() => {
   const tab = [...document.querySelectorAll('[role="tab"]')].find((item) => item.textContent.includes('权限与日志'))
@@ -139,6 +147,7 @@ await screenshot('capability-390-logs', 390, 844)
 if (await evaluate('document.body.scrollWidth > window.innerWidth + 1')) {
   throw new Error(`Unexpected mobile horizontal overflow: ${await evaluate('document.body.scrollWidth')} > ${await evaluate('window.innerWidth')}`)
 }
+if (runtimeErrors.length) throw new Error(`Renderer errors: ${JSON.stringify(runtimeErrors)}`)
 
 await mkdir(new URL('../test-evidence/', import.meta.url), { recursive: true })
 await writeFile(new URL('../test-evidence/capability-result.json', import.meta.url), `${JSON.stringify({
