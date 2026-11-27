@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, protocol, shell } from 'electron'
 import { constants } from 'node:fs'
 import { access, mkdir, unlink } from 'node:fs/promises'
 import os from 'node:os'
@@ -12,7 +12,8 @@ import { codexImportRoot, detectCodexResources, importCodexSnapshot, isCodexImpo
 import { isAstraConversationPath, readAstraConversationSnapshot, saveAstraConversationSnapshot } from './astra-conversations'
 import { canRestartUnrestorableThread, codexContinuationPrompt, findEmptyConversation, normalizeEmptyConversations, sideTaskContinuationPrompt } from './conversation-context'
 import { BrowserManager } from './browser'
-import { readDocumentPreview } from './document-preview'
+import { readDocumentPreview, resolveDocumentFile } from './document-preview'
+import { copyWorkspaceDocument, documentOpenCommand, readWorkspaceDocumentContent } from './document-actions'
 import { configureWechatMcp, getExternalCapabilities, removeMcpServer, testMcpServer } from './mcp'
 import { completeMessageStep, completeRunningSteps, completeToolStep, startMessageStep, startToolStep, updateThinkingStep } from './run-steps'
 import { attachmentRoot, isAttachmentPath, registerAttachmentProtocol, saveFileAttachments } from './attachments'
@@ -1123,6 +1124,46 @@ function registerIpc(): void {
       const workspace = activeWorkspace()
       if (workspace.available === false) throw new Error('项目目录不存在。')
       return readDocumentPreview(workspace.path, String(filePath))
+    },
+    openDocument: async (filePath, target = 'default') => {
+      const workspace = activeWorkspace()
+      const resolved = await resolveDocumentFile(workspace.path, String(filePath))
+      let application: string | undefined
+      if (target === 'choose') {
+        const result = await dialog.showOpenDialog(window!, {
+          title: '选择打开方式',
+          defaultPath: '/Applications',
+          properties: ['openFile'],
+        })
+        if (result.canceled || !result.filePaths[0]) return
+        application = result.filePaths[0]
+      }
+      const command = documentOpenCommand(target, resolved, application)
+      if (command) {
+        await runCli(command.executable, command.args, workspace.path)
+        return
+      }
+      const error = await shell.openPath(resolved)
+      if (error) throw new Error(error)
+    },
+    saveDocumentAs: async (filePath) => {
+      const workspace = activeWorkspace()
+      const resolved = await resolveDocumentFile(workspace.path, String(filePath))
+      const result = await dialog.showSaveDialog(window!, {
+        title: '另存为',
+        buttonLabel: '保存',
+        defaultPath: path.join(app.getPath('downloads'), path.basename(resolved)),
+      })
+      if (result.canceled || !result.filePath) return null
+      return copyWorkspaceDocument(workspace.path, resolved, result.filePath)
+    },
+    readDocumentContent: (filePath) => readWorkspaceDocumentContent(activeWorkspace().path, String(filePath)),
+    revealDocument: async (filePath) => {
+      const resolved = await resolveDocumentFile(activeWorkspace().path, String(filePath))
+      shell.showItemInFolder(resolved)
+    },
+    writeClipboard: async (text) => {
+      clipboard.writeText(String(text))
     },
     browser: browserApi,
     onEvent: (listener) => subscribe('astra:event', listener),
