@@ -8,7 +8,8 @@ import { describeTurnError, delay, withActiveRunRetry } from './turn-recovery'
 import { readAuth, readModels, runCli } from './cli'
 import { DesktopStore } from './store'
 import { findAstraJournal, isAstraJournalPath, listAstraJournals, readAstraJournal } from './journal'
-import { codexImportRoot, detectCodexResources, importCodexSnapshot, isCodexImportConversationPath, readCodexConversationSnapshot, recoverCodexImportMetadata, syncActiveCodexThreadIds } from './codex-import'
+import { codexImportRoot, detectCodexResources, importCodexSnapshot, isCodexImportConversationPath, migrateCodexWorkspacePaths, readCodexConversationSnapshot, recoverCodexImportMetadata } from './codex-import'
+import { isCodexWorkspacePath } from './codex-workspace'
 import { isAstraConversationPath, readAstraConversationSnapshot, saveAstraConversationSnapshot } from './astra-conversations'
 import { canRestartUnrestorableThread, codexContinuationPrompt, findEmptyConversation, normalizeEmptyConversations, sideTaskContinuationPrompt } from './conversation-context'
 import { BrowserManager } from './browser'
@@ -174,8 +175,9 @@ async function snapshot(): Promise<DesktopSnapshot> {
   const data = await store.load()
   if (!codexRecoveryAttempted) {
     codexRecoveryAttempted = true
-    await syncActiveCodexThreadIds()
-    if (await recoverCodexImportMetadata(data)) await store.save()
+    const recovered = await recoverCodexImportMetadata(data)
+    const migrated = await migrateCodexWorkspacePaths(data)
+    if (recovered || migrated) await store.save()
   }
   await hydrateConversations()
   const busyIds = new Set([...activeTurns.keys(), ...startingTurns.keys()])
@@ -246,6 +248,9 @@ async function stopProcessInstance(current: AstraProcess): Promise<void> {
 }
 
 async function startProcess(workspace: Workspace): Promise<AstraProcess> {
+  if (workspace.codexSourcePath && !isCodexWorkspacePath(workspace.path)) {
+    throw new Error('Codex 导入工作区尚未完成隔离，请重新打开 Astra Desktop。')
+  }
   if (workspace.available === false) throw new Error(`项目目录不存在：${workspace.path}`)
   const data = await store.load()
   await mkdir(attachmentRoot(), { recursive: true })
