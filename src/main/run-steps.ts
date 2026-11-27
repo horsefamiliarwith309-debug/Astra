@@ -4,6 +4,9 @@ const MAX_DETAIL_CHARS = 2000
 
 export function stepDefinitionForTool(name: string): { kind: RunStepKind; title: string } {
   const normalized = name.toLowerCase()
+  if (normalized === 'agent' || normalized.includes('spawn_agent')) {
+    return { kind: 'subagent', title: '子智能体' }
+  }
   if (normalized.includes('read') || normalized.includes('list_dir') || normalized.includes('glob')) {
     return { kind: 'read', title: '读取文件' }
   }
@@ -29,7 +32,7 @@ export function startToolStep(
   now: string,
   id: string,
 ): RunStep {
-  completeRunningSteps(steps, 'completed', now)
+  completeRunningSteps(steps, 'completed', now, 'subagent')
   const definition = stepDefinitionForTool(name)
   const step: RunStep = {
     id,
@@ -65,7 +68,7 @@ export function updateThinkingStep(steps: RunStep[], delta: string, now: string,
 }
 
 export function startMessageStep(steps: RunStep[], now: string, id: string): void {
-  completeRunningSteps(steps, 'completed', now)
+  completeRunningSteps(steps, 'completed', now, 'subagent')
   if (!steps.some((item) => item.kind === 'message' && item.status === 'running')) {
     steps.push({ id, kind: 'message', title: '生成回答', status: 'running', startedAt: now })
   }
@@ -76,9 +79,9 @@ export function completeMessageStep(steps: RunStep[], now: string): void {
   if (step) finishStep(step, 'completed', now)
 }
 
-export function completeRunningSteps(steps: RunStep[], status: ToolStatus, now: string): void {
+export function completeRunningSteps(steps: RunStep[], status: ToolStatus, now: string, excludeKind?: RunStepKind): void {
   for (const step of steps) {
-    if (step.status === 'running') finishStep(step, status, now)
+    if (step.status === 'running' && step.kind !== excludeKind) finishStep(step, status, now)
   }
 }
 

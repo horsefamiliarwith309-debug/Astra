@@ -8,6 +8,7 @@ import { applyWorkspacePolicy, DESKTOP_WORKSPACES, workspaceDefinition } from '.
 interface Store {
   workspaces: Workspace[]
   conversations: Conversation[]
+  subagents: Conversation[]
   codexImport: CodexImportSummary | null
   settings: DesktopSnapshot['settings']
   restrictWorkspaces: boolean
@@ -59,9 +60,10 @@ export class DesktopStore {
   async load(): Promise<Store> {
     if (this.data) return this.data
     try {
-      const stored = JSON.parse(await readFile(this.file, 'utf8')) as Omit<Store, 'restrictWorkspaces' | 'deletedConversationIds'> & { restrictWorkspaces?: boolean; deletedConversationIds?: string[] }
+      const stored = JSON.parse(await readFile(this.file, 'utf8')) as Omit<Store, 'restrictWorkspaces' | 'deletedConversationIds' | 'subagents'> & { restrictWorkspaces?: boolean; deletedConversationIds?: string[]; subagents?: Conversation[] }
       this.data = {
         ...stored,
+        subagents: Array.isArray(stored.subagents) ? stored.subagents : [],
         restrictWorkspaces: stored.restrictWorkspaces !== false,
         deletedConversationIds: Array.isArray(stored.deletedConversationIds) ? stored.deletedConversationIds : [],
       }
@@ -70,6 +72,7 @@ export class DesktopStore {
       this.data = {
         workspaces: [workspace],
         conversations: [],
+        subagents: [],
         codexImport: null,
         restrictWorkspaces: false,
         deletedConversationIds: [],
@@ -92,6 +95,7 @@ export class DesktopStore {
         this.data = {
           workspaces: policy.workspaces,
           conversations: policy.conversations,
+          subagents: this.data.subagents.filter((conversation) => policy.workspaces.some((workspace) => workspace.id === conversation.workspaceId)),
           codexImport: this.data.codexImport,
           settings: policy.settings,
           restrictWorkspaces: true,
@@ -99,12 +103,16 @@ export class DesktopStore {
         }
       }
     }
-    for (const conversation of this.data.conversations) {
+    for (const conversation of [...this.data.conversations, ...this.data.subagents]) {
       for (const message of conversation.messages) {
         if (message.status === 'streaming') message.status = 'interrupted'
         for (const tool of message.tools) {
           if (tool.status === 'running') tool.status = 'failed'
         }
+      }
+      if (conversation.subagent?.status === 'running') {
+        conversation.subagent.status = 'failed'
+        conversation.subagent.error = 'Astra Desktop 已关闭，子智能体状态未完成。'
       }
     }
     return this.data
@@ -120,6 +128,7 @@ export class DesktopStore {
     const persisted = {
       ...data,
       conversations: data.conversations.map((conversation) => ({ ...conversation, messages: [] })),
+      subagents: data.subagents.map((conversation) => ({ ...conversation, messages: [] })),
     }
     const serialized = `${JSON.stringify(persisted, null, 2)}\n`
     this.writeQueue = this.writeQueue.then(async () => {

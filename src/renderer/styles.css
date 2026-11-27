@@ -127,6 +127,23 @@ button:focus-visible, textarea:focus-visible { outline: 2px solid var(--color-ac
 .document-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--color-text); font: 12px/1.7 ui-monospace, SFMono-Regular, Menlo, monospace; }
 .document-status { flex: 1; display: grid; place-items: center; padding: 24px; color: var(--color-muted); font-size: 12px; }
 .document-caption { flex: 0 0 auto; padding: 7px 12px; border-top: 1px solid var(--color-border); color: var(--color-faint); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.subagent-step { width: 100%; border: 0; background: transparent; text-align: left; cursor: pointer; }
+.subagent-step:hover:not(:disabled), .subagent-step:focus-visible:not(:disabled) { background: var(--color-canvas); }
+.subagent-step:disabled { cursor: default; }
+.subagent-step .run-step-copy { display: flex; flex-direction: column; gap: 2px; }
+.subagent-step-state { flex: 0 0 auto; color: var(--color-muted); font-size: 10px; }
+.subagent-step-open { flex: 0 0 auto; color: var(--color-faint); font-size: 9px; }
+.subagent-failed .subagent-step-state { color: var(--color-danger); }
+.subagent-completed .subagent-step-state { color: var(--color-success); }
+.subagent-panel { width: min(620px, 68vw); }
+.subagent-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.subagent-messages { width: min(100%, 760px); margin: 0 auto; padding: 24px; }
+.subagent-messages .assistant-message:last-child { margin-bottom: 0; }
+.subagent-status { margin: 0 4px; font-size: 10px; }
+.subagent-status-running { color: var(--color-accent); }
+.subagent-status-completed { color: var(--color-success); }
+.subagent-status-failed { color: var(--color-danger); }
+.subagent-status-stopped { color: var(--color-muted); }
 .model-select { width: 186px; }
 .permission-select { width: 126px; }
 .connection-alert, .error-alert { flex: 0 0 auto; margin: 12px var(--space-page) 0; }
@@ -462,6 +479,7 @@ button:focus-visible, textarea:focus-visible { outline: 2px solid var(--color-ac
   .mcp-server-row { flex-wrap: wrap; }
   .batch-toolbar .ant-btn { flex: 1 1 auto; }
   .message-list { padding: 20px 16px 28px; }
+  .subagent-messages { padding: 20px 16px 28px; }
   .user-message { margin-left: 28px; }
   .assistant-message { gap: 9px; }
   .assistant-avatar { width: 25px; height: 25px; flex-basis: 25px; }

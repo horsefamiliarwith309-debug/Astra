@@ -15,6 +15,7 @@ import { BrowserManager } from './browser'
 import { readDocumentPreview } from './document-preview'
 import { configureWechatMcp, getExternalCapabilities, removeMcpServer, testMcpServer } from './mcp'
 import { completeMessageStep, completeRunningSteps, completeToolStep, startMessageStep, startToolStep, updateThinkingStep } from './run-steps'
+import { applySubagentInspection, applySubagentStatusToParentStep, isSubagentControlAction, linkSubagentStep, messagesForRun, parseAstraSessionInspection } from './subagents'
 import { attachmentRoot, isAttachmentPath, registerAttachmentProtocol, saveFileAttachments } from './attachments'
 import { withFilePrompt } from './file-policy'
 import { isAllowedWorkspacePath, selectDesktopWorkspaces, workspaceDefinition } from './workspace-policy'
@@ -55,6 +56,7 @@ interface ActiveTurn {
   turnId: string
   process: AstraProcess
   lastActivityAt: number
+  runId?: string
 }
 const activeTurns = new Map<string, ActiveTurn>()
 const startingTurns = new Set<string>()
@@ -67,6 +69,9 @@ const liveProcesses = new Set<AstraProcess>()
 const approvals = new Map<string, { approval: Approval; process: AstraProcess }>()
 const hydratedCodexConversations = new Set<string>()
 const hydratedAstraConversations = new Set<string>()
+const subagentPollers = new Map<string, NodeJS.Timeout>()
+const subagentSyncs = new Map<string, Promise<void>>()
+const SUBAGENT_POLL_MS = 1_200
 let codexRecoveryAttempted = false
 
 function errorText(error: unknown): string {
@@ -93,7 +98,7 @@ function activeConversation(): Conversation | null {
 
 async function hydrateConversations(): Promise<void> {
   const data = await store.load()
-  for (const conversation of data.conversations) {
+  for (const conversation of [...data.conversations, ...data.subagents]) {
     if (activeTurns.has(conversation.id) || startingTurns.has(conversation.id)) continue
     if (conversation.source === 'codex') {
       if (hydratedCodexConversations.has(conversation.id)) continue
@@ -189,6 +194,7 @@ async function snapshot(): Promise<DesktopSnapshot> {
     models,
     workspaces: data.workspaces,
     conversations: data.conversations,
+    subagents: data.subagents,
     runningConversationIds: [...new Set([...activeTurns.keys(), ...startingTurns.keys()])],
     approvals: [...approvals.values()].map(({ approval }) => approval),
     codexImport: data.codexImport || null,
@@ -322,6 +328,130 @@ function clearApprovals(conversationId: string): void {
   }
 }
 
+async function createSubagentConversation(
+  parent: Conversation,
+  stepId: string,
+  description: string,
+): Promise<Conversation> {
+  const data = store.getCurrent()
+  const now = new Date().toISOString()
+  const name = description.trim() || '子智能体'
+  const subagent: Conversation = {
+    id: crypto.randomUUID(),
+    workspaceId: parent.workspaceId,
+    title: name,
+    model: parent.model,
+    messages: [],
+    createdAt: now,
+    updatedAt: now,
+    source: 'astra',
+    sideTask: true,
+    parentId: parent.id,
+    subagent: {
+      name,
+      description,
+      status: 'running',
+      stepId,
+    },
+  }
+  data.subagents.unshift(subagent)
+  await persistConversationSnapshot(subagent)
+  await store.save()
+  return subagent
+}
+
+function hasRunningSubagents(conversationId: string): boolean {
+  return store.getCurrent().subagents.some((item) => item.parentId === conversationId && item.subagent?.status === 'running')
+}
+
+async function syncConversationSubagents(conversationId: string): Promise<void> {
+  const existing = subagentSyncs.get(conversationId)
+  if (existing) return existing
+  const task = (async () => {
+    const data = store.getCurrent()
+    const parent = data.conversations.find((item) => item.id === conversationId)
+    if (!parent) return
+    const candidates = data.subagents.filter((item) => item.parentId === conversationId)
+    if (candidates.length === 0) return
+    const workspace = workspaceForConversation(parent)
+    const sessionId = parent.runtimeId || parent.id
+    const { stdout } = await runCli(executable, ['session', 'show', sessionId, '--execution', '--transcript'], workspace.path, 20_000)
+    const inspection = parseAstraSessionInspection(JSON.parse(stdout))
+    const parentRunId = activeTurns.get(conversationId)?.runId
+    if (!parentRunId && candidates.some((item) => !item.subagent?.runId)) return
+    const runs = inspection.runs.filter((run) => run.depth > 0 && (!parentRunId || run.parentRunId === parentRunId))
+    const matched = new Set<string>()
+    let changed = false
+    const observedAt = new Date().toISOString()
+    for (const run of runs) {
+      let subagent = candidates.find((item) => item.subagent?.runId === run.runId)
+      if (!subagent) {
+        subagent = candidates.find((item) => !matched.has(item.id) && !item.subagent?.runId && item.subagent?.status === 'running' && (
+          !run.name
+          || item.subagent.name === run.name
+          || item.title.includes(run.name)
+          || run.name.includes(item.title)
+        ))
+      }
+      if (!subagent) continue
+      matched.add(subagent.id)
+      if (applySubagentInspection(subagent, run, messagesForRun(inspection, run.runId), observedAt)) changed = true
+      if (applySubagentStatusToParentStep(parent, subagent, observedAt)) changed = true
+    }
+    if (!changed) return
+    await persistConversationSnapshot(parent)
+    for (const subagent of candidates) {
+      if (matched.has(subagent.id)) await persistConversationSnapshot(subagent)
+    }
+    await store.save()
+    await broadcast()
+  })()
+  subagentSyncs.set(conversationId, task)
+  try {
+    await task
+  } finally {
+    subagentSyncs.delete(conversationId)
+  }
+}
+
+function ensureSubagentPolling(conversationId: string): void {
+  if (subagentPollers.has(conversationId)) return
+  const poll = () => {
+    subagentPollers.delete(conversationId)
+    void syncConversationSubagents(conversationId).catch(() => undefined).finally(() => {
+      if (hasRunningSubagents(conversationId)) {
+        subagentPollers.set(conversationId, setTimeout(poll, SUBAGENT_POLL_MS))
+      }
+    })
+  }
+  subagentPollers.set(conversationId, setTimeout(poll, 250))
+}
+
+function stopSubagentPolling(conversationId: string): void {
+  const timer = subagentPollers.get(conversationId)
+  if (timer) clearTimeout(timer)
+  subagentPollers.delete(conversationId)
+}
+
+async function failRunningSubagents(conversationId: string, error: string, status: 'failed' | 'stopped' = 'failed'): Promise<void> {
+  const data = store.getCurrent()
+  const failed = data.subagents.filter((item) => item.parentId === conversationId && item.subagent?.status === 'running')
+  if (failed.length === 0) return
+  const now = new Date().toISOString()
+  const parent = data.conversations.find((item) => item.id === conversationId)
+  for (const subagent of failed) {
+    if (!subagent.subagent) continue
+    subagent.subagent.status = status
+    subagent.subagent.error = error
+    subagent.updatedAt = now
+    if (parent) applySubagentStatusToParentStep(parent, subagent, now)
+    await persistConversationSnapshot(subagent)
+  }
+  if (parent) await persistConversationSnapshot(parent)
+  await store.save()
+  await broadcast()
+}
+
 async function handleNotification(conversationId: string, current: AstraProcess, method: string, params: Record<string, unknown>): Promise<void> {
   const conversation = store.getCurrent().conversations.find((item) => item.id === conversationId)
   if (!conversation) return
@@ -355,7 +485,19 @@ async function handleNotification(conversationId: string, current: AstraProcess,
       const description = item.arguments?.description || item.input?.description || ''
       const id = crypto.randomUUID()
       message.tools.push({ id, name, description, status: 'running' })
-      startToolStep(messageSteps(message), name, description, now, id)
+      const step = startToolStep(messageSteps(message), name, description, now, id)
+      if (name === 'agent') {
+        const controlAction = isSubagentControlAction(description)
+        if (controlAction) {
+          step.kind = 'tool'
+          step.title = '子智能体通信'
+        } else {
+          const subagent = await createSubagentConversation(conversation, id, description.replace(/^Spawn agent:\s*/i, ''))
+          linkSubagentStep(message.steps, id, subagent.id)
+          await persistConversationSnapshot(conversation)
+          ensureSubagentPolling(conversationId)
+        }
+      }
     }
   } else if (method === 'item/completed') {
     const item = params.item as { type?: string; text?: string; name?: string; tool?: string; durationMs?: number }
@@ -372,8 +514,13 @@ async function handleNotification(conversationId: string, current: AstraProcess,
         tool.status = 'completed'
         tool.durationMs = item.durationMs
       }
-      completeToolStep(messageSteps(streamingMessage(conversation)), name, item.durationMs, now)
+      const steps = messageSteps(streamingMessage(conversation))
+      const latest = [...steps].reverse().find((step) => step.toolName === name && step.status === 'running')
+      if (latest?.kind !== 'subagent') completeToolStep(steps, name, item.durationMs, now)
     }
+  } else if (method === 'turn/runtimeFeedback') {
+    const feedback = params.runtimeFeedback as { identity?: { run_id?: string } } | undefined
+    if (active && typeof feedback?.identity?.run_id === 'string') active.runId = feedback.identity.run_id
   } else if (method === 'thread/tokenUsage/updated') {
     const last = (params.tokenUsage as { last?: { inputTokens?: number; outputTokens?: number } })?.last
     const message = streamingMessage(conversation)
@@ -411,6 +558,13 @@ async function handleNotification(conversationId: string, current: AstraProcess,
       })
     }
     if (store.getCurrent().settings.activeConversationId !== conversationId) conversation.unread = true
+    if (store.getCurrent().subagents.some((item) => item.parentId === conversationId)) {
+      await syncConversationSubagents(conversationId).catch(() => failRunningSubagents(conversationId, '无法读取子智能体最终状态。'))
+      if (hasRunningSubagents(conversationId)) {
+        await failRunningSubagents(conversationId, status === 'completed' ? '子智能体未返回最终状态。' : '主任务已停止。', status === 'completed' ? 'failed' : 'stopped')
+      }
+    }
+    stopSubagentPolling(conversationId)
     activeTurns.delete(conversationId)
     recoveringTurns.delete(conversationId)
     clearApprovals(conversationId)
@@ -449,6 +603,8 @@ async function failTurn(conversationId: string, text: string, assistantMessageId
   activeTurns.delete(conversationId)
   recoveringTurns.delete(conversationId)
   clearApprovals(conversationId)
+  stopSubagentPolling(conversationId)
+  await failRunningSubagents(conversationId, text, 'stopped')
   const conversation = store.getCurrent().conversations.find((item) => item.id === conversationId)
   const message = conversation
     ? assistantMessageId
@@ -878,6 +1034,20 @@ async function updateConversationMetadata(ids: string[], input: ConversationMeta
   await broadcast()
 }
 
+async function removeSubagentsForParents(parentIds: ReadonlySet<string>): Promise<void> {
+  const data = store.getCurrent()
+  const removed = data.subagents.filter((item) => item.parentId && parentIds.has(item.parentId))
+  if (removed.length === 0) return
+  data.subagents = data.subagents.filter((item) => !removed.includes(item))
+  for (const subagent of removed) {
+    hydratedAstraConversations.delete(subagent.id)
+    if (!subagent.sourcePath || !isAstraConversationPath(subagent.sourcePath)) continue
+    await unlink(subagent.sourcePath).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+    })
+  }
+}
+
 async function deleteConversations(ids: string[]): Promise<void> {
   const uniqueIds = [...new Set(ids)]
   if (uniqueIds.length === 0) throw new Error('请选择至少一个会话。')
@@ -889,6 +1059,7 @@ async function deleteConversations(ids: string[]): Promise<void> {
   const idSet = new Set(uniqueIds)
   const targets = data.conversations.filter((conversation) => idSet.has(conversation.id))
   if (targets.length === 0) return
+  await removeSubagentsForParents(idSet)
   data.deletedConversationIds = [...new Set([...data.deletedConversationIds, ...targets.map((conversation) => conversation.id)])]
   data.conversations = data.conversations.filter((conversation) => !idSet.has(conversation.id))
   for (const id of uniqueIds) {
@@ -1266,6 +1437,7 @@ if (!singleInstanceLock) {
   })
   app.on('before-quit', () => {
     clearInterval(turnStallWatchdog)
+    for (const conversationId of subagentPollers.keys()) stopSubagentPolling(conversationId)
     for (const current of liveProcesses) void stopProcessInstance(current)
   })
   app.on('activate', () => {

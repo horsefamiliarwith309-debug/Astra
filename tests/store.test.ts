@@ -58,6 +58,21 @@ describe('DesktopStore conversation metadata', () => {
     expect(data.conversations[0].messages[1].status).toBe('interrupted')
   })
 
+  it('persists subagent metadata while keeping transcripts external', async () => {
+    const store = new DesktopStore()
+    const data = await store.load()
+    data.subagents = [{
+      id: 'subagent', workspaceId: data.workspaces[0].id, title: 'Research', model: 'test',
+      messages: [{ id: 'message', role: 'assistant', text: ' Findings ', createdAt: new Date().toISOString(), status: 'completed', tools: [] }],
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), source: 'astra', sideTask: true, parentId: 'parent',
+      subagent: { name: 'Research', description: 'Research task', status: 'completed', stepId: 'step' },
+    }]
+    await store.save()
+    const persisted = JSON.parse(await readFile(path.join(root, 'workspace.json'), 'utf8'))
+    expect(persisted.subagents[0].subagent.status).toBe('completed')
+    expect(persisted.subagents[0].messages).toEqual([])
+  })
+
   it('persists tombstones while keeping message snapshots external', async () => {
     const store = new DesktopStore()
     const data = await store.load()
