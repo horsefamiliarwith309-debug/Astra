@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { App as AntApp, Button, Tooltip } from 'antd'
 import {
+  BranchesOutlined,
   BulbOutlined,
   CheckCircleFilled,
   CheckOutlined,
@@ -14,6 +15,7 @@ import {
   GlobalOutlined,
   LoadingOutlined,
   MessageOutlined,
+  RedoOutlined,
   RightOutlined,
   RobotOutlined,
   SearchOutlined,
@@ -144,15 +146,23 @@ function RunSteps({ steps, streaming, onOpenSubagent }: { steps: NonNullable<Cha
   )
 }
 
-function MessageActions({ text }: { text: string }) {
+type MessageActionHandlers = {
+  onEditMessage?: (message: ChatMessage) => void
+  onRegenerateMessage?: (message: ChatMessage) => void
+  onBranchMessage?: (message: ChatMessage) => void
+  canRetry?: boolean
+}
+
+function MessageActions({ text, message, handlers }: { text: string; message: ChatMessage; handlers: MessageActionHandlers }) {
   const [copied, setCopied] = useState(false)
-  return (
-    <Tooltip title={copied ? '已复制' : '复制回答'}>
+  const canRetry = handlers.canRetry !== false && message.status !== 'streaming'
+  const copy = (
+    <Tooltip title={copied ? '已复制' : '复制'}>
       <Button
         type="text"
         size="small"
         className="message-copy"
-        aria-label="复制回答"
+        aria-label={message.role === 'user' ? '复制消息' : '复制回答'}
         icon={copied ? <CheckOutlined /> : <CopyOutlined />}
         onClick={async () => {
           await navigator.clipboard.writeText(text)
@@ -162,9 +172,55 @@ function MessageActions({ text }: { text: string }) {
       />
     </Tooltip>
   )
+  if (message.role === 'user') {
+    return (
+      <div className="user-message-actions">
+        {canRetry && (
+          <>
+            <Tooltip title="编辑并重发"><Button type="text" size="small" className="message-action" aria-label="编辑并重发" icon={<EditOutlined />} disabled={!handlers.onEditMessage} onClick={() => handlers.onEditMessage?.(message)} /></Tooltip>
+            <Tooltip title="从此消息创建分支"><Button type="text" size="small" className="message-action" aria-label="从此消息创建分支" icon={<BranchesOutlined />} disabled={!handlers.onBranchMessage} onClick={() => handlers.onBranchMessage?.(message)} /></Tooltip>
+          </>
+        )}
+        {copy}
+      </div>
+    )
+  }
+  return (
+    <div className="assistant-message-actions">
+      {canRetry && (
+        <>
+          <Tooltip title="重新生成"><Button type="text" size="small" className="message-action" aria-label="重新生成" icon={<RedoOutlined />} disabled={!handlers.onRegenerateMessage} onClick={() => handlers.onRegenerateMessage?.(message)} /></Tooltip>
+          <Tooltip title="从此回答创建分支"><Button type="text" size="small" className="message-action" aria-label="从此回答创建分支" icon={<BranchesOutlined />} disabled={!handlers.onBranchMessage} onClick={() => handlers.onBranchMessage?.(message)} /></Tooltip>
+        </>
+      )}
+      {copy}
+    </div>
+  )
 }
 
-export function MessageView({ message, onOpenLink, baseDirectory, onLinkAction, onOpenSubagent, agentName }: { message: ChatMessage; onOpenLink: (href: string) => void; baseDirectory?: string; onLinkAction?: (action: LinkAction, context: LinkActionContext) => void; onOpenSubagent?: (conversationId: string) => void; agentName?: string }) {
+export function MessageView({
+  message,
+  onOpenLink,
+  baseDirectory,
+  onLinkAction,
+  onOpenSubagent,
+  agentName,
+  onEditMessage,
+  onRegenerateMessage,
+  onBranchMessage,
+  canRetry,
+}: {
+  message: ChatMessage
+  onOpenLink: (href: string) => void
+  baseDirectory?: string
+  onLinkAction?: (action: LinkAction, context: LinkActionContext) => void
+  onOpenSubagent?: (conversationId: string) => void
+  agentName?: string
+  onEditMessage?: (message: ChatMessage) => void
+  onRegenerateMessage?: (message: ChatMessage) => void
+  onBranchMessage?: (message: ChatMessage) => void
+  canRetry?: boolean
+}) {
   const { message: antMessage } = AntApp.useApp()
   if (message.role === 'system') {
     return (
@@ -191,6 +247,9 @@ export function MessageView({ message, onOpenLink, baseDirectory, onLinkAction, 
             </div>
           )}
           {message.text && <div className="user-bubble">{message.text}</div>}
+          {message.status !== 'streaming' && (message.text || Boolean(message.attachments?.length)) && (
+            <MessageActions text={message.text} message={message} handlers={{ onEditMessage, onBranchMessage, canRetry }} />
+          )}
         </div>
       </article>
     )
@@ -214,7 +273,9 @@ export function MessageView({ message, onOpenLink, baseDirectory, onLinkAction, 
             <span /><span /><span />
           </div>
         ) : null}
-        {(message.text || message.tools.length > 0) && message.status !== 'streaming' && <MessageActions text={message.text} />}
+        {(message.text || message.tools.length > 0) && message.status !== 'streaming' && (
+          <MessageActions text={message.text} message={message} handlers={{ onRegenerateMessage, onBranchMessage, canRetry }} />
+        )}
         {message.usage && (
           <div className="message-usage">输入 {message.usage.input.toLocaleString()} · 输出 {message.usage.output.toLocaleString()} tokens</div>
         )}
