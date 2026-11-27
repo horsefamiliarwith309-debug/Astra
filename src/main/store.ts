@@ -1,13 +1,14 @@
 import { app } from 'electron'
 import { access, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import type { CodexImportSummary, Conversation, DesktopSnapshot, PermissionMode, Workspace } from '@shared/types'
+import type { CodexImportSummary, CollaborationTask, Conversation, DesktopSnapshot, PermissionMode, Workspace } from '@shared/types'
 import { VISIBLE_PERMISSION_MODES } from '@shared/types'
 import { applyWorkspacePolicy, DESKTOP_WORKSPACES, workspaceDefinition } from './workspace-policy'
 
 interface Store {
   workspaces: Workspace[]
   conversations: Conversation[]
+  collaborationTasks: CollaborationTask[]
   subagents: Conversation[]
   codexImport: CodexImportSummary | null
   settings: DesktopSnapshot['settings']
@@ -60,10 +61,11 @@ export class DesktopStore {
   async load(): Promise<Store> {
     if (this.data) return this.data
     try {
-      const stored = JSON.parse(await readFile(this.file, 'utf8')) as Omit<Store, 'restrictWorkspaces' | 'deletedConversationIds' | 'subagents'> & { restrictWorkspaces?: boolean; deletedConversationIds?: string[]; subagents?: Conversation[] }
+      const stored = JSON.parse(await readFile(this.file, 'utf8')) as Omit<Store, 'restrictWorkspaces' | 'deletedConversationIds' | 'subagents' | 'collaborationTasks'> & { restrictWorkspaces?: boolean; deletedConversationIds?: string[]; subagents?: Conversation[]; collaborationTasks?: CollaborationTask[] }
       this.data = {
         ...stored,
         subagents: Array.isArray(stored.subagents) ? stored.subagents : [],
+        collaborationTasks: Array.isArray(stored.collaborationTasks) ? stored.collaborationTasks : [],
         restrictWorkspaces: stored.restrictWorkspaces !== false,
         deletedConversationIds: Array.isArray(stored.deletedConversationIds) ? stored.deletedConversationIds : [],
       }
@@ -72,6 +74,7 @@ export class DesktopStore {
       this.data = {
         workspaces: [workspace],
         conversations: [],
+        collaborationTasks: [],
         subagents: [],
         codexImport: null,
         restrictWorkspaces: false,
@@ -95,6 +98,7 @@ export class DesktopStore {
         this.data = {
           workspaces: policy.workspaces,
           conversations: policy.conversations,
+          collaborationTasks: this.data.collaborationTasks,
           subagents: this.data.subagents.filter((conversation) => policy.workspaces.some((workspace) => workspace.id === conversation.workspaceId)),
           codexImport: this.data.codexImport,
           settings: policy.settings,

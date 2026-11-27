@@ -6,13 +6,17 @@ import type { Conversation, ConversationSearchResult, Workspace } from '@shared/
 export function ConversationReferenceModal({
   open,
   workspace,
+  currentConversationId,
   onClose,
   onReferenced,
+  onAttach,
 }: {
   open: boolean
   workspace: Workspace
+  currentConversationId: string
   onClose: () => void
   onReferenced: (conversation: Conversation) => void
+  onAttach: (conversation: Conversation) => void
 }) {
   const { message } = AntApp.useApp()
   const [query, setQuery] = useState('')
@@ -55,7 +59,7 @@ export function ConversationReferenceModal({
 
   const toggle = (id: string) => {
     if (!selected.includes(id) && selected.length >= 5) {
-      message.warning('每个新任务最多引用 5 个会话。')
+      message.warning('每次最多引用 5 个会话。')
       return
     }
     setSelected((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id])
@@ -75,6 +79,20 @@ export function ConversationReferenceModal({
     }
   }
 
+  const attach = async () => {
+    if (!currentConversationId || selected.length === 0 || creating) return
+    setCreating(true)
+    setError('')
+    try {
+      const conversation = await window.astraDesktop.attachConversationReferences(currentConversationId, selected)
+      onAttach(conversation)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setCreating(false)
+    }
+  }
+
   return (
     <Modal
       title={<span><HistoryOutlined /> 引用对话</span>}
@@ -85,6 +103,9 @@ export function ConversationReferenceModal({
       destroyOnHidden
       footer={[
         <Button key="cancel" disabled={creating} onClick={onClose}>取消</Button>,
+        <Button key="attach" loading={creating} disabled={!currentConversationId || selected.length === 0} onClick={() => void attach()}>
+          加入当前对话
+        </Button>,
         <Button key="create" type="primary" loading={creating} disabled={selected.length === 0} onClick={() => void create()}>
           引用并新建会话{selected.length ? `（${selected.length}）` : ''}
         </Button>,
@@ -109,9 +130,9 @@ export function ConversationReferenceModal({
       </div>
       {error && <Alert className="reference-error" type="error" showIcon title="对话检索失败" description={error} />}
       <div className="reference-results" aria-busy={loading}>
-        {loading && results.length === 0 ? <Skeleton active paragraph={{ rows: 5 }} /> : results.length === 0 ? (
+        {loading && results.length === 0 ? <Skeleton active paragraph={{ rows: 5 }} /> : results.filter((result) => result.conversationId !== currentConversationId).length === 0 ? (
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={query ? '没有匹配的对话' : '暂无可引用对话'} />
-        ) : <Listy items={results} rowKey="conversationId" itemRender={(result) => (
+        ) : <Listy items={results.filter((result) => result.conversationId !== currentConversationId)} rowKey="conversationId" itemRender={(result) => (
           <div className={`reference-result-row ${selected.includes(result.conversationId) ? 'is-selected' : ''}`}>
             <Checkbox
               checked={selected.includes(result.conversationId)}
