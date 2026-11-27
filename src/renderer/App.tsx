@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type TouchEvent, type WheelEvent } from 'react'
 import { App as AntApp, Alert, Button, Checkbox, ConfigProvider, Drawer, Dropdown, Empty, Input, Modal, Select, Skeleton, Tooltip, type InputRef, type MenuProps } from 'antd'
 import {
   ArrowUpOutlined,
@@ -44,12 +44,14 @@ import {
 import zhCN from 'antd/locale/zh_CN'
 import { MAX_FILE_ATTACHMENTS } from '@shared/constants'
 import { classifyFile, FILE_ACCEPT, formatFileSize, maxBytesForFile } from '@shared/files'
-import type { ChatMessage, CodexDetection, Conversation, ConversationMetadataPatch, DesktopApi, DesktopSnapshot, ExternalCapabilities, FileAttachmentInput, McpTestResult, PermissionMode, Workspace, WorkspaceMetadataPatch } from '@shared/types'
+import type { ChatMessage, CodexDetection, Conversation, ConversationMetadataPatch, DesktopApi, DesktopSnapshot, DocumentPreview, ExternalCapabilities, FileAttachmentInput, McpTestResult, PermissionMode, Workspace, WorkspaceMetadataPatch } from '@shared/types'
 import { VISIBLE_PERMISSION_MODES } from '@shared/types'
 import { AstraMark } from './AstraMark'
 import { ApprovalCard } from './ApprovalCard'
 import { BrowserPanel } from './BrowserPanel'
+import { DocumentPanel } from './DocumentPanel'
 import { MessageView } from './ChatContent'
+import { isExternalLink, resolveDocumentPath } from './links'
 import { buildConversationGroups } from './conversation-groups'
 import { UsageDashboard } from './UsageDashboard'
 import { WorkspaceAppearanceModal } from './WorkspaceAppearanceModal'
@@ -594,12 +596,17 @@ function WorkspaceApp() {
   const [queuedEditValue, setQueuedEditValue] = useState('')
   // The browser owns a native child view, so its visibility is coordinated with the React panel.
   const [browserOpen, setBrowserOpen] = useState(false)
+  const [documentPreview, setDocumentPreview] = useState<DocumentPreview | null>(null)
+  const [documentLoading, setDocumentLoading] = useState(false)
+  const [documentError, setDocumentError] = useState('')
   const [view, setView] = useState<'chat' | 'imports' | 'usage'>('chat')
   const [detection, setDetection] = useState<CodexDetection | null>(null)
   const [detecting, setDetecting] = useState(false)
   const [codexImporting, setCodexImporting] = useState(false)
   const [approvalBusy, setApprovalBusy] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const followLatestRef = useRef(true)
+  const documentRequestRef = useRef(0)
   const inputRef = useRef<InputRef>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
@@ -631,10 +638,32 @@ function WorkspaceApp() {
 
   useEffect(() => setPendingFiles([]), [conversation?.id])
 
+  const handleChatScroll = useCallback(() => {
+    const element = scrollRef.current
+    if (!element) return
+    followLatestRef.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 72
+  }, [])
+
+  const handleChatWheel = useCallback((event: WheelEvent<HTMLDivElement>) => {
+    if (event.deltaY < 0) followLatestRef.current = false
+  }, [])
+
+  const handleChatTouchMove = useCallback((_event: TouchEvent<HTMLDivElement>) => {
+    followLatestRef.current = false
+  }, [])
+
+  useEffect(() => {
+    followLatestRef.current = true
+    const element = scrollRef.current
+    if (element) element.scrollTo({ top: element.scrollHeight, behavior: 'auto' })
+  }, [conversation?.id])
+
   useEffect(() => {
     const element = scrollRef.current
-    if (element) element.scrollTo({ top: element.scrollHeight, behavior: running ? 'auto' : 'smooth' })
-  }, [conversation?.id, conversation?.messages, conversation?.messages.length, conversation?.updatedAt, running, approval])
+    if (element && followLatestRef.current) {
+      element.scrollTo({ top: element.scrollHeight, behavior: running ? 'auto' : 'smooth' })
+    }
+  }, [conversation?.messages, conversation?.messages.length, conversation?.updatedAt, running, approval])
 
   const execute = useCallback(async (action: () => Promise<unknown>, success?: string) => {
     setError('')
@@ -647,6 +676,39 @@ function WorkspaceApp() {
       message.error(text)
     }
   }, [message])
+
+  const closeDocument = useCallback(() => {
+    documentRequestRef.current += 1
+    setDocumentPreview(null)
+    setDocumentLoading(false)
+    setDocumentError('')
+  }, [])
+
+  const openLink = useCallback((href: string, baseDirectory = '') => {
+    if (isExternalLink(href)) {
+      void execute(() => window.astraDesktop.openExternal(href))
+      return
+    }
+    const filePath = resolveDocumentPath(href, baseDirectory)
+    if (!filePath) {
+      message.error('无法识别这个链接。')
+      return
+    }
+    const requestId = ++documentRequestRef.current
+    setBrowserOpen(false)
+    setDocumentPreview(null)
+    setDocumentError('')
+    setDocumentLoading(true)
+    void window.astraDesktop.readDocument(filePath).then((document) => {
+      if (documentRequestRef.current !== requestId) return
+      setDocumentPreview(document)
+      setDocumentLoading(false)
+    }).catch((cause: unknown) => {
+      if (documentRequestRef.current !== requestId) return
+      setDocumentError(cause instanceof Error ? cause.message : String(cause))
+      setDocumentLoading(false)
+    })
+  }, [execute, message])
 
   const updateMetadata = useCallback((ids: string[], patch: ConversationMetadataPatch) => {
     void execute(() => window.astraDesktop.updateConversationMetadata(ids, patch))
@@ -830,6 +892,7 @@ function WorkspaceApp() {
     setDraft('')
     setPendingFiles([])
     setSending(true)
+    followLatestRef.current = true
     await execute(() => window.astraDesktop.sendMessage(text, files))
     setSending(false)
     inputRef.current?.focus()
@@ -1019,7 +1082,7 @@ function WorkspaceApp() {
             </div>
           </div>
           <div className="header-actions">
-            <Tooltip title="内置浏览器"><Button type="text" icon={<GlobalOutlined />} aria-label="打开内置浏览器" aria-pressed={browserOpen} className={browserOpen ? 'active' : ''} onClick={() => setBrowserOpen(true)} /></Tooltip>
+            <Tooltip title="内置浏览器"><Button type="text" icon={<GlobalOutlined />} aria-label="打开内置浏览器" aria-pressed={browserOpen} className={browserOpen ? 'active' : ''} onClick={() => { closeDocument(); setBrowserOpen(true) }} /></Tooltip>
             <Tooltip title="设置（⌘,）"><Button type="text" icon={<SettingOutlined />} aria-label="设置" onClick={() => setSettingsOpen(true)} /></Tooltip>
           </div>
         </header>
@@ -1046,7 +1109,7 @@ function WorkspaceApp() {
           />
         )}
 
-        <div className="chat-scroll" ref={scrollRef}>
+        <div className="chat-scroll" ref={scrollRef} onScroll={handleChatScroll} onWheel={handleChatWheel} onTouchMove={handleChatTouchMove}>
           {conversation && conversation.messages.length > 0 ? (
             <div className="message-list">
               {conversation.messages.map((item) => item.role === 'user' && item.status === 'queued' ? (
@@ -1057,7 +1120,7 @@ function WorkspaceApp() {
                   onCopy={() => void execute(() => navigator.clipboard.writeText(item.text), '插话已复制')}
                   onCancel={() => cancelQueuedMessage(conversation.id, item.id)}
                 />
-              ) : <MessageView key={item.id} message={item} />)}
+              ) : <MessageView key={item.id} message={item} onOpenLink={(href) => openLink(href, activeWorkspace?.path || '')} />)}
               {approval && <ApprovalCard approval={approval} busy={approvalBusy} onRespond={(decision) => {
                 setApprovalBusy(true)
                 void execute(async () => {
@@ -1193,6 +1256,15 @@ function WorkspaceApp() {
           </>
         )}
         {browserOpen && view === 'chat' && <BrowserPanel onClose={() => setBrowserOpen(false)} />}
+        {view === 'chat' && (documentPreview || documentLoading || documentError) && (
+          <DocumentPanel
+            document={documentPreview}
+            loading={documentLoading}
+            error={documentError}
+            onClose={closeDocument}
+            onOpenLink={(href) => openLink(href, documentPreview?.path.replace(/[^/]+$/, '') || activeWorkspace?.path || '')}
+          />
+        )}
       </main>
 
       <Modal

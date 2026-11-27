@@ -34,6 +34,8 @@ const api: DesktopApi = {
   refreshAuth: () => ipcRenderer.invoke('astra:refreshAuth'),
   openWorkspace: (id) => ipcRenderer.invoke('astra:openWorkspace', id),
   openAttachment: (path) => ipcRenderer.invoke('astra:openAttachment', path),
+  openExternal: (url) => ipcRenderer.invoke('astra:openExternal', url),
+  readDocument: (path) => ipcRenderer.invoke('astra:readDocument', path),
   browser: {
     open: (url) => ipcRenderer.invoke('astra:browser.open', url),
     close: () => ipcRenderer.invoke('astra:browser.close'),
