@@ -85,6 +85,8 @@ pnpm build
 
 脚本拒绝删除主工作区、有未提交或未跟踪改动的 worktree、未合入 `main` 的分支。不得使用 `git clean`、`git reset --hard`、强制删除或绕过保护来处理冲突。
 
+`$CODEX_HOME/worktrees` 下由 Codex 管理的 worktree 不由项目脚本清理。需要继续会话时，先通过 Codex **Hand off → Local** 迁移到固定主仓库，或保留会话并置顶以防自动清理；不得使用 `rm`、`git worktree remove` 或其他脚本绕过这一保护。
+
 ## 并行与运行时隔离
 
 - 各 worktree 使用自己的 `node_modules`、`out`、`release`，不得共享或软链接。

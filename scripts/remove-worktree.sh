@@ -4,6 +4,10 @@ set -euo pipefail
 script_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 git_dir="$(git -C "$script_root" rev-parse --path-format=absolute --git-common-dir)"
 repo_root="$(cd "$git_dir/.." && pwd)"
+codex_worktree_root="${CODEX_HOME:-$HOME/.codex}/worktrees"
+if [[ -d "$codex_worktree_root" ]]; then
+  codex_worktree_root="$(cd "$codex_worktree_root" && pwd -P)"
+fi
 branch="${1:-}"
 
 if [[ -z "$branch" ]]; then
@@ -36,6 +40,13 @@ if [[ "$worktree_path" == "$repo_root" ]]; then
   echo "拒绝删除主工作区。" >&2
   exit 1
 fi
+
+case "$worktree_path" in
+  "$codex_worktree_root"/*)
+    echo "Codex 管理的 worktree 交由 Codex 清理；请先 Hand off 到 Local，或保留并置顶会话: $worktree_path" >&2
+    exit 1
+    ;;
+esac
 
 if [[ -n "$(git -C "$worktree_path" status --porcelain)" ]]; then
   echo "worktree 有未提交或未跟踪改动，拒绝删除: $worktree_path" >&2

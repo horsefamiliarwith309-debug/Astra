@@ -12,5 +12,6 @@
 - 本目录是独立 Git 仓库；父目录 `A to A` 不跟踪本目录。
 - `main` 只保存已验证的稳定状态，不直接用于功能修改或实验。
 - 各 worktree 不共享 `node_modules`、`out`、`release` 或默认应用运行数据。
+- `$CODEX_HOME/worktrees` 下的目录由 Codex 管理，不得用项目脚本或手动命令删除；需要长期继续的会话先 Hand off 到 Local，或保持置顶。
 - Astra 登录态和模型凭据只由使用者本机管理，不进入 worktree、日志、截图或提交。
 - Codex 导入保持来源只读，不修改、回写或自动同步来源应用数据。
