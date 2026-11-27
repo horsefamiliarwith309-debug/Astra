@@ -148,20 +148,32 @@ describe('AstraProcess', () => {
 })
 
 describe('serveArgs', () => {
-  it('grants read access only to the app-owned attachment directory', () => {
+  it('grants read access to the app-owned attachment directory and keeps instructions enabled', () => {
     expect(serveArgs('glm-5.3', ['/app/attachments'])).toEqual([
       '--model', 'glm-5.3', '--add-dir=/app/attachments', 'serve', 'stdio',
+    ])
+  })
+
+  it('disables workspace instruction loading when requested', () => {
+    expect(serveArgs('glm-5.3', [], { instructionsEnabled: false })).toEqual([
+      '--model', 'glm-5.3', '--no-instructions', 'serve', 'stdio',
     ])
   })
 })
 
 describe('turnParams', () => {
   it('uses the exact App Server field names and selected safeguards', () => {
-    expect(turnParams('thread-1', '检查项目', { model: 'glm-5.3', permissionMode: 'accept_edits' })).toEqual({
+    expect(turnParams('thread-1', '检查项目', { model: 'glm-5.3', permissionMode: 'accept_edits', reasoningEffort: 'low' })).toEqual({
       threadId: 'thread-1',
       input: [{ type: 'text', text: '检查项目' }],
       model: 'glm-5.3',
       permissionMode: 'accept_edits',
+      reasoningEffort: 'low',
     })
+  })
+
+  it('omits reasoning effort when no level is selected', () => {
+    expect(turnParams('thread-1', '检查项目', { model: 'glm-5.3', permissionMode: 'accept_edits' }))
+      .not.toHaveProperty('reasoningEffort')
   })
 })

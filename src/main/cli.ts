@@ -39,13 +39,29 @@ export async function readModels(executable: string): Promise<ModelInfo[]> {
       name: string
       description?: string
       context_window?: number
+      max_completion_tokens?: number
+      supported_reasoning_efforts?: string[]
+      supportedReasoningEfforts?: string[]
+      reasoning_efforts?: string[]
+      thinking_capability?: { supported_efforts?: string[]; supportedReasoningEfforts?: string[] } | null
       is_active?: boolean
     }>
   }
-  return (catalog.items || []).map((item) => ({
-    name: item.name,
-    description: item.description || '',
-    contextWindow: item.context_window || 0,
-    active: item.is_active !== false,
-  }))
+  return (catalog.items || []).map((item) => {
+    const capability = item.thinking_capability || {}
+    const efforts = item.supported_reasoning_efforts
+      || item.supportedReasoningEfforts
+      || item.reasoning_efforts
+      || capability.supported_efforts
+      || capability.supportedReasoningEfforts
+      || []
+    return {
+      name: item.name,
+      description: item.description || '',
+      contextWindow: item.context_window || 0,
+      maxCompletionTokens: item.max_completion_tokens || 0,
+      reasoningEfforts: [...new Set(efforts.filter((effort): effort is string => typeof effort === 'string' && Boolean(effort)))],
+      active: item.is_active !== false,
+    }
+  })
 }

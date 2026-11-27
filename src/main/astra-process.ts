@@ -25,6 +25,7 @@ export class AstraProcess {
     private readonly model: string,
     private readonly launcher: Launcher = spawn,
     private readonly additionalDirectories: readonly string[] = [],
+    private readonly options: { instructionsEnabled?: boolean } = {},
   ) {}
 
   async start(): Promise<void> {
@@ -41,7 +42,7 @@ export class AstraProcess {
   private async launch(): Promise<void> {
     const env = { ...process.env }
     delete env.ASTRA_CLI_AUTO_APPROVE
-    const child = this.launcher(this.executable, serveArgs(this.model, this.additionalDirectories), {
+    const child = this.launcher(this.executable, serveArgs(this.model, this.additionalDirectories, this.options), {
       cwd: this.cwd,
       env,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -155,12 +156,18 @@ export class AstraProcess {
 export interface TurnOptions {
   model: string
   permissionMode: PermissionMode
+  reasoningEffort?: string
 }
 
-export function serveArgs(model: string, additionalDirectories: readonly string[] = []): string[] {
+export function serveArgs(
+  model: string,
+  additionalDirectories: readonly string[] = [],
+  options: { instructionsEnabled?: boolean } = {},
+): string[] {
   return [
     '--model', model,
     ...additionalDirectories.flatMap((directory) => [`--add-dir=${directory}`]),
+    ...(options.instructionsEnabled === false ? ['--no-instructions'] : []),
     'serve', 'stdio',
   ]
 }
@@ -171,5 +178,6 @@ export function turnParams(threadId: string, text: string, options: TurnOptions)
     input: [{ type: 'text', text }],
     model: options.model,
     permissionMode: options.permissionMode,
+    ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
   }
 }

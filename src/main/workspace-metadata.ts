@@ -31,6 +31,10 @@ export function applyWorkspaceMetadata(workspace: Workspace, input: WorkspaceMet
     if (typeof input.pinned !== 'boolean') throw new Error('工作区置顶状态无效。')
     updated.pinned = input.pinned
   }
+  if (input.instructionsEnabled !== undefined) {
+    if (typeof input.instructionsEnabled !== 'boolean') throw new Error('工作区指令状态无效。')
+    updated.instructionsEnabled = input.instructionsEnabled
+  }
   if (input.emoji !== undefined) {
     const emoji = normalizeWorkspaceEmoji(input.emoji)
     if (emoji) updated.emoji = emoji
