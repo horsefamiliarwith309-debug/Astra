@@ -23,6 +23,7 @@ import { AstraMark } from './AstraMark'
 import { MarkdownContent } from './MarkdownContent'
 import type { ChatMessage, RunStep } from '@shared/types'
 import { formatFileSize } from '@shared/files'
+import type { LinkAction, LinkActionContext } from './links'
 
 function ToolRow({ name, description, status, durationMs }: ChatMessage['tools'][number]) {
   const [expanded, setExpanded] = useState(false)
@@ -163,7 +164,7 @@ function MessageActions({ text }: { text: string }) {
   )
 }
 
-export function MessageView({ message, onOpenLink, onOpenSubagent, agentName }: { message: ChatMessage; onOpenLink: (href: string) => void; onOpenSubagent?: (conversationId: string) => void; agentName?: string }) {
+export function MessageView({ message, onOpenLink, baseDirectory, onLinkAction, onOpenSubagent, agentName }: { message: ChatMessage; onOpenLink: (href: string) => void; baseDirectory?: string; onLinkAction?: (action: LinkAction, context: LinkActionContext) => void; onOpenSubagent?: (conversationId: string) => void; agentName?: string }) {
   const { message: antMessage } = AntApp.useApp()
   if (message.role === 'system') {
     return (
@@ -207,7 +208,7 @@ export function MessageView({ message, onOpenLink, onOpenSubagent, agentName }: 
           </div>
         )}
         {message.text ? (
-          <MarkdownContent content={message.text} onOpenLink={onOpenLink} />
+          <MarkdownContent content={message.text} onOpenLink={onOpenLink} baseDirectory={baseDirectory} onLinkAction={onLinkAction} />
         ) : message.status === 'streaming' ? (
           <div className="thinking-indicator" aria-label="Astra 正在思考">
             <span /><span /><span />

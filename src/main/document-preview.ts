@@ -14,7 +14,7 @@ export function isPathInside(parent: string, candidate: string): boolean {
   return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative))
 }
 
-export async function readDocumentPreview(workspacePath: string, value: string): Promise<DocumentPreview> {
+export async function resolveDocumentFile(workspacePath: string, value: string): Promise<string> {
   const workspaceRoot = await realpath(workspacePath)
   let resolved: string
   try {
@@ -26,6 +26,12 @@ export async function readDocumentPreview(workspacePath: string, value: string):
   if (!isPathInside(workspaceRoot, resolved)) throw new Error('只能预览当前工作区内的文档。')
   const info = await stat(resolved)
   if (!info.isFile()) throw new Error('目标不是文件。')
+  return resolved
+}
+
+export async function readDocumentPreview(workspacePath: string, value: string): Promise<DocumentPreview> {
+  const resolved = await resolveDocumentFile(workspacePath, value)
+  const info = await stat(resolved)
   if (info.size > MAX_DOCUMENT_BYTES) throw new Error('文档超过 2 MB，暂不支持内嵌预览。')
   const extension = path.extname(resolved).toLowerCase()
   if (!DOCUMENT_EXTENSIONS.has(extension)) throw new Error('该文件类型暂不支持内嵌预览。')

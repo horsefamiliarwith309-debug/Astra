@@ -2,6 +2,7 @@ import { useEffect, useRef, type ReactNode } from 'react'
 import { Button, Empty, Spin, Tag, Tooltip } from 'antd'
 import { CheckCircleFilled, CloseCircleFilled, CloseOutlined, LoadingOutlined, RobotOutlined, StopOutlined } from '@ant-design/icons'
 import type { Conversation, SubagentStatus } from '@shared/types'
+import type { LinkAction, LinkActionContext } from './links'
 import { MessageView } from './ChatContent'
 
 const statusContent: Record<SubagentStatus, { label: string; icon: ReactNode; className: string }> = {
@@ -15,10 +16,14 @@ export function SubagentPanel({
   subagent,
   onClose,
   onOpenLink,
+  baseDirectory,
+  onLinkAction,
 }: {
   subagent: Conversation
   onClose: () => void
   onOpenLink: (href: string) => void
+  baseDirectory?: string
+  onLinkAction?: (action: LinkAction, context: LinkActionContext) => void
 }) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const followLatestRef = useRef(true)
@@ -61,7 +66,7 @@ export function SubagentPanel({
         {subagent.messages.length > 0 ? (
           <div className="subagent-messages">
             {subagent.messages.map((message) => (
-              <MessageView key={message.id} message={message} onOpenLink={onOpenLink} agentName={metadata?.name || '子智能体'} />
+              <MessageView key={message.id} message={message} onOpenLink={onOpenLink} baseDirectory={baseDirectory} onLinkAction={onLinkAction} agentName={metadata?.name || '子智能体'} />
             ))}
           </div>
         ) : metadata?.status === 'running' ? (

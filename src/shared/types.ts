@@ -151,6 +151,8 @@ export type DocumentPreview = {
   truncated: boolean
 }
 
+export type DocumentOpenTarget = 'default' | 'preview' | 'choose'
+
 export interface Conversation {
   id: string
   workspaceId: string
@@ -312,6 +314,11 @@ export type DesktopApi = {
   openAttachment(path: string): Promise<void>
   openExternal(url: string): Promise<void>
   readDocument(path: string): Promise<DocumentPreview>
+  openDocument(path: string, target?: DocumentOpenTarget): Promise<void>
+  saveDocumentAs(path: string): Promise<string | null>
+  readDocumentContent(path: string): Promise<string>
+  revealDocument(path: string): Promise<void>
+  writeClipboard(text: string): Promise<void>
   interrupt(): Promise<void>
   respondApproval(id: string, decision: 'allow_once' | 'always' | 'deny'): Promise<void>
   refreshAuth(): Promise<AuthInfo>

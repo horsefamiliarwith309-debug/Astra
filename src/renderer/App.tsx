@@ -52,7 +52,7 @@ import { BrowserPanel } from './BrowserPanel'
 import { DocumentPanel } from './DocumentPanel'
 import { MessageView } from './ChatContent'
 import { SubagentPanel } from './SubagentPanel'
-import { isExternalLink, resolveDocumentPath } from './links'
+import { isExternalLink, resolveDocumentPath, type LinkAction, type LinkActionContext } from './links'
 import { buildConversationGroups } from './conversation-groups'
 import { UsageDashboard } from './UsageDashboard'
 import { WorkspaceAppearanceModal } from './WorkspaceAppearanceModal'
@@ -723,6 +723,44 @@ function WorkspaceApp() {
     })
   }, [execute, message])
 
+  const handleLinkAction = useCallback((action: LinkAction, { href, filePath }: LinkActionContext) => {
+    if (action === 'open-external') {
+      void execute(() => window.astraDesktop.openExternal(href))
+      return
+    }
+    if (action === 'open-embedded') {
+      closeDocument()
+      setBrowserOpen(true)
+      void execute(() => window.astraDesktop.browser.navigate(href))
+      return
+    }
+    if (action === 'copy-link') {
+      void execute(() => window.astraDesktop.writeClipboard(href), '链接地址已复制')
+      return
+    }
+    const documentPath = filePath || href
+    if (!filePath && action !== 'copy-path') {
+      message.error('无法识别这个文档路径。')
+      return
+    }
+    if (action === 'open-file') void execute(() => window.astraDesktop.openDocument(documentPath, 'default'))
+    else if (action === 'preview-app') void execute(() => window.astraDesktop.openDocument(documentPath, 'preview'))
+    else if (action === 'choose-application') void execute(() => window.astraDesktop.openDocument(documentPath, 'choose'))
+    else if (action === 'save-as') {
+      void execute(async () => {
+        const saved = await window.astraDesktop.saveDocumentAs(documentPath)
+        if (saved) message.success(`已保存到 ${saved}`)
+      })
+    } else if (action === 'copy-path') void execute(() => window.astraDesktop.writeClipboard(documentPath), '路径已复制')
+    else if (action === 'copy-content') {
+      void execute(async () => {
+        const content = await window.astraDesktop.readDocumentContent(documentPath)
+        await window.astraDesktop.writeClipboard(content)
+        message.success('文件内容已复制')
+      })
+    } else if (action === 'reveal') void execute(() => window.astraDesktop.revealDocument(documentPath))
+  }, [closeDocument, execute, message])
+
   const updateMetadata = useCallback((ids: string[], patch: ConversationMetadataPatch) => {
     void execute(() => window.astraDesktop.updateConversationMetadata(ids, patch))
   }, [execute])
@@ -1133,7 +1171,7 @@ function WorkspaceApp() {
                   onCopy={() => void execute(() => navigator.clipboard.writeText(item.text), '插话已复制')}
                   onCancel={() => cancelQueuedMessage(conversation.id, item.id)}
                 />
-              ) : <MessageView key={item.id} message={item} onOpenLink={(href) => openLink(href, activeWorkspace?.path || '')} onOpenSubagent={openSubagent} />)}
+              ) : <MessageView key={item.id} message={item} onOpenLink={(href) => openLink(href, activeWorkspace?.path || '')} baseDirectory={activeWorkspace?.path || ''} onLinkAction={handleLinkAction} onOpenSubagent={openSubagent} />)}
               {approval && <ApprovalCard approval={approval} busy={approvalBusy} onRespond={(decision) => {
                 setApprovalBusy(true)
                 void execute(async () => {
@@ -1276,6 +1314,7 @@ function WorkspaceApp() {
             error={documentError}
             onClose={closeDocument}
             onOpenLink={(href) => openLink(href, documentPreview?.path.replace(/[^/]+$/, '') || activeWorkspace?.path || '')}
+            onLinkAction={handleLinkAction}
           />
         )}
         {view === 'chat' && selectedSubagent && (
@@ -1283,6 +1322,8 @@ function WorkspaceApp() {
             subagent={selectedSubagent}
             onClose={() => setSelectedSubagentId(null)}
             onOpenLink={(href) => openLink(href, activeWorkspace?.path || '')}
+            baseDirectory={activeWorkspace?.path || ''}
+            onLinkAction={handleLinkAction}
           />
         )}
       </main>
