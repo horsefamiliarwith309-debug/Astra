@@ -136,6 +136,13 @@ async function gitWorktreeRoot(source: string): Promise<string | null> {
 }
 
 async function cloneGitWorktree(source: string, target: string): Promise<void> {
+  const commit = await execute('git', ['-C', source, 'rev-parse', '--verify', 'HEAD'], { timeout: 10_000 })
+    .then(({ stdout }) => stdout.trim())
+    .catch(() => '')
+  if (!commit) {
+    await execute('git', ['clone', '--quiet', '--no-hardlinks', source, target], { timeout: 120_000 })
+    return
+  }
   const branch = await execute('git', ['-C', source, 'symbolic-ref', '--quiet', '--short', 'HEAD'], { timeout: 10_000 })
     .then(({ stdout }) => stdout.trim())
     .catch(() => '')
@@ -143,7 +150,6 @@ async function cloneGitWorktree(source: string, target: string): Promise<void> {
     await execute('git', ['clone', '--quiet', '--no-hardlinks', '--branch', branch, source, target], { timeout: 120_000 })
     return
   }
-  const commit = await execute('git', ['-C', source, 'rev-parse', 'HEAD'], { timeout: 10_000 }).then(({ stdout }) => stdout.trim())
   await execute('git', ['clone', '--quiet', '--no-hardlinks', source, target], { timeout: 120_000 })
   await execute('git', ['-C', target, 'checkout', '--quiet', '--detach', commit], { timeout: 30_000 })
 }
