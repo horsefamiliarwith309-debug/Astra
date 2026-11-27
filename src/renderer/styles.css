@@ -15,6 +15,22 @@
   --color-border: #dfe3de;
   --color-success: #4e8061;
   --color-danger: #bc4b3f;
+  --workspace-terracotta: #c76442;
+  --workspace-terracotta-soft: #f8ece6;
+  --workspace-blue: #4f70a7;
+  --workspace-blue-soft: #eaf0f8;
+  --workspace-green: #4e8061;
+  --workspace-green-soft: #e9f1eb;
+  --workspace-gold: #9a742e;
+  --workspace-gold-soft: #f6efdf;
+  --workspace-purple: #7a63a6;
+  --workspace-purple-soft: #f0ecf7;
+  --workspace-cyan: #327e88;
+  --workspace-cyan-soft: #e6f1f2;
+  --workspace-pink: #aa5c78;
+  --workspace-pink-soft: #f7ebf0;
+  --workspace-slate: #5f6c76;
+  --workspace-slate-soft: #edf0f2;
   --space-page: 24px;
   --radius-panel: 8px;
   --rail-width: 64px;
@@ -43,7 +59,28 @@ button:focus-visible, textarea:focus-visible { outline: 2px solid var(--color-ac
 .workspace-rail-item { position: relative; width: 40px; height: 36px; flex: 0 0 36px; display: grid; place-items: center; }
 .workspace-rail-button.active { color: var(--color-accent) !important; background: var(--color-surface) !important; }
 .workspace-rail-button.active::before { content: ""; position: absolute; left: -15px; top: 8px; width: 3px; height: 16px; border-radius: 0 3px 3px 0; background: var(--color-accent); }
+.workspace-icon { --workspace-tone: var(--workspace-terracotta); --workspace-soft: var(--workspace-terracotta-soft); display: inline-grid; place-items: center; flex: 0 0 auto; background: var(--workspace-soft); color: var(--workspace-tone); line-height: 1; }
+.workspace-icon-content { display: grid; place-items: center; line-height: 1; }
+.workspace-icon-rail { width: 22px; height: 22px; font-size: 12px; }
+.workspace-icon-list { width: 28px; height: 28px; font-size: 15px; }
+.workspace-icon-composer { width: 16px; height: 16px; font-size: 10px; }
+.workspace-icon-preview { width: 76px; height: 76px; font-size: 36px; }
+.workspace-shape-rounded { border-radius: 24%; }
+.workspace-shape-circle { border-radius: 50%; }
+.workspace-shape-square { border-radius: 8%; }
+.workspace-shape-diamond { border-radius: 18%; transform: rotate(45deg); }
+.workspace-shape-diamond .workspace-icon-content { transform: rotate(-45deg); }
+.workspace-color-terracotta { --workspace-tone: var(--workspace-terracotta); --workspace-soft: var(--workspace-terracotta-soft); }
+.workspace-color-blue { --workspace-tone: var(--workspace-blue); --workspace-soft: var(--workspace-blue-soft); }
+.workspace-color-green { --workspace-tone: var(--workspace-green); --workspace-soft: var(--workspace-green-soft); }
+.workspace-color-gold { --workspace-tone: var(--workspace-gold); --workspace-soft: var(--workspace-gold-soft); }
+.workspace-color-purple { --workspace-tone: var(--workspace-purple); --workspace-soft: var(--workspace-purple-soft); }
+.workspace-color-cyan { --workspace-tone: var(--workspace-cyan); --workspace-soft: var(--workspace-cyan-soft); }
+.workspace-color-pink { --workspace-tone: var(--workspace-pink); --workspace-soft: var(--workspace-pink-soft); }
+.workspace-color-slate { --workspace-tone: var(--workspace-slate); --workspace-soft: var(--workspace-slate-soft); }
+.workspace-pinned { position: absolute; left: 3px; bottom: 3px; padding: 1px; border-radius: 50%; background: var(--color-sidebar); color: var(--color-accent); font-size: 8px; }
 .workspace-unavailable { position: absolute; right: 3px; bottom: 3px; color: var(--color-accent); font-size: 9px; background: var(--color-sidebar); border-radius: 50%; }
+.workspace-menu-overlay .ant-dropdown-menu { min-width: 196px; }
 .rail-add-workspace { margin: 8px 0 12px; }
 .rail-footer { width: 100%; flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 0 14px; border-top: 1px solid var(--color-border); }
 .rail-settings-button { position: relative; }
@@ -298,6 +335,20 @@ button:focus-visible, textarea:focus-visible { outline: 2px solid var(--color-ac
 .settings-workspace span { color: var(--color-faint); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .settings-button-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .workspace-create-button { margin-top: 12px; }
+.workspace-appearance-preview { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 8px 0 20px; border-bottom: 1px solid var(--color-border); text-align: center; }
+.workspace-appearance-preview strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 600; }
+.workspace-appearance-path { display: block; max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-faint); font-size: 10px; }
+.workspace-appearance-field { margin-top: 18px; }
+.workspace-appearance-field > label { display: block; margin-bottom: 8px; color: var(--color-muted); font-size: 12px; font-weight: 550; }
+.workspace-emoji-grid { display: grid; grid-template-columns: repeat(6, 36px); gap: 6px; margin-top: 10px; }
+.workspace-emoji-grid .ant-btn { width: 36px; height: 36px; padding: 0; font-size: 19px; }
+.workspace-emoji-grid .ant-btn.selected { background: var(--color-accent-soft); box-shadow: inset 0 0 0 1px var(--color-accent); }
+.workspace-shape-options { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); width: 100%; }
+.workspace-shape-options .ant-radio-button-wrapper { padding-inline: 0; text-align: center; }
+.workspace-color-options { display: flex; flex-wrap: wrap; gap: 12px; padding: 4px; }
+.workspace-color-swatch.ant-btn { width: 28px; height: 28px; min-width: 28px; padding: 0; border: 2px solid var(--color-surface); background: var(--workspace-tone); box-shadow: 0 0 0 1px var(--color-border); }
+.workspace-color-swatch.ant-btn:hover, .workspace-color-swatch.ant-btn:focus-visible { background: var(--workspace-tone); }
+.workspace-color-swatch.ant-btn.selected { box-shadow: 0 0 0 2px var(--color-surface), 0 0 0 4px var(--workspace-tone); }
 .capability-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
 .capability-list > div { display: flex; align-items: center; justify-content: space-between; gap: 16px; color: var(--color-muted); font-size: 12px; }
 .capability-list strong { color: var(--color-faint); font-size: 11px; font-weight: 500; text-align: right; }

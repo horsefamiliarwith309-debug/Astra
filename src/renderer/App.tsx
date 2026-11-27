@@ -35,6 +35,7 @@ import {
   RollbackOutlined,
   SearchOutlined,
   SettingOutlined,
+  SmileOutlined,
   StopOutlined,
   ThunderboltOutlined,
   UploadOutlined,
@@ -43,7 +44,7 @@ import {
 import zhCN from 'antd/locale/zh_CN'
 import { MAX_FILE_ATTACHMENTS } from '@shared/constants'
 import { classifyFile, FILE_ACCEPT, formatFileSize, maxBytesForFile } from '@shared/files'
-import type { ChatMessage, CodexDetection, Conversation, ConversationMetadataPatch, DesktopApi, DesktopSnapshot, DocumentPreview, ExternalCapabilities, FileAttachmentInput, McpTestResult, PermissionMode, Workspace } from '@shared/types'
+import type { ChatMessage, CodexDetection, Conversation, ConversationMetadataPatch, DesktopApi, DesktopSnapshot, DocumentPreview, ExternalCapabilities, FileAttachmentInput, McpTestResult, PermissionMode, Workspace, WorkspaceMetadataPatch } from '@shared/types'
 import { VISIBLE_PERMISSION_MODES } from '@shared/types'
 import { AstraMark } from './AstraMark'
 import { ApprovalCard } from './ApprovalCard'
@@ -53,6 +54,8 @@ import { MessageView } from './ChatContent'
 import { isExternalLink, resolveDocumentPath } from './links'
 import { buildConversationGroups } from './conversation-groups'
 import { UsageDashboard } from './UsageDashboard'
+import { WorkspaceAppearanceModal } from './WorkspaceAppearanceModal'
+import { WorkspaceIcon } from './WorkspaceIcon'
 import { theme } from './theme'
 import './styles.css'
 
@@ -102,6 +105,8 @@ async function readAttachment(file: File): Promise<FileAttachmentInput> {
   return { name: file.name || 'file', mimeType: definition.mimeType, size: file.size, dataUrl }
 }
 
+type WorkspaceAction = 'pin' | 'rename' | 'appearance' | 'open' | 'archive' | 'remove'
+
 function WorkspaceRail({
   snapshot,
   activeWorkspace,
@@ -112,6 +117,7 @@ function WorkspaceRail({
   onOpenImport,
   onOpenUsage,
   onSettings,
+  onAction,
 }: {
   snapshot: DesktopSnapshot
   activeWorkspace?: Workspace
@@ -122,7 +128,9 @@ function WorkspaceRail({
   onOpenImport: () => void
   onOpenUsage: () => void
   onSettings: () => void
+  onAction: (workspace: Workspace, action: WorkspaceAction) => void
 }) {
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null)
   return (
     <aside className="workspace-rail" aria-label="工作区导航">
       <div className="rail-window-space" aria-hidden="true" />
@@ -141,24 +149,57 @@ function WorkspaceRail({
         {snapshot.workspaces.map((workspace) => {
           const active = workspace.id === activeWorkspace?.id
           const unavailable = workspace.available === false
+          const running = snapshot.runningConversationIds.some((id) => snapshot.conversations.find((conversation) => conversation.id === id)?.workspaceId === workspace.id)
+          const hasActiveConversations = snapshot.conversations.some((conversation) => conversation.workspaceId === workspace.id && !conversation.archivedAt)
+          const menuItems: MenuProps['items'] = [
+            { key: 'pin', label: workspace.pinned ? '取消置顶' : '置顶', icon: <PushpinOutlined /> },
+            { key: 'rename', label: '重命名', icon: <EditOutlined /> },
+            { key: 'appearance', label: '设置表情与外观', icon: <SmileOutlined /> },
+            { key: 'open', label: '在 Finder 中显示', icon: <FolderOpenOutlined />, disabled: unavailable },
+            { type: 'divider' },
+            { key: 'archive', label: '归档工作区内会话', icon: <InboxOutlined />, disabled: running || !hasActiveConversations },
+            { key: 'remove', label: '移除工作区', icon: <DeleteOutlined />, danger: true, disabled: running || snapshot.workspaces.length <= 1 },
+          ]
           return (
-            <span className="workspace-rail-item" key={workspace.id}>
-              <Tooltip
-                placement="right"
-                title={<span><strong>{workspace.name}</strong><br />{unavailable ? '目录不可用 · ' : ''}{workspace.path}</span>}
-              >
-                <Button
-                  type="text"
-                  shape="circle"
-                  icon={<FolderOutlined />}
-                  aria-label={`切换工作区 ${workspace.name}${unavailable ? '，目录不可用' : ''}`}
-                  aria-current={active ? 'page' : undefined}
-                  onClick={() => onWorkspace(workspace.id)}
-                  className={`rail-button workspace-rail-button ${active ? 'active' : ''}`}
-                />
-              </Tooltip>
-              {unavailable && <WarningFilled className="workspace-unavailable" aria-label="目录不可用" />}
-            </span>
+            <Dropdown
+              key={workspace.id}
+              open={openMenuId === workspace.id}
+              onOpenChange={(open) => setOpenMenuId(open ? workspace.id : null)}
+              trigger={['contextMenu']}
+              placement="rightTop"
+              classNames={{ root: `workspace-menu-overlay workspace-menu-${workspace.id}` }}
+              menu={{ items: menuItems, onClick: ({ key }) => {
+                setOpenMenuId(null)
+                onAction(workspace, key as WorkspaceAction)
+              } }}
+            >
+              <span className="workspace-rail-item" data-workspace-id={workspace.id} onContextMenu={(event) => { event.preventDefault(); setOpenMenuId(workspace.id) }}>
+                <Tooltip
+                  placement="right"
+                  title={<span><strong>{workspace.name}</strong><br />{unavailable ? '目录不可用 · ' : ''}{workspace.path}</span>}
+                >
+                  <Button
+                    type="text"
+                    shape="circle"
+                    icon={<WorkspaceIcon workspace={workspace} />}
+                    aria-label={`切换工作区 ${workspace.name}${unavailable ? '，目录不可用' : ''}`}
+                    aria-current={active ? 'page' : undefined}
+                    aria-haspopup="menu"
+                    aria-expanded={openMenuId === workspace.id}
+                    onClick={() => onWorkspace(workspace.id)}
+                    onKeyDown={(event) => {
+                      if (event.shiftKey && event.key === 'F10') {
+                        event.preventDefault()
+                        setOpenMenuId(workspace.id)
+                      }
+                    }}
+                    className={`rail-button workspace-rail-button ${active ? 'active' : ''}`}
+                  />
+                </Tooltip>
+                {workspace.pinned && <PushpinOutlined className="workspace-pinned" aria-label="已置顶" />}
+                {unavailable && <WarningFilled className="workspace-unavailable" aria-label="目录不可用" />}
+              </span>
+            </Dropdown>
           )
         })}
       </nav>
@@ -531,6 +572,10 @@ function WorkspaceApp() {
   const [workspaceCreatorOpen, setWorkspaceCreatorOpen] = useState(false)
   const [workspaceName, setWorkspaceName] = useState('')
   const [creatingWorkspace, setCreatingWorkspace] = useState(false)
+  const [workspaceRenameTarget, setWorkspaceRenameTarget] = useState<Workspace | null>(null)
+  const [workspaceRenameValue, setWorkspaceRenameValue] = useState('')
+  const [workspaceAppearanceTarget, setWorkspaceAppearanceTarget] = useState<Workspace | null>(null)
+  const [workspaceMetadataBusy, setWorkspaceMetadataBusy] = useState(false)
   const [externalCapabilities, setExternalCapabilities] = useState<ExternalCapabilities | null>(null)
   const [externalLoading, setExternalLoading] = useState(false)
   const [wechatToken, setWechatToken] = useState('')
@@ -891,6 +936,53 @@ function WorkspaceApp() {
       message.success(`已创建 ${workspace.name}`)
     }).finally(() => setCreatingWorkspace(false))
   }
+  const workspaceAction = (workspace: Workspace, action: WorkspaceAction) => {
+    if (action === 'pin') {
+      void execute(() => window.astraDesktop.updateWorkspace(workspace.id, { pinned: !workspace.pinned }), workspace.pinned ? `已取消置顶 ${workspace.name}` : `已置顶 ${workspace.name}`)
+    } else if (action === 'rename') {
+      setWorkspaceRenameTarget(workspace)
+      setWorkspaceRenameValue(workspace.name)
+    } else if (action === 'appearance') {
+      setWorkspaceAppearanceTarget(workspace)
+    } else if (action === 'open') {
+      void execute(() => window.astraDesktop.openWorkspace(workspace.id))
+    } else if (action === 'archive') {
+      void execute(async () => {
+        const count = await window.astraDesktop.archiveWorkspace(workspace.id)
+        message.success(`已归档 ${workspace.name} 的 ${count} 个会话`)
+      })
+    } else if (action === 'remove') {
+      modal.confirm({
+        title: `移除工作区 ${workspace.name}？`,
+        content: '只从 Astra Desktop 移除工作区和会话记录，不删除项目目录，也不修改 Codex 或其他来源应用的数据。',
+        okText: '移除工作区',
+        cancelText: '取消',
+        okButtonProps: { danger: true },
+        onOk: () => execute(() => window.astraDesktop.removeWorkspace(workspace.id), `已移除 ${workspace.name}`),
+      })
+    }
+  }
+  const submitWorkspaceRename = () => {
+    const name = workspaceRenameValue.trim()
+    if (!workspaceRenameTarget || !name || workspaceMetadataBusy) return
+    setWorkspaceMetadataBusy(true)
+    void execute(async () => {
+      await window.astraDesktop.updateWorkspace(workspaceRenameTarget.id, { name })
+      setWorkspaceRenameTarget(null)
+    }, '工作区已重命名').finally(() => {
+      setWorkspaceMetadataBusy(false)
+    })
+  }
+  const saveWorkspaceAppearance = (patch: WorkspaceMetadataPatch) => {
+    if (!workspaceAppearanceTarget || workspaceMetadataBusy) return
+    setWorkspaceMetadataBusy(true)
+    void execute(async () => {
+      await window.astraDesktop.updateWorkspace(workspaceAppearanceTarget.id, patch)
+      setWorkspaceAppearanceTarget(null)
+    }, '工作区外观已更新').finally(() => {
+      setWorkspaceMetadataBusy(false)
+    })
+  }
   const sidebarProps = {
     snapshot,
     activeWorkspace,
@@ -932,6 +1024,7 @@ function WorkspaceApp() {
     onOpenImport: openImportView,
     onOpenUsage: openUsageView,
     onSettings: () => setSettingsOpen(true),
+    onAction: workspaceAction,
   }
 
   return (
@@ -1123,7 +1216,7 @@ function WorkspaceApp() {
             <div className="composer-toolbar">
               <div className="composer-tools">
                 <Tooltip title="添加文件（图片也可直接粘贴）"><Button type="text" size="small" icon={<UploadOutlined />} aria-label="添加文件" disabled={pendingFiles.length >= MAX_FILE_ATTACHMENTS} onClick={() => fileInputRef.current?.click()} /></Tooltip>
-                <div className="composer-context"><FolderOutlined /><span>{activeWorkspace?.name || '选择项目'}</span></div>
+                <div className="composer-context">{activeWorkspace ? <WorkspaceIcon workspace={activeWorkspace} size="composer" /> : <FolderOutlined />}<span>{activeWorkspace?.name || '选择项目'}</span></div>
               </div>
               <div className="composer-controls">
                 <Tooltip title="权限模式">
@@ -1241,6 +1334,34 @@ function WorkspaceApp() {
         )}
       </Modal>
 
+      <Modal
+        title="重命名工作区"
+        open={Boolean(workspaceRenameTarget)}
+        onCancel={() => !workspaceMetadataBusy && setWorkspaceRenameTarget(null)}
+        onOk={submitWorkspaceRename}
+        okText="保存"
+        cancelText="取消"
+        confirmLoading={workspaceMetadataBusy}
+        destroyOnHidden
+      >
+        <Input
+          aria-label="工作区名称"
+          value={workspaceRenameValue}
+          onChange={(event) => setWorkspaceRenameValue(event.target.value)}
+          onPressEnter={submitWorkspaceRename}
+          maxLength={64}
+          placeholder="输入工作区名称"
+          autoFocus
+        />
+      </Modal>
+
+      <WorkspaceAppearanceModal
+        workspace={workspaceAppearanceTarget}
+        busy={workspaceMetadataBusy}
+        onCancel={() => setWorkspaceAppearanceTarget(null)}
+        onSave={saveWorkspaceAppearance}
+      />
+
       <Drawer title="导航" open={navigationOpen} onClose={() => setNavigationOpen(false)} placement="left" size={360} className="navigation-drawer">
         <div className="drawer-navigation">
           <WorkspaceRail {...railProps} />
@@ -1318,11 +1439,11 @@ function WorkspaceApp() {
             <div className="settings-workspaces">
               {snapshot.workspaces.map((workspace) => (
                 <div key={workspace.id} className={`settings-workspace ${workspace.id === activeWorkspace?.id ? 'active' : ''}`}>
-                  <FolderOutlined />
+                  <WorkspaceIcon workspace={workspace} size="list" />
                   <button type="button" onClick={() => { void execute(() => window.astraDesktop.activateWorkspace(workspace.id)); setSettingsOpen(false) }}>
                     <strong>{workspace.name}</strong><span>{workspace.path}</span>
                   </button>
-                  {workspace.id === activeWorkspace?.id ? <CheckCircleFilled /> : <Tooltip title="移除项目"><Button type="text" size="small" danger icon={<DeleteOutlined />} aria-label={`移除项目 ${workspace.name}`} onClick={() => void execute(() => window.astraDesktop.removeWorkspace(workspace.id))} /></Tooltip>}
+                  {workspace.id === activeWorkspace?.id ? <CheckCircleFilled /> : <Tooltip title="移除项目"><Button type="text" size="small" danger icon={<DeleteOutlined />} aria-label={`移除项目 ${workspace.name}`} onClick={() => workspaceAction(workspace, 'remove')} /></Tooltip>}
                 </div>
               ))}
             </div>

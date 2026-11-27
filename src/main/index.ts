@@ -18,6 +18,7 @@ import { completeMessageStep, completeRunningSteps, completeToolStep, startMessa
 import { attachmentRoot, isAttachmentPath, registerAttachmentProtocol, saveFileAttachments } from './attachments'
 import { withFilePrompt } from './file-policy'
 import { isAllowedWorkspacePath, selectDesktopWorkspaces, workspaceDefinition } from './workspace-policy'
+import { activeWorkspaceConversationIds, applyWorkspaceMetadata, normalizeWorkspaceName, orderWorkspaces } from './workspace-metadata'
 import type {
   Approval,
   AstraEvent,
@@ -187,7 +188,7 @@ async function snapshot(): Promise<DesktopSnapshot> {
     astraVersion: version,
     astraPath: executable,
     models,
-    workspaces: data.workspaces,
+    workspaces: orderWorkspaces(data.workspaces),
     conversations: data.conversations,
     runningConversationIds: [...new Set([...activeTurns.keys(), ...startingTurns.keys()])],
     approvals: [...approvals.values()].map(({ approval }) => approval),
@@ -1002,6 +1003,24 @@ function registerIpc(): void {
     },
     addWorkspace,
     createWorkspace: (name) => createWorkspace(name),
+    updateWorkspace: async (id, input) => {
+      const data = await store.load()
+      const index = data.workspaces.findIndex((item) => item.id === id)
+      if (index < 0) throw new Error('工作区不存在。')
+      data.workspaces[index] = applyWorkspaceMetadata(data.workspaces[index], input)
+      data.workspaces = orderWorkspaces(data.workspaces)
+      await store.save()
+      await broadcast()
+      return data.workspaces.find((item) => item.id === id)!
+    },
+    archiveWorkspace: async (id) => {
+      const data = await store.load()
+      if (!data.workspaces.some((item) => item.id === id)) throw new Error('工作区不存在。')
+      const ids = activeWorkspaceConversationIds(data.conversations, id)
+      if (ids.length === 0) throw new Error('这个工作区没有可归档的会话。')
+      await updateConversationMetadata(ids, { archivedAt: new Date().toISOString() })
+      return ids.length
+    },
     getExternalCapabilities: async () => getExternalCapabilities(activeWorkspace().path),
     configureWechatMcp: async (token) => configureWechatMcp(executable, activeWorkspace().path, app.getPath('userData'), String(token || '')),
     testMcpServer: async (name, scope) => testMcpServer(executable, activeWorkspace().path, String(name), scope === 'project' ? 'project' : 'user'),
@@ -1085,11 +1104,14 @@ function registerIpc(): void {
       await broadcast()
       return auth
     },
-    openWorkspace: async () => {
-      const workspace = activeWorkspace()
-      if (!workspace) return
-      if (workspace.available === false) throw new Error(`项目目录不存在：${workspace.path}`)
-      await shell.openPath(workspace.path)
+    openWorkspace: async (id) => {
+      const data = await store.load()
+      const selected = id
+        ? data.workspaces.find((item) => item.id === id)
+        : data.workspaces.find((item) => item.id === data.settings.activeWorkspaceId) || data.workspaces[0]
+      if (!selected) throw new Error('工作区不存在。')
+      if (selected.available === false) throw new Error(`项目目录不存在：${selected.path}`)
+      await shell.openPath(selected.path)
     },
     openAttachment: async (filePath) => {
       if (!isAttachmentPath(filePath)) throw new Error('只能打开 Astra Desktop 的附件文件。')
@@ -1158,12 +1180,7 @@ async function addWorkspace(workspacePath: string): Promise<Workspace> {
 }
 
 async function createWorkspace(name: string): Promise<Workspace> {
-  const normalized = name.trim().replace(/\s+/g, ' ')
-  if (!normalized) throw new Error('请输入工作区名称。')
-  if (normalized.length > 64) throw new Error('工作区名称不能超过 64 个字符。')
-  if (!/^[\p{L}\p{N}][\p{L}\p{N} ._-]*$/u.test(normalized) || normalized === '.' || normalized === '..') {
-    throw new Error('工作区名称只能包含文字、数字、空格、点、下划线和连字符。')
-  }
+  const normalized = normalizeWorkspaceName(name)
   const root = path.join(app.getPath('userData'), 'workspaces')
   const resolved = path.resolve(root, normalized)
   if (path.dirname(resolved) !== root) throw new Error('工作区路径无效。')
