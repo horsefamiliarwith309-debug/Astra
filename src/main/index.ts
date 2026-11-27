@@ -16,7 +16,7 @@ import { BrowserManager } from './browser'
 import { readDocumentPreview, resolveDocumentFile } from './document-preview'
 import { copyWorkspaceDocument, documentOpenCommand, readWorkspaceDocumentContent } from './document-actions'
 import { readWorkspaceInstructions, saveWorkspaceInstructions } from './workspace-instructions'
-import { applyModelContextChange, mergeRuntimeContext, parseRuntimeFeedbackContext, seedConversationContext } from './runtime-context'
+import { applyModelContextChange, mergeRuntimeContext, parseRuntimeFeedbackContext, parseSavedContinuation, seedConversationContext } from './runtime-context'
 import { configureWechatMcp, getExternalCapabilities, removeMcpServer, testMcpServer } from './mcp'
 import { completeMessageStep, completeRunningSteps, completeToolStep, startMessageStep, startToolStep, updateThinkingStep } from './run-steps'
 import { applySubagentInspection, applySubagentStatusToParentStep, isSubagentControlAction, linkSubagentStep, messagesForRun, parseAstraSessionInspection } from './subagents'
@@ -894,10 +894,15 @@ async function startTurn(
           : requestText
     const turnText = withFilePrompt(contextualPrompt, attachments)
     const now = new Date().toISOString()
+    const workspace = workspaceForConversation(conversation)
+    const instructions = workspace.instructionsEnabled === false ? null : await readWorkspaceInstructions(workspace)
     seedConversationContext(
       conversation,
       models.find((model) => model.name === data.settings.model),
-      attachments.map((attachment) => attachment.name),
+      [
+        ...attachments.map((attachment) => attachment.name),
+        ...(instructions?.content.trim() ? [instructions.path] : []),
+      ],
       new Date(now),
     )
     if (queuedMessage) {
@@ -953,6 +958,7 @@ async function startTurn(
         reasoningEffort: models.find((model) => model.name === data.settings.model)?.reasoningEfforts.includes(data.settings.reasoningEffort || '')
           ? data.settings.reasoningEffort
           : undefined,
+        workspaceInstructions: instructions?.content,
       }))
       const id = (result.turn as { id?: string })?.id
       if (!id) throw new Error('Astra did not return a task ID.')
@@ -993,7 +999,8 @@ async function compactConversation(id: string): Promise<void> {
   if (conversation.resumeUnavailable) throw new Error('这个历史会话只读，无法手动压缩。')
   if (conversation.messages.length === 0) throw new Error('空会话没有可压缩的上下文。')
   const workspace = workspaceForConversation(conversation)
-  await runCli(executable, ['session', 'save-continuation', conversation.runtimeId || conversation.id], workspace.path, 120_000)
+  const saved = await runCli(executable, ['session', 'save-continuation', conversation.runtimeId || conversation.id], workspace.path, 120_000)
+  parseSavedContinuation(saved.stdout, conversation.runtimeId || conversation.id)
   const now = new Date().toISOString()
   const existing = conversation.context
   conversation.context = {
@@ -1388,6 +1395,10 @@ function registerIpc(): void {
     updateSettings: async (input) => {
       const data = await store.load()
       if (input.reasoningEffort !== undefined && typeof input.reasoningEffort !== 'string') throw new Error('推理强度无效。')
+      const selectedModel = models.find((model) => model.name === (input.model || data.settings.model))
+      if (input.reasoningEffort && !selectedModel?.reasoningEfforts.includes(input.reasoningEffort)) {
+        throw new Error('当前模型未声明这个推理强度，已保持模型默认设置。')
+      }
       data.settings = { ...data.settings, ...input }
       const conversation = activeConversation()
       if (conversation && (conversation.source !== 'codex' || conversation.runtimeId) && input.model) {
