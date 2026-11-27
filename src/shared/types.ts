@@ -300,10 +300,27 @@ export type ConversationMetadataPatch = {
   archivedAt?: string | null
 }
 
+export type McpScope = 'user' | 'project'
+
+export interface McpToolInfo {
+  name: string
+  description: string
+}
+
 export interface McpServerInfo {
   name: string
-  scope: 'user' | 'project'
+  scope: McpScope
   transport: 'stdio' | 'http' | 'sse' | 'ws'
+  enabled: boolean
+  credentialsConfigured: boolean
+  editableConfig: string
+}
+
+export interface McpServerInput {
+  name: string
+  scope: McpScope
+  config: string
+  enabled: boolean
 }
 
 export interface ExternalCapabilities {
@@ -319,7 +336,59 @@ export interface ExternalCapabilities {
 export interface McpTestResult {
   ok: boolean
   detail: string
-  tools: string[]
+  tools: McpToolInfo[]
+  checkedAt: string
+}
+
+export interface SkillInfo {
+  id: string
+  name: string
+  version: string
+  source: string
+  status: string
+  description: string
+}
+
+export type CapabilityEventStatus = 'success' | 'failed' | 'running'
+
+export interface CapabilityOperationEvent {
+  id: string
+  source: string
+  action: string
+  status: CapabilityEventStatus
+  detail: string
+  createdAt: string
+}
+
+export interface CapabilityAuditEvent {
+  id: string
+  summary: string
+  createdAt: string
+}
+
+export interface CapabilityCallLog {
+  id: string
+  source: string
+  tool: string
+  conversationId: string
+  conversationTitle: string
+  status: ToolStatus
+  startedAt: string
+  completedAt?: string
+  durationMs?: number
+  failureReason?: string
+}
+
+export interface CapabilityCenterSnapshot {
+  loadedAt: string
+  mcpServers: McpServerInfo[]
+  skills: SkillInfo[]
+  callLogs: CapabilityCallLog[]
+  operationLogs: CapabilityOperationEvent[]
+  permissionAudit: CapabilityAuditEvent[]
+  mcpError?: string
+  skillError?: string
+  auditError?: string
 }
 
 export interface CodexDetection {
@@ -407,8 +476,11 @@ export type DesktopApi = {
   saveWorkspaceInstructions(id: string, input: { content?: string; enabled?: boolean }): Promise<WorkspaceInstructions>
   archiveWorkspace(id: string): Promise<number>
   getExternalCapabilities(): Promise<ExternalCapabilities>
+  getCapabilityCenter(): Promise<CapabilityCenterSnapshot>
   configureWechatMcp(token: string): Promise<ExternalCapabilities>
-  testMcpServer(name: string, scope: 'user' | 'project'): Promise<McpTestResult>
+  saveMcpServer(input: McpServerInput): Promise<CapabilityCenterSnapshot>
+  setMcpServerEnabled(name: string, scope: McpScope, enabled: boolean): Promise<CapabilityCenterSnapshot>
+  testMcpServer(name: string, scope: McpScope): Promise<McpTestResult>
   removeMcpServer(name: string, scope: 'user' | 'project'): Promise<ExternalCapabilities>
   removeWorkspace(id: string): Promise<void>
   activateWorkspace(id: string): Promise<void>

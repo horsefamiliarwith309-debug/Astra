@@ -4,6 +4,7 @@ import {
   ArrowUpOutlined,
   ArrowLeftOutlined,
   ArrowRightOutlined,
+  AppstoreOutlined,
   BarChartOutlined,
   BookOutlined,
   BranchesOutlined,
@@ -50,12 +51,13 @@ import {
 import zhCN from 'antd/locale/zh_CN'
 import { MAX_FILE_ATTACHMENTS } from '@shared/constants'
 import { classifyFile, FILE_ACCEPT, formatFileSize, maxBytesForFile } from '@shared/files'
-import type { ChatMessage, CodexDetection, Conversation, ConversationMetadataPatch, DesktopApi, DesktopSnapshot, DocumentPreview, ExternalCapabilities, FileAttachmentInput, McpTestResult, PermissionMode, Workspace, WorkspaceMetadataPatch } from '@shared/types'
+import type { ChatMessage, CodexDetection, Conversation, ConversationMetadataPatch, DesktopApi, DesktopSnapshot, DocumentPreview, FileAttachmentInput, PermissionMode, Workspace, WorkspaceMetadataPatch } from '@shared/types'
 import { VISIBLE_PERMISSION_MODES } from '@shared/types'
 import { AstraMark } from './AstraMark'
 import { ApprovalCard } from './ApprovalCard'
 import { BrowserPanel } from './BrowserPanel'
 import { ContextDrawer } from './ContextDrawer'
+import { CapabilityCenter } from './CapabilityCenter'
 import { DocumentPanel } from './DocumentPanel'
 import { MessageView } from './ChatContent'
 import { SubagentPanel } from './SubagentPanel'
@@ -151,6 +153,7 @@ function WorkspaceRail({
   onWorkspace,
   onAdd,
   onOpenImport,
+  onOpenCapabilities,
   onOpenUsage,
   onOpenMemory,
   onSettings,
@@ -163,6 +166,7 @@ function WorkspaceRail({
   onWorkspace: (id: string) => void
   onAdd: () => void
   onOpenImport: () => void
+  onOpenCapabilities: () => void
   onOpenUsage: () => void
   onOpenMemory: () => void
   onSettings: () => void
@@ -250,6 +254,9 @@ function WorkspaceRail({
         </Tooltip>
         <Tooltip title="数据导入" placement="right">
           <Button type="text" shape="circle" icon={<ImportOutlined />} aria-label="打开数据导入" onClick={onOpenImport} className="rail-button" />
+        </Tooltip>
+        <Tooltip title="能力中心" placement="right">
+          <Button type="text" shape="circle" icon={<AppstoreOutlined />} aria-label="打开能力中心" onClick={onOpenCapabilities} className="rail-button" />
         </Tooltip>
         <Tooltip title="Token 用量" placement="right">
           <Button type="text" shape="circle" icon={<BarChartOutlined />} aria-label="打开用量看板" onClick={onOpenUsage} className="rail-button" />
@@ -621,12 +628,6 @@ function WorkspaceApp() {
   const [workspaceRenameValue, setWorkspaceRenameValue] = useState('')
   const [workspaceAppearanceTarget, setWorkspaceAppearanceTarget] = useState<Workspace | null>(null)
   const [workspaceMetadataBusy, setWorkspaceMetadataBusy] = useState(false)
-  const [externalCapabilities, setExternalCapabilities] = useState<ExternalCapabilities | null>(null)
-  const [externalLoading, setExternalLoading] = useState(false)
-  const [wechatToken, setWechatToken] = useState('')
-  const [configuringWechat, setConfiguringWechat] = useState(false)
-  const [mcpBusy, setMcpBusy] = useState('')
-  const [mcpTestResult, setMcpTestResult] = useState<McpTestResult | null>(null)
   const [navigationOpen, setNavigationOpen] = useState(false)
   const [conversationPanelOpen, setConversationPanelOpen] = useState(true)
   const [batchMode, setBatchMode] = useState(false)
@@ -652,7 +653,7 @@ function WorkspaceApp() {
   const [documentLoading, setDocumentLoading] = useState(false)
   const [documentError, setDocumentError] = useState('')
   const [selectedSubagentId, setSelectedSubagentId] = useState<string | null>(null)
-  const [view, setView] = useState<'chat' | 'imports' | 'usage' | 'memory'>('chat')
+  const [view, setView] = useState<'chat' | 'imports' | 'capabilities' | 'usage' | 'memory'>('chat')
   const [referenceOpen, setReferenceOpen] = useState(false)
   const [detection, setDetection] = useState<CodexDetection | null>(null)
   const [detecting, setDetecting] = useState(false)
@@ -1026,20 +1027,10 @@ function WorkspaceApp() {
     setView('memory')
   }, [])
 
-  const refreshExternalCapabilities = useCallback(async () => {
-    setExternalLoading(true)
-    try {
-      setExternalCapabilities(await window.astraDesktop.getExternalCapabilities())
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
-    } finally {
-      setExternalLoading(false)
-    }
+  const openCapabilityView = useCallback(() => {
+    setNavigationOpen(false)
+    setView('capabilities')
   }, [])
-
-  useEffect(() => {
-    if (settingsOpen) void refreshExternalCapabilities()
-  }, [settingsOpen, refreshExternalCapabilities])
 
   const newConversation = useCallback(() => {
     setNavigationOpen(false)
@@ -1334,6 +1325,7 @@ function WorkspaceApp() {
     onWorkspace: selectWorkspace,
     onAdd: () => setWorkspaceCreatorOpen(true),
     onOpenImport: openImportView,
+    onOpenCapabilities: openCapabilityView,
     onOpenUsage: openUsageView,
     onOpenMemory: openMemoryView,
     onSettings: () => setSettingsOpen(true),
@@ -1370,6 +1362,12 @@ function WorkspaceApp() {
               }).finally(() => setCodexImporting(false))
             }}
             onOpenFolder={() => void execute(() => window.astraDesktop.openCodexImport())}
+          />
+        ) : view === 'capabilities' ? (
+          <CapabilityCenter
+            snapshot={snapshot}
+            onBack={() => setView('chat')}
+            onRefreshSnapshot={refresh}
           />
         ) : view === 'usage' ? (
           <UsageDashboard
@@ -2000,63 +1998,9 @@ function WorkspaceApp() {
             </div>
           </section>
           <section className="settings-section">
-            <h3>外部应用与自动化</h3>
-            <div className="capability-list">
-              <div><span>Shell 与文件编辑</span><strong className="capability-yes">已支持</strong></div>
-              <div><span>内置浏览器</span><strong>人工导航 · 模型控制未开放</strong></div>
-              <div><span>通用 macOS GUI 自动化</span><strong>未提供</strong></div>
-              <div><span>微信开发者工具 CLI</span><strong className={externalCapabilities?.wechatCli ? 'capability-yes' : ''}>{externalLoading ? '检测中…' : externalCapabilities?.wechatCli ? '已检测到' : '未检测到'}</strong></div>
-              <div><span>微信开发者工具 MCP</span><strong className={externalCapabilities?.wechatMcp ? 'capability-yes' : ''}>{externalLoading ? '检测中…' : externalCapabilities?.wechatMcp ? '已配置' : '未配置'}</strong></div>
-            </div>
-            <p className="settings-help">Astra 没有原生桌面鼠标/键盘控制。微信开发者工具通过官方 MCP 接入后，可在对话中编译、刷新、截图、点击、输入、预览和上传。</p>
-            <div className="mcp-server-list">
-              {(externalCapabilities?.mcpServers || []).map((server) => (
-                <div className="mcp-server-row" key={`${server.scope}:${server.name}`}>
-                  <div><strong>{server.name}</strong><span>{server.scope === 'user' ? '用户级' : '项目级'} · {server.transport}</span></div>
-                  <Button size="small" loading={mcpBusy === `${server.scope}:${server.name}`} onClick={() => void execute(async () => {
-                    setMcpBusy(`${server.scope}:${server.name}`)
-                    setMcpTestResult(null)
-                    try { setMcpTestResult(await window.astraDesktop.testMcpServer(server.name, server.scope)) }
-                    finally { setMcpBusy('') }
-                  })}>测试</Button>
-                  <Tooltip title="移除 MCP"><Button size="small" danger type="text" aria-label={`移除 MCP ${server.name}`} onClick={() => void execute(async () => {
-                    setExternalCapabilities(await window.astraDesktop.removeMcpServer(server.name, server.scope))
-                    setMcpTestResult(null)
-                  })}>移除</Button></Tooltip>
-                </div>
-              ))}
-              {externalCapabilities && externalCapabilities.mcpServers.length === 0 && <p className="settings-help">暂无 MCP 连接器。</p>}
-            </div>
-            {mcpTestResult && <Alert className="mcp-test-result" type={mcpTestResult.ok ? 'success' : 'error'} showIcon title={mcpTestResult.ok ? 'MCP 连接成功' : 'MCP 连接失败'} description={mcpTestResult.detail} />}
-            <div className="wechat-mcp-form">
-              <Input.Password
-                aria-label="微信开发者工具 MCP Token"
-                placeholder="从微信开发者工具 设置 → 安全 复制 MCP Token"
-                value={wechatToken}
-                onChange={(event) => setWechatToken(event.target.value)}
-                onPressEnter={() => void execute(async () => {
-                  setConfiguringWechat(true)
-                  try {
-                    setExternalCapabilities(await window.astraDesktop.configureWechatMcp(wechatToken))
-                    setWechatToken('')
-                    message.success('微信开发者工具 MCP 已配置，新建对话后生效')
-                  } finally {
-                    setConfiguringWechat(false)
-                  }
-                })}
-              />
-              <Button type="primary" loading={configuringWechat} disabled={!wechatToken.trim()} onClick={() => void execute(async () => {
-                setConfiguringWechat(true)
-                try {
-                  setExternalCapabilities(await window.astraDesktop.configureWechatMcp(wechatToken))
-                  setWechatToken('')
-                  message.success('微信开发者工具 MCP 已配置，新建对话后生效')
-                } finally {
-                  setConfiguringWechat(false)
-                }
-              })}>配置微信 MCP</Button>
-            </div>
-            <p className="settings-help">Token 只保存在本机 macOS 钥匙串中，不会写入项目、日志或 Codex 配置。配置修改在下一次新建对话时加载。</p>
+            <h3>能力中心</h3>
+            <Button icon={<AppstoreOutlined />} onClick={() => { setSettingsOpen(false); openCapabilityView() }}>打开能力中心</Button>
+            <p className="settings-help">统一管理 Skill、MCP、工具权限和调用日志。</p>
           </section>
         </div>
       </Drawer>

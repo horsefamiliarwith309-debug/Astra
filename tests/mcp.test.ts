@@ -1,5 +1,8 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { parseMcpServers } from '../src/main/mcp'
+import { parseMcpServers, parseMcpTools, saveMcpServer, setMcpServerEnabled } from '../src/main/mcp'
 
 describe('MCP configuration parsing', () => {
   it('lists server names and transports without exposing connection settings', () => {
@@ -10,12 +13,78 @@ describe('MCP configuration parsing', () => {
         events: { type: 'sse', url: 'https://example.invalid/events' },
       },
     }, 'user')
-    expect(servers).toEqual([
-      { name: 'wechatide', scope: 'user', transport: 'stdio' },
-      { name: 'docs', scope: 'user', transport: 'http' },
-      { name: 'events', scope: 'user', transport: 'sse' },
+    expect(servers.map(({ name, scope, transport, enabled, credentialsConfigured }) => ({ name, scope, transport, enabled, credentialsConfigured }))).toEqual([
+      { name: 'wechatide', scope: 'user', transport: 'stdio', enabled: true, credentialsConfigured: true },
+      { name: 'docs', scope: 'user', transport: 'http', enabled: true, credentialsConfigured: true },
+      { name: 'events', scope: 'user', transport: 'sse', enabled: true, credentialsConfigured: false },
     ])
     expect(JSON.stringify(servers)).not.toContain('secret')
+  })
+
+  it('keeps disabled servers visible without exposing their credentials', () => {
+    const servers = parseMcpServers({
+      mcpServers: {
+        paused: {
+          type: 'streamable_http',
+          url: 'https://example.invalid/mcp',
+          auth_token: 'secret-token',
+          disabled: true,
+        },
+      },
+    }, 'project')
+    expect(servers).toMatchObject([{ name: 'paused', enabled: false, credentialsConfigured: true }])
+    expect(JSON.stringify(servers)).not.toContain('secret-token')
+    expect(JSON.parse(servers[0].editableConfig)).toEqual({
+      type: 'streamable_http',
+      url: 'https://example.invalid/mcp',
+      auth_token: '__ASTRA_SECRET__',
+      disabled: true,
+    })
+  })
+
+  it('parses tools from MCP test output', () => {
+    expect(parseMcpTools([
+      '  ● Connected successfully (2 tools, uptime 0s)',
+      '',
+      '  Tools:',
+      '    list_items List available items.',
+      '    inspect_item Inspect one item.',
+      '',
+      '  ● Disconnected.',
+    ].join('\n'))).toEqual([
+      { name: 'list_items', description: 'List available items.' },
+      { name: 'inspect_item', description: 'Inspect one item.' },
+    ])
+  })
+
+  it('restores redacted credentials without returning plaintext configuration', async () => {
+    const workspacePath = await mkdtemp(path.join(os.tmpdir(), 'astra-mcp-'))
+    try {
+      await saveMcpServer(workspacePath, {
+        name: 'secure-server',
+        scope: 'project',
+        config: JSON.stringify({ type: 'streamable_http', url: 'https://example.invalid/mcp', auth_token: 'secret-token', disabled: false }),
+        enabled: true,
+      })
+      const configFile = path.join(workspacePath, '.astra', 'mcp.json')
+      const initialServer = parseMcpServers(JSON.parse(await readFile(configFile, 'utf8')), 'project')[0]
+      expect(JSON.stringify(initialServer)).not.toContain('secret-token')
+
+      await saveMcpServer(workspacePath, {
+        name: 'secure-server',
+        scope: 'project',
+        config: JSON.stringify({ ...JSON.parse(initialServer.editableConfig), url: 'https://example.invalid/v2' }),
+        enabled: true,
+      })
+      const raw = JSON.parse(await readFile(configFile, 'utf8')) as { mcpServers: Record<string, { url?: string; auth_token?: string; disabled?: boolean }> }
+      expect(raw.mcpServers['secure-server']).toMatchObject({ url: 'https://example.invalid/v2', auth_token: 'secret-token' })
+
+      await setMcpServerEnabled(workspacePath, 'secure-server', 'project', false)
+      const afterDisable = JSON.parse(await readFile(configFile, 'utf8')) as { mcpServers: Record<string, { disabled?: boolean }> }
+      expect(afterDisable.mcpServers['secure-server'].disabled).toBe(true)
+    } finally {
+      await rm(workspacePath, { recursive: true, force: true })
+    }
   })
 
   it('ignores malformed configuration', () => {

@@ -602,6 +602,38 @@ button:focus-visible, textarea:focus-visible { outline: 2px solid var(--color-ac
 .memory-source { display: block; margin-top: 8px; color: var(--color-faint); font-size: 10px; overflow-wrap: anywhere; }
 .memory-content-shell .workspace-briefing { margin-top: 16px; }
 
+.capability-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.capability-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 28px clamp(24px, 5vw, 72px) 48px; }
+.capability-content { width: min(100%, 1180px); margin: 0 auto; }
+.capability-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px; }
+.capability-summary > div { min-width: 0; padding: 14px 16px; border: 1px solid var(--color-border); border-radius: var(--radius-panel); background: var(--color-surface); }
+.capability-summary span { display: block; color: var(--color-muted); font-size: 11px; }
+.capability-summary strong { display: block; margin-top: 5px; color: var(--color-text); font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.capability-alert { margin-bottom: 16px; }
+.capability-panel, .capability-log-panel { min-width: 0; margin-top: 18px; padding: 16px; border: 1px solid var(--color-border); border-radius: var(--radius-panel); background: var(--color-surface); }
+.capability-panel > .ant-table-wrapper, .capability-log-panel > .ant-table-wrapper { margin-top: 12px; }
+.capability-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.capability-panel-heading h2 { margin: 0; font-size: 13px; font-weight: 600; }
+.capability-panel-heading > span { color: var(--color-faint); font-size: 10px; }
+.capability-name-column { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.capability-name-column strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.capability-name-column span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-faint); font-size: 10px; }
+.capability-row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 2px; }
+.capability-tool-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
+.capability-tool-list li { min-width: 0; padding: 9px 10px; border: 1px solid var(--color-border); border-radius: var(--radius-panel); background: var(--color-canvas); }
+.capability-tool-list strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.capability-tool-list span { display: block; margin-top: 3px; color: var(--color-muted); font-size: 10px; line-height: 1.5; overflow-wrap: anywhere; }
+.capability-log-layout { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.capability-permission { display: flex; align-items: center; gap: 10px; min-height: 32px; margin-top: 14px; }
+.capability-permission .ant-select { width: 180px; }
+.capability-permission > .anticon { color: var(--color-muted); }
+.capability-editor { display: flex; flex-direction: column; gap: 16px; }
+.capability-editor label { display: flex; flex-direction: column; gap: 7px; color: var(--color-muted); font-size: 12px; font-weight: 550; }
+.capability-editor .ant-select, .capability-editor .ant-input { width: 100%; }
+.capability-editor > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--color-muted); font-size: 12px; font-weight: 550; }
+.capability-editor p { margin: 0; color: var(--color-faint); font-size: 10px; line-height: 1.7; }
+.capability-drawer-footer { display: flex; justify-content: flex-end; gap: 8px; }
+
 @keyframes pulse { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
 @keyframes thinking { 0%, 60%, 100% { transform: translateY(0); opacity: .45; } 30% { transform: translateY(-3px); opacity: 1; } }
 
@@ -610,6 +642,8 @@ button:focus-visible, textarea:focus-visible { outline: 2px solid var(--color-ac
   .model-select { width: 164px; }
   .permission-select { width: 112px; }
   .codex-import-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .capability-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .capability-log-layout { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 899px) {
@@ -649,6 +683,11 @@ button:focus-visible, textarea:focus-visible { outline: 2px solid var(--color-ac
   .usage-metric .ant-statistic-content { font-size: 22px; }
   .usage-record-summary { align-items: flex-start; flex-direction: column; gap: 6px; }
   .usage-section { padding: 14px; }
+  .capability-scroll { padding: 24px 20px 40px; }
+  .capability-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .capability-panel, .capability-log-panel { padding: 12px; }
+  .capability-permission { align-items: stretch; flex-direction: column; }
+  .capability-permission .ant-select { width: 100%; }
   .usage-heatmap { grid-template-columns: repeat(auto-fill, minmax(24px, 1fr)); gap: 4px; }
   .usage-conversation-row.ant-btn { gap: 8px; }
   .wechat-mcp-form { align-items: stretch; flex-direction: column; }
