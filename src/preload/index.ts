@@ -6,6 +6,8 @@ const api: DesktopApi = {
   chooseWorkspace: () => ipcRenderer.invoke('astra:chooseWorkspace'),
   addWorkspace: (path) => ipcRenderer.invoke('astra:addWorkspace', path),
   createWorkspace: (name) => ipcRenderer.invoke('astra:createWorkspace', name),
+  updateWorkspace: (id, input) => ipcRenderer.invoke('astra:updateWorkspace', id, input),
+  archiveWorkspace: (id) => ipcRenderer.invoke('astra:archiveWorkspace', id),
   getExternalCapabilities: () => ipcRenderer.invoke('astra:getExternalCapabilities'),
   configureWechatMcp: (token) => ipcRenderer.invoke('astra:configureWechatMcp', token),
   testMcpServer: (name, scope) => ipcRenderer.invoke('astra:testMcpServer', name, scope),
@@ -30,7 +32,7 @@ const api: DesktopApi = {
   interrupt: () => ipcRenderer.invoke('astra:interrupt'),
   respondApproval: (id, decision) => ipcRenderer.invoke('astra:respondApproval', id, decision),
   refreshAuth: () => ipcRenderer.invoke('astra:refreshAuth'),
-  openWorkspace: () => ipcRenderer.invoke('astra:openWorkspace'),
+  openWorkspace: (id) => ipcRenderer.invoke('astra:openWorkspace', id),
   openAttachment: (path) => ipcRenderer.invoke('astra:openAttachment', path),
   browser: {
     open: (url) => ipcRenderer.invoke('astra:browser.open', url),

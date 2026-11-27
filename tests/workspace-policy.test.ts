@@ -92,4 +92,21 @@ describe('workspace policy', () => {
     expect(result.archivedWorkspaces).toEqual([])
     expect(result.settings.activeWorkspaceId).toBe('managed')
   })
+
+  it('preserves custom names and appearance while keeping pinned workspaces first', () => {
+    const customized = {
+      ...workspace('ata', '我的 A to A', 'A to A'),
+      nameCustomized: true,
+      emoji: '🚀',
+      color: 'blue' as const,
+      shape: 'circle' as const,
+      pinned: true,
+    }
+    const result = applyWorkspacePolicy({
+      workspaces: [workspace('matrix', 'matirxflow'), customized],
+      conversations: [],
+      settings: { model: 'test', permissionMode: 'prompt', activeWorkspaceId: 'ata', activeConversationId: null },
+    })
+    expect(result.workspaces[0]).toMatchObject({ id: 'ata', name: '我的 A to A', emoji: '🚀', color: 'blue', shape: 'circle' })
+  })
 })
