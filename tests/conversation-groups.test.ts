@@ -52,4 +52,23 @@ describe('conversation grouping', () => {
     const groups = buildConversationGroups([global, local, hidden], 'workspace-a', 'match', false)
     expect(groups[0].items.map((item) => item.id).sort()).toEqual(['global-match', 'local-match'])
   })
+
+  it('searches message text across all workspaces', () => {
+    const current = conversation('local-title', { title: 'Current title', messages: [] })
+    const match = conversation('message-match', {
+      title: 'Different title',
+      workspaceId: 'workspace-b',
+      messages: [{
+        id: 'message',
+        role: 'user',
+        text: 'Find the deployment failure',
+        createdAt: '2026-11-27T00:00:00.000Z',
+        tools: [],
+      }],
+    })
+    const hidden = conversation('hidden', { title: 'No text' })
+    const groups = buildConversationGroups([current, match, hidden], 'workspace-a', 'deployment', false)
+    expect(groups).toHaveLength(1)
+    expect(groups[0].items.map((item) => item.id)).toEqual(['message-match'])
+  })
 })

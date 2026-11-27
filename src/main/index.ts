@@ -1,6 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, protocol, shell } from 'electron'
 import { constants } from 'node:fs'
-import { access, mkdir, readFile, unlink } from 'node:fs/promises'
+import { access, mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { AstraProcess, turnParams } from './astra-process'
@@ -17,6 +17,15 @@ import { readDocumentPreview, resolveDocumentFile } from './document-preview'
 import { copyWorkspaceDocument, documentOpenCommand, readWorkspaceDocumentContent } from './document-actions'
 import { readWorkspaceInstructions, saveWorkspaceInstructions } from './workspace-instructions'
 import { applyModelContextChange, mergeRuntimeContext, parseRuntimeFeedbackContext, seedConversationContext } from './runtime-context'
+import {
+  branchTitle,
+  conversationExportFileName,
+  conversationToJson,
+  conversationToMarkdown,
+  planConversationBranch,
+  type BranchAction,
+  type ConversationExportFormat,
+} from './conversation-actions'
 import { configureWechatMcp, getExternalCapabilities, removeMcpServer, testMcpServer } from './mcp'
 import { completeMessageStep, completeRunningSteps, completeToolStep, startMessageStep, startToolStep, updateThinkingStep } from './run-steps'
 import { applySubagentInspection, applySubagentStatusToParentStep, isSubagentControlAction, linkSubagentStep, messagesForRun, parseAstraSessionInspection } from './subagents'
@@ -274,6 +283,18 @@ async function startProcess(workspace: Workspace): Promise<AstraProcess> {
   } catch (error) {
     await stopProcessInstance(current)
     throw error
+  }
+}
+
+async function startNativeThreadId(workspace: Workspace): Promise<string> {
+  const current = await startProcess(workspace)
+  try {
+    const result = await current.request('thread/start', {})
+    const id = (result.thread as { id?: string })?.id || ''
+    if (!id) throw new Error('Astra did not return a session ID.')
+    return id
+  } finally {
+    await stopProcessInstance(current)
   }
 }
 
@@ -824,15 +845,7 @@ async function createConversation(): Promise<Conversation> {
       await broadcast()
       return empty
     }
-    const current = await startProcess(workspace)
-    let id = ''
-    try {
-      const result = await current.request('thread/start', {})
-      id = (result.thread as { id?: string })?.id || ''
-      if (!id) throw new Error('Astra did not return a session ID.')
-    } finally {
-      await stopProcessInstance(current)
-    }
+    const id = await startNativeThreadId(workspace)
     const now = new Date().toISOString()
     const conversation: Conversation = {
       id,
@@ -880,6 +893,7 @@ async function startTurn(
     const data = await store.load()
     const requestText = prompt || '请阅读这些文件，总结关键内容。'
     const codexSeed = conversation.source === 'codex' && !conversation.contextSeeded
+    const branchSeed = conversation.branchSeed && !conversation.contextSeeded
     const workspaceSeed = shouldSeedWorkspaceContext(conversation)
     const sideTaskParent = conversation.sideTask && conversation.parentId && !conversation.contextSeeded
       ? data.conversations.find((item) => item.id === conversation.parentId)
@@ -887,6 +901,8 @@ async function startTurn(
     const briefing = workspaceSeed ? await getWorkspaceBriefing(conversation.workspaceId) : null
     const contextualPrompt = codexSeed
       ? codexContinuationPrompt(conversation, requestText)
+      : branchSeed
+        ? codexContinuationPrompt(conversation, requestText)
       : sideTaskParent
         ? sideTaskContinuationPrompt(sideTaskParent, requestText)
         : briefing
@@ -967,11 +983,11 @@ async function startTurn(
       process: current!,
       lastActivityAt: Date.now(),
     })
-    if (codexSeed || sideTaskParent) {
+    if (codexSeed || branchSeed || sideTaskParent) {
       conversation.contextSeeded = true
     }
     if (workspaceSeed) conversation.workspaceContextSeeded = true
-    if (codexSeed || sideTaskParent || workspaceSeed) await store.save()
+    if (codexSeed || branchSeed || sideTaskParent || workspaceSeed) await store.save()
     setRunning()
     void broadcast()
   } catch (error) {
@@ -1277,6 +1293,87 @@ async function startSideTask(id: string): Promise<Conversation> {
   return conversation
 }
 
+async function createMessageBranch(
+  conversationId: string,
+  messageId: string,
+  action: BranchAction,
+  promptOverride?: string,
+): Promise<{ conversation: Conversation; prompt?: string; attachments: FileAttachment[] }> {
+  await hydrateConversations()
+  const data = await store.load()
+  const parent = data.conversations.find((conversation) => conversation.id === conversationId)
+  if (!parent) throw new Error('Conversation not found.')
+  const plan = action === 'branch'
+    ? planConversationBranch(parent, messageId, action)
+    : planConversationBranch(parent, messageId, action, promptOverride || '')
+  const workspace = workspaceForConversation(parent)
+  const id = await startNativeThreadId(workspace)
+  const now = new Date().toISOString()
+  const conversation: Conversation = {
+    id,
+    workspaceId: parent.workspaceId,
+    title: branchTitle(parent.title, plan),
+    model: data.settings.model,
+    messages: plan.messages,
+    createdAt: now,
+    updatedAt: now,
+    source: 'astra',
+    resumeUnavailable: false,
+    sideTask: true,
+    parentId: parent.id,
+    contextSeeded: false,
+    branchSeed: plan.messages.length > 0,
+    branchPointId: messageId,
+  }
+  data.conversations.unshift(conversation)
+  data.settings.activeWorkspaceId = parent.workspaceId
+  data.settings.activeConversationId = id
+  await persistConversationSnapshot(conversation)
+  await store.save()
+  await broadcast()
+  return { conversation, prompt: plan.prompt, attachments: plan.attachments || [] }
+}
+
+async function branchFromMessage(conversationId: string, messageId: string): Promise<Conversation> {
+  const { conversation } = await createMessageBranch(conversationId, messageId, 'branch')
+  return conversation
+}
+
+async function resendMessage(conversationId: string, messageId: string, text: string): Promise<void> {
+  const { conversation, prompt, attachments } = await createMessageBranch(conversationId, messageId, 'resend', text)
+  if (!prompt && attachments.length === 0) throw new Error('Resent message cannot be empty.')
+  await startTurn(conversation, prompt || '', attachments)
+}
+
+async function regenerateMessage(conversationId: string, messageId: string): Promise<void> {
+  const { conversation, prompt, attachments } = await createMessageBranch(conversationId, messageId, 'regenerate')
+  if (!prompt && attachments.length === 0) throw new Error('Original message cannot be empty.')
+  await startTurn(conversation, prompt || '', attachments)
+}
+
+async function exportConversation(conversationId: string, format: ConversationExportFormat): Promise<string | null> {
+  if (format !== 'markdown' && format !== 'json') throw new Error('Unsupported export format.')
+  await hydrateConversations()
+  const data = await store.load()
+  const conversation = data.conversations.find((item) => item.id === conversationId)
+  if (!conversation) throw new Error('Conversation not found.')
+  const content = format === 'markdown'
+    ? conversationToMarkdown(conversation)
+    : conversationToJson(conversation)
+  const result = await dialog.showSaveDialog(window!, {
+    title: format === 'markdown' ? '导出会话 Markdown' : '导出会话 JSON',
+    buttonLabel: '导出',
+    defaultPath: path.join(app.getPath('downloads'), conversationExportFileName(conversation, format)),
+    filters: format === 'markdown'
+      ? [{ name: 'Markdown', extensions: ['markdown', 'md'] }]
+      : [{ name: 'JSON', extensions: ['json'] }],
+  })
+  if (result.canceled || !result.filePath) return null
+  await mkdir(path.dirname(result.filePath), { recursive: true })
+  await writeFile(result.filePath, content, 'utf8')
+  return result.filePath
+}
+
 async function openExternalUrl(value: string): Promise<void> {
   let url: URL
   try {
@@ -1437,6 +1534,9 @@ function registerIpc(): void {
     deleteConversation: (id) => deleteConversations([id]),
     startSideTask,
     compactConversation,
+    branchFromMessage,
+    resendMessage,
+    regenerateMessage,
     sendMessage,
     updateQueuedMessage,
     cancelQueuedMessage,
@@ -1519,6 +1619,7 @@ function registerIpc(): void {
     writeClipboard: async (text) => {
       clipboard.writeText(String(text))
     },
+    exportConversation,
     browser: browserApi,
     onEvent: (listener) => subscribe('astra:event', listener),
     onRunningChange: (listener) => subscribe('astra:running', listener),
