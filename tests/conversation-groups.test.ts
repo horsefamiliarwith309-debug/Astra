@@ -1,0 +1,55 @@
+import { describe, expect, it } from 'vitest'
+import type { Conversation } from '@shared/types'
+import { buildConversationGroups } from '../src/renderer/conversation-groups'
+
+function conversation(id: string, overrides: Partial<Conversation> = {}): Conversation {
+  return {
+    id,
+    workspaceId: 'workspace-a',
+    title: id,
+    model: 'test',
+    messages: [],
+    createdAt: '2026-11-27T00:00:00.000Z',
+    updatedAt: '2026-11-27T00:00:00.000Z',
+    source: 'astra',
+    ...overrides,
+  }
+}
+
+describe('conversation grouping', () => {
+  it('shows global pins across workspaces without duplicating them', () => {
+    const global = conversation('global', { workspaceId: 'workspace-b', pinnedGlobal: true })
+    const local = conversation('local')
+    const groups = buildConversationGroups([global, local], 'workspace-a', '', false)
+    expect(groups.find((group) => group.key === 'global-pins')?.items.map((item) => item.id)).toEqual(['global'])
+    expect(groups.flatMap((group) => group.items).filter((item) => item.id === 'global')).toHaveLength(1)
+  })
+
+  it('separates workspace pins, custom groups, and side tasks', () => {
+    const items = [
+      conversation('pinned', { pinnedWorkspace: true }),
+      conversation('grouped', { groupName: '发布' }),
+      conversation('side', { sideTask: true }),
+      conversation('dated'),
+    ]
+    const groups = buildConversationGroups(items, 'workspace-a', '', false)
+    expect(groups.find((group) => group.key === 'workspace-pins')?.items.map((item) => item.id)).toEqual(['pinned'])
+    expect(groups.find((group) => group.key === 'group:发布')?.items.map((item) => item.id)).toEqual(['grouped'])
+    expect(groups.find((group) => group.key === 'side-tasks')?.items.map((item) => item.id)).toEqual(['side'])
+  })
+
+  it('keeps archived conversations out of normal groups and scopes the archive view', () => {
+    const archived = conversation('archived', { archivedAt: '2026-11-26T00:00:00.000Z' })
+    const other = conversation('other', { workspaceId: 'workspace-b', archivedAt: '2026-11-26T00:00:00.000Z' })
+    expect(buildConversationGroups([archived, other], 'workspace-a', '', false).flatMap((group) => group.items)).toEqual([])
+    expect(buildConversationGroups([archived, other], 'workspace-a', '', true)[0].items.map((item) => item.id)).toEqual(['archived'])
+  })
+
+  it('searches global pins and current-workspace conversations together', () => {
+    const global = conversation('global-match', { workspaceId: 'workspace-b', pinnedGlobal: true, title: 'Shared match' })
+    const local = conversation('local-match', { title: 'Local match' })
+    const hidden = conversation('hidden', { title: 'Other workspace' })
+    const groups = buildConversationGroups([global, local, hidden], 'workspace-a', 'match', false)
+    expect(groups[0].items.map((item) => item.id).sort()).toEqual(['global-match', 'local-match'])
+  })
+})

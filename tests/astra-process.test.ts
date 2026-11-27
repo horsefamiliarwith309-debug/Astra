@@ -1,0 +1,128 @@
+import { EventEmitter } from 'node:events'
+import { PassThrough, Writable } from 'node:stream'
+import type { ChildProcessWithoutNullStreams, SpawnOptionsWithoutStdio } from 'node:child_process'
+import { describe, expect, it, vi } from 'vitest'
+import { AstraProcess, serveArgs, turnParams } from '../src/main/astra-process'
+
+class FakeChild extends EventEmitter {
+  stdin = new Writable({
+    write: (chunk, _encoding, callback) => {
+      const frame = JSON.parse(String(chunk)) as { id: number; method: string }
+      const result = frame.method === 'initialize'
+        ? { serverInfo: { name: 'astra-test', version: '0.2.15' } }
+        : frame.method === 'thread/start'
+          ? { thread: { id: 'thread-1' } }
+          : { turn: { id: 'turn-1' } }
+      queueMicrotask(() => {
+        this.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: frame.id, result })}\n`)
+      })
+      callback()
+    },
+  })
+  stdout = new PassThrough()
+  stderr = new PassThrough()
+  exitCode: number | null = null
+  kill() {
+    this.exitCode = 0
+    this.emit('exit', 0)
+    return true
+  }
+}
+
+class ConcurrentChild extends EventEmitter {
+  stdin = new Writable({
+    write: (chunk, _encoding, callback) => {
+      const frame = JSON.parse(String(chunk)) as { id: number; method: string }
+      if (frame.method === 'initialize') {
+        queueMicrotask(() => this.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: {} })}\n`))
+      } else {
+        this.requests.push(frame)
+      }
+      callback()
+    },
+  })
+  stdout = new PassThrough()
+  stderr = new PassThrough()
+  requests: Array<{ id: number; method: string; params?: Record<string, unknown> }> = []
+  exitCode: number | null = null
+  respond(frame: { id: number }, result: Record<string, unknown>) {
+    this.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: frame.id, result })}\n`)
+  }
+  kill() {
+    this.exitCode = 0
+    this.emit('exit', 0)
+    return true
+  }
+}
+
+function fakeLauncher(_command: string, _args: string[], _options: SpawnOptionsWithoutStdio): ChildProcessWithoutNullStreams {
+  return new FakeChild() as unknown as ChildProcessWithoutNullStreams
+}
+
+describe('AstraProcess', () => {
+  it('initializes and correlates JSON-RPC responses with requests', async () => {
+    const client = new AstraProcess('/test/astra', '/tmp', 'test-model', fakeLauncher)
+    await client.start()
+    await expect(client.request('thread/start', {})).resolves.toEqual({ thread: { id: 'thread-1' } })
+    await expect(client.request('turn/start', { threadId: 'thread-1' })).resolves.toEqual({ turn: { id: 'turn-1' } })
+    await client.stop()
+  })
+
+  it('correlates concurrent requests independently', async () => {
+    const client = new AstraProcess('/test/astra', '/tmp', 'test-model', () => new ConcurrentChild() as unknown as ChildProcessWithoutNullStreams)
+    await client.start()
+    const child = (client as unknown as { child: ConcurrentChild }).child
+    const first = client.request('turn/start', { threadId: 'thread-a' })
+    const second = client.request('turn/start', { threadId: 'thread-b' })
+    await vi.waitFor(() => expect(child.requests).toHaveLength(2))
+    child.respond(child.requests[1], { turn: { id: 'turn-b' } })
+    child.respond(child.requests[0], { turn: { id: 'turn-a' } })
+    await expect(first).resolves.toEqual({ turn: { id: 'turn-a' } })
+    await expect(second).resolves.toEqual({ turn: { id: 'turn-b' } })
+    await client.stop()
+  })
+
+  it('emits streamed notifications without treating them as responses', async () => {
+    const client = new AstraProcess('/test/astra', '/tmp', 'test-model', fakeLauncher)
+    const deltas: string[] = []
+    client.events.on('notification', (method: string, params: { delta?: string }) => {
+      if (method === 'item/agentMessage/delta' && params.delta) deltas.push(params.delta)
+    })
+    await client.start()
+    const child = (client as unknown as { child: FakeChild }).child
+    child.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { delta: '你好' } })}\n`)
+    child.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { delta: '，Astra' } })}\n`)
+    await client.request('thread/start', {})
+    expect(deltas).toEqual(['你好', '，Astra'])
+    await client.stop()
+  })
+
+  it('rejects pending requests when the child exits', async () => {
+    const client = new AstraProcess('/test/astra', '/tmp', 'test-model', fakeLauncher)
+    await client.start()
+    const child = (client as unknown as { child: FakeChild }).child
+    const pending = client.request('thread/resume', { threadId: 'missing' })
+    child.exitCode = 1
+    child.emit('exit', 1)
+    await expect(pending).rejects.toThrow('Astra exited with code 1')
+  })
+})
+
+describe('serveArgs', () => {
+  it('grants read access only to the app-owned attachment directory', () => {
+    expect(serveArgs('glm-5.3', ['/app/attachments'])).toEqual([
+      '--model', 'glm-5.3', '--add-dir=/app/attachments', 'serve', 'stdio',
+    ])
+  })
+})
+
+describe('turnParams', () => {
+  it('uses the exact App Server field names and selected safeguards', () => {
+    expect(turnParams('thread-1', '检查项目', { model: 'glm-5.3', permissionMode: 'accept_edits' })).toEqual({
+      threadId: 'thread-1',
+      input: [{ type: 'text', text: '检查项目' }],
+      model: 'glm-5.3',
+      permissionMode: 'accept_edits',
+    })
+  })
+})

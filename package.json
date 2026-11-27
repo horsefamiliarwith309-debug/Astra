@@ -1,0 +1,71 @@
+{
+  "name": "astra-desktop",
+  "version": "0.1.0",
+  "description": "A native macOS workspace for the local Astra agent CLI",
+  "private": true,
+  "type": "module",
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json",
+    "test": "vitest run",
+    "pack": "electron-vite build && electron-builder --dir",
+    "dist": "electron-vite build && electron-builder",
+    "postdist": "node scripts/cleanup-release.mjs"
+  },
+  "dependencies": {
+    "@ant-design/icons": "6.3.4",
+    "@iarna/toml": "2.2.5",
+    "antd": "6.7.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-markdown": "10.1.0",
+    "remark-gfm": "4.0.1"
+  },
+  "devDependencies": {
+    "@ant-design/cli": "6.7.2",
+    "@types/iarna__toml": "2.0.4",
+    "@types/node": "24.10.0",
+    "@types/react": "19.2.13",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "5.1.2",
+    "electron": "45.5.0",
+    "electron-builder": "26.18.0",
+    "electron-vite": "6.0.0",
+    "typescript": "5.9.3",
+    "vite": "8.3.8",
+    "vitest": "4.0.18"
+  },
+  "build": {
+    "appId": "local.matrixorigin.astra-desktop",
+    "productName": "Astra Desktop",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "out/**/*",
+      "package.json"
+    ],
+    "afterSign": "scripts/adhoc-sign.cjs",
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "entitlements": "entitlements.mac.plist",
+      "entitlementsInherit": "entitlements.mac.plist"
+    },
+    "dmg": {
+      "title": "Astra Desktop"
+    }
+  }
+}

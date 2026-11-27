@@ -1,0 +1,133 @@
+import { app } from 'electron'
+import { access, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import type { CodexImportSummary, Conversation, DesktopSnapshot, PermissionMode, Workspace } from '@shared/types'
+import { VISIBLE_PERMISSION_MODES } from '@shared/types'
+import { applyWorkspacePolicy, DESKTOP_WORKSPACES, workspaceDefinition } from './workspace-policy'
+
+interface Store {
+  workspaces: Workspace[]
+  conversations: Conversation[]
+  codexImport: CodexImportSummary | null
+  settings: DesktopSnapshot['settings']
+  restrictWorkspaces: boolean
+  deletedConversationIds: string[]
+}
+
+async function defaultWorkspace(): Promise<Workspace> {
+  const home = app.getPath('home')
+  const candidates = [
+    ...DESKTOP_WORKSPACES.map((workspace) => path.join(home, 'Documents', 'ChatGPT', workspace.directory)),
+    path.join(home, 'Documents'),
+    home,
+  ]
+  for (const workspacePath of new Set(candidates)) {
+    const definition = workspaceDefinition(workspacePath)
+    if (!definition) continue
+    try {
+      await access(workspacePath)
+      return { id: crypto.randomUUID(), path: workspacePath, name: definition.name, available: true }
+    } catch {
+      continue
+    }
+  }
+  const definition = workspaceDefinition(home)
+  return { id: crypto.randomUUID(), path: home, name: definition.name, available: false }
+}
+
+async function archiveWorkspaces(workspaces: Workspace[], conversations: Conversation[]): Promise<void> {
+  if (workspaces.length === 0 && conversations.length === 0) return
+  const file = path.join(app.getPath('userData'), 'workspace-archive.json')
+  const serialized = `${JSON.stringify({
+    archivedAt: new Date().toISOString(),
+    workspaces,
+    conversations: conversations.map((conversation) => ({ ...conversation, messages: [] })),
+  }, null, 2)}\n`
+  await mkdir(path.dirname(file), { recursive: true })
+  try {
+    await writeFile(file, serialized, { encoding: 'utf8', flag: 'wx' })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+  }
+}
+
+export class DesktopStore {
+  private readonly file = path.join(app.getPath('userData'), 'workspace.json')
+  private data: Store | null = null
+  private writeQueue: Promise<void> = Promise.resolve()
+
+  async load(): Promise<Store> {
+    if (this.data) return this.data
+    try {
+      const stored = JSON.parse(await readFile(this.file, 'utf8')) as Omit<Store, 'restrictWorkspaces' | 'deletedConversationIds'> & { restrictWorkspaces?: boolean; deletedConversationIds?: string[] }
+      this.data = {
+        ...stored,
+        restrictWorkspaces: stored.restrictWorkspaces !== false,
+        deletedConversationIds: Array.isArray(stored.deletedConversationIds) ? stored.deletedConversationIds : [],
+      }
+    } catch {
+      const workspace = await defaultWorkspace()
+      this.data = {
+        workspaces: [workspace],
+        conversations: [],
+        codexImport: null,
+        restrictWorkspaces: false,
+        deletedConversationIds: [],
+        settings: {
+          model: 'deepseek-v4.1-flash',
+          permissionMode: 'prompt',
+          activeWorkspaceId: workspace.id,
+          activeConversationId: null,
+        },
+      }
+    }
+    const permissionMode = this.data.settings.permissionMode as PermissionMode
+    if (!(VISIBLE_PERMISSION_MODES as readonly PermissionMode[]).includes(permissionMode)) {
+      this.data.settings.permissionMode = permissionMode === 'accept_edits' ? 'auto' : 'prompt'
+    }
+    if (this.data.restrictWorkspaces) {
+      const policy = applyWorkspacePolicy(this.data)
+      if (policy.changed) {
+        await archiveWorkspaces(policy.archivedWorkspaces, policy.archivedConversations)
+        this.data = {
+          workspaces: policy.workspaces,
+          conversations: policy.conversations,
+          codexImport: this.data.codexImport,
+          settings: policy.settings,
+          restrictWorkspaces: true,
+          deletedConversationIds: this.data.deletedConversationIds,
+        }
+      }
+    }
+    for (const conversation of this.data.conversations) {
+      for (const message of conversation.messages) {
+        if (message.status === 'streaming') message.status = 'interrupted'
+        for (const tool of message.tools) {
+          if (tool.status === 'running') tool.status = 'failed'
+        }
+      }
+    }
+    return this.data
+  }
+
+  getCurrent(): Store {
+    if (!this.data) throw new Error('Desktop state has not loaded.')
+    return this.data
+  }
+
+  async save(): Promise<void> {
+    const data = await this.load()
+    const persisted = {
+      ...data,
+      conversations: data.conversations.map((conversation) => ({ ...conversation, messages: [] })),
+    }
+    const serialized = `${JSON.stringify(persisted, null, 2)}\n`
+    this.writeQueue = this.writeQueue.then(async () => {
+      await mkdir(path.dirname(this.file), { recursive: true })
+      const temporary = `${this.file}.tmp`
+      await writeFile(temporary, serialized, 'utf8')
+      await rename(temporary, this.file)
+    })
+    await this.writeQueue
+  }
+}

@@ -1,0 +1,1334 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { App as AntApp, Alert, Button, Checkbox, ConfigProvider, Drawer, Dropdown, Empty, Input, Modal, Select, Skeleton, Tooltip, type InputRef, type MenuProps } from 'antd'
+import {
+  ArrowUpOutlined,
+  ArrowLeftOutlined,
+  ArrowRightOutlined,
+  BarChartOutlined,
+  BranchesOutlined,
+  CheckCircleFilled,
+  CheckSquareOutlined,
+  ClockCircleOutlined,
+  CloseOutlined,
+  CodeOutlined,
+  CopyOutlined,
+  DeleteOutlined,
+  DownloadOutlined,
+  EditOutlined,
+  FileTextOutlined,
+  FolderOpenOutlined,
+  FolderOutlined,
+  GlobalOutlined,
+  ImportOutlined,
+  InboxOutlined,
+  KeyOutlined,
+  LoadingOutlined,
+  MailOutlined,
+  MenuOutlined,
+  MessageOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
+  MoreOutlined,
+  PushpinOutlined,
+  PlusOutlined,
+  ReloadOutlined,
+  RollbackOutlined,
+  SearchOutlined,
+  SettingOutlined,
+  StopOutlined,
+  ThunderboltOutlined,
+  UploadOutlined,
+  WarningFilled,
+} from '@ant-design/icons'
+import zhCN from 'antd/locale/zh_CN'
+import { MAX_FILE_ATTACHMENTS } from '@shared/constants'
+import { classifyFile, FILE_ACCEPT, formatFileSize, maxBytesForFile } from '@shared/files'
+import type { ChatMessage, CodexDetection, Conversation, ConversationMetadataPatch, DesktopApi, DesktopSnapshot, ExternalCapabilities, FileAttachmentInput, McpTestResult, PermissionMode, Workspace } from '@shared/types'
+import { VISIBLE_PERMISSION_MODES } from '@shared/types'
+import { AstraMark } from './AstraMark'
+import { ApprovalCard } from './ApprovalCard'
+import { BrowserPanel } from './BrowserPanel'
+import { MessageView } from './ChatContent'
+import { buildConversationGroups } from './conversation-groups'
+import { UsageDashboard } from './UsageDashboard'
+import { theme } from './theme'
+import './styles.css'
+
+declare global {
+  interface Window {
+    astraDesktop: DesktopApi
+  }
+}
+
+const permissionLabels: Record<PermissionMode, string> = {
+  prompt: '每次询问',
+  accept_edits: '自动允许编辑',
+  plan: '只读规划',
+  deny: '禁止工具',
+  auto: '自动审批',
+  bypass: '完全访问',
+}
+
+const permissionDescriptions: Record<PermissionMode, string> = {
+  prompt: '执行命令、修改文件或访问网络前始终询问',
+  accept_edits: '自动允许工作区编辑，shell 和外部写入仍确认',
+  plan: '只允许读取和调查，不修改文件',
+  deny: '只对话，不允许工具',
+  auto: '仅在检测到潜在风险时询问',
+  bypass: '不再询问，可自由访问文件、终端和网络',
+}
+
+function timeLabel(value: string): string {
+  const date = new Date(value)
+  const today = new Date()
+  return date.toDateString() === today.toDateString()
+    ? date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+    : date.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })
+}
+
+async function readAttachment(file: File): Promise<FileAttachmentInput> {
+  const definition = classifyFile(file.name, file.type)
+  if (!definition) throw new Error(`暂不支持此文件类型：${file.name}`)
+  const maxBytes = maxBytesForFile(file.name, definition.mimeType)
+  if (file.size > maxBytes) throw new Error(definition.kind === 'image' ? '单张图片不能超过 5 MB。' : '单个文件不能超过 20 MB。')
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result))
+    reader.onerror = () => reject(new Error(`无法读取文件：${file.name}`))
+    reader.readAsDataURL(file)
+  })
+  return { name: file.name || 'file', mimeType: definition.mimeType, size: file.size, dataUrl }
+}
+
+function WorkspaceRail({
+  snapshot,
+  activeWorkspace,
+  panelOpen,
+  onTogglePanel,
+  onWorkspace,
+  onAdd,
+  onOpenImport,
+  onOpenUsage,
+  onSettings,
+}: {
+  snapshot: DesktopSnapshot
+  activeWorkspace?: Workspace
+  panelOpen: boolean
+  onTogglePanel: () => void
+  onWorkspace: (id: string) => void
+  onAdd: () => void
+  onOpenImport: () => void
+  onOpenUsage: () => void
+  onSettings: () => void
+}) {
+  return (
+    <aside className="workspace-rail" aria-label="工作区导航">
+      <div className="rail-window-space" aria-hidden="true" />
+      <Tooltip title={panelOpen ? '收起对话面板' : '展开对话面板'} placement="right">
+        <Button
+          type="text"
+          shape="circle"
+          icon={panelOpen ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
+          aria-label={panelOpen ? '收起对话面板' : '展开对话面板'}
+          aria-expanded={panelOpen}
+          onClick={onTogglePanel}
+          className="rail-button rail-panel-toggle"
+        />
+      </Tooltip>
+      <nav className="workspace-list" aria-label="工作区列表">
+        {snapshot.workspaces.map((workspace) => {
+          const active = workspace.id === activeWorkspace?.id
+          const unavailable = workspace.available === false
+          return (
+            <span className="workspace-rail-item" key={workspace.id}>
+              <Tooltip
+                placement="right"
+                title={<span><strong>{workspace.name}</strong><br />{unavailable ? '目录不可用 · ' : ''}{workspace.path}</span>}
+              >
+                <Button
+                  type="text"
+                  shape="circle"
+                  icon={<FolderOutlined />}
+                  aria-label={`切换工作区 ${workspace.name}${unavailable ? '，目录不可用' : ''}`}
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => onWorkspace(workspace.id)}
+                  className={`rail-button workspace-rail-button ${active ? 'active' : ''}`}
+                />
+              </Tooltip>
+              {unavailable && <WarningFilled className="workspace-unavailable" aria-label="目录不可用" />}
+            </span>
+          )
+        })}
+      </nav>
+      <Tooltip title="添加或新建工作区" placement="right">
+        <Button type="text" shape="circle" icon={<PlusOutlined />} aria-label="添加或新建工作区" onClick={onAdd} className="rail-button rail-add-workspace" />
+      </Tooltip>
+      <div className="rail-footer">
+        <Tooltip title="数据导入" placement="right">
+          <Button type="text" shape="circle" icon={<ImportOutlined />} aria-label="打开数据导入" onClick={onOpenImport} className="rail-button" />
+        </Tooltip>
+        <Tooltip title="Token 用量" placement="right">
+          <Button type="text" shape="circle" icon={<BarChartOutlined />} aria-label="打开用量看板" onClick={onOpenUsage} className="rail-button" />
+        </Tooltip>
+        <Tooltip title={snapshot.auth.signedIn ? 'Astra 已连接 · 打开设置' : 'Astra 未连接 · 打开设置'} placement="right">
+          <Button type="text" shape="circle" aria-label="打开设置" onClick={onSettings} className="rail-button rail-settings-button">
+            <span className={`account-dot ${snapshot.auth.signedIn ? 'online' : ''}`} />
+            <SettingOutlined />
+          </Button>
+        </Tooltip>
+      </div>
+    </aside>
+  )
+}
+
+function Sidebar({
+  snapshot,
+  activeWorkspace,
+  conversations,
+  batchMode,
+  selectedIds,
+  onSelect,
+  onNew,
+  onImport,
+  onOpenImport,
+  onSettings,
+  onCollapse,
+  onClose,
+  onToggleBatch,
+  onSelectionChange,
+  onRename,
+  onMoveGroup,
+  onUpdateMetadata,
+  onArchive,
+  onDelete,
+  onSideTask,
+  onCopyId,
+}: {
+  snapshot: DesktopSnapshot
+  activeWorkspace?: Workspace
+  conversations: Conversation[]
+  batchMode: boolean
+  selectedIds: string[]
+  onSelect: (id: string) => void
+  onNew: () => void
+  onImport: () => void
+  onOpenImport: () => void
+  onSettings: () => void
+  onCollapse: () => void
+  onClose?: () => void
+  onToggleBatch: () => void
+  onSelectionChange: (ids: string[]) => void
+  onRename: (conversation: Conversation) => void
+  onMoveGroup: (conversation: Conversation) => void
+  onUpdateMetadata: (ids: string[], patch: ConversationMetadataPatch) => void
+  onArchive: (ids: string[]) => void
+  onDelete: (ids: string[]) => void
+  onSideTask: (id: string) => void
+  onCopyId: (id: string) => void
+}) {
+  const [query, setQuery] = useState('')
+  const [archivedView, setArchivedView] = useState(false)
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null)
+  useEffect(() => {
+    setQuery('')
+    setArchivedView(false)
+    setOpenMenuId(null)
+  }, [activeWorkspace?.id])
+  const groups = useMemo(() => buildConversationGroups(conversations, activeWorkspace?.id, query, archivedView), [conversations, activeWorkspace?.id, query, archivedView])
+  const displayedIds = groups.flatMap((group) => group.items.map((conversation) => conversation.id))
+  const selected = new Set(selectedIds)
+  const toggleSelection = (id: string) => {
+    onSelectionChange(selected.has(id) ? selectedIds.filter((item) => item !== id) : [...selectedIds, id])
+  }
+
+  return (
+    <aside className="sidebar">
+      <div className="sidebar-brand">
+        <div className="brand-mark"><AstraMark size={22} /></div>
+        <div className="sidebar-workspace-copy">
+          <strong>{activeWorkspace?.name || '选择工作区'}</strong>
+          <Tooltip title={activeWorkspace?.path || '尚未选择项目目录'}>
+            <span>{activeWorkspace?.path || '从左侧添加或选择一个项目'}</span>
+          </Tooltip>
+        </div>
+        {onClose
+          ? <Button type="text" icon={<CloseOutlined />} aria-label="关闭导航" onClick={onClose} className="mobile-close" />
+          : <Tooltip title="收起对话面板"><Button type="text" icon={<MenuFoldOutlined />} aria-label="收起对话面板" onClick={onCollapse} className="sidebar-collapse" /></Tooltip>}
+      </div>
+      <div className="sidebar-actions">
+        <Button type="primary" block icon={<PlusOutlined />} onClick={onNew} className="new-chat-button">新建会话</Button>
+        <Input
+          size="small"
+          allowClear
+          prefix={<SearchOutlined />}
+          placeholder="搜索当前工作区会话"
+          aria-label="搜索当前工作区会话"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          className="conversation-search"
+        />
+      </div>
+      <div className="conversation-heading">
+        <span>{archivedView ? '已归档' : query.trim() ? '搜索' : '对话'}</span>
+        <div className="conversation-heading-actions">
+          <span>{displayedIds.length}</span>
+          {!archivedView && <Tooltip title="批量操作"><Button type="text" size="small" icon={<CheckSquareOutlined />} aria-label="批量操作" onClick={onToggleBatch} /></Tooltip>}
+          <Tooltip title={archivedView ? '返回对话' : '查看已归档'}><Button type="text" size="small" icon={<InboxOutlined />} aria-label={archivedView ? '返回对话' : '查看已归档'} onClick={() => { if (batchMode) onToggleBatch(); setArchivedView((value) => !value); setOpenMenuId(null) }} /></Tooltip>
+          <Tooltip title="直接导入 Astra CLI 本地 JSONL 历史"><Button type="text" size="small" icon={<DownloadOutlined />} aria-label="导入 Astra 历史" onClick={onImport} /></Tooltip>
+          <Tooltip title="打开数据导入"><Button type="text" size="small" icon={<ImportOutlined />} aria-label="打开数据导入" onClick={onOpenImport} /></Tooltip>
+        </div>
+      </div>
+      {batchMode && !archivedView && (
+        <div className="batch-toolbar" aria-label="批量会话操作">
+          <span>已选 {selectedIds.length} 项</span>
+          <Button size="small" onClick={() => onSelectionChange([...new Set([...selectedIds, ...displayedIds])])}>全选</Button>
+          <Button size="small" onClick={() => onSelectionChange([])}>清空</Button>
+          <Button size="small" icon={<PushpinOutlined />} disabled={selectedIds.length === 0} onClick={() => onUpdateMetadata(selectedIds, { pinnedWorkspace: true })}>置顶</Button>
+          <Button size="small" icon={<InboxOutlined />} disabled={selectedIds.length === 0} onClick={() => onArchive(selectedIds)}>归档</Button>
+          <Button size="small" danger icon={<DeleteOutlined />} disabled={selectedIds.length === 0} onClick={() => onDelete(selectedIds)}>删除</Button>
+          <Button size="small" type="primary" onClick={onToggleBatch}>完成</Button>
+        </div>
+      )}
+      <nav className="conversation-list" aria-label="会话列表">
+        {groups.filter((group) => group.items.length > 0).map((group) => (
+          <section className="conversation-group" key={group.key} aria-label={group.label}>
+            <h2>{group.label}</h2>
+            {group.items.map((conversation) => {
+              const isRunning = snapshot.runningConversationIds.includes(conversation.id)
+              const rowClassName = `conversation-item ${snapshot.settings.activeConversationId === conversation.id ? 'active' : ''} ${isRunning ? 'is-running' : ''} ${selected.has(conversation.id) ? 'is-selected' : ''} ${conversation.unread ? 'is-unread' : ''}`
+              const menuItems: MenuProps['items'] = [
+                { key: 'rename', label: '重命名', icon: <EditOutlined /> },
+                { key: 'batch', label: batchMode ? '退出批量操作' : '批量操作', icon: <CheckSquareOutlined /> },
+                { key: 'pin-global', label: conversation.pinnedGlobal ? '取消全局置顶' : '全局置顶', icon: <PushpinOutlined /> },
+                { key: 'pin-workspace', label: conversation.pinnedWorkspace ? '取消工作区置顶' : '工作区内置顶', icon: <PushpinOutlined /> },
+                { key: 'group', label: '移动到分组', icon: <FolderOutlined /> },
+                { key: 'unread', label: conversation.unread ? '标记为已读' : '标记为未读', icon: <MailOutlined /> },
+                { key: 'side-task', label: '开始侧边任务', icon: <BranchesOutlined /> },
+                {
+                  key: 'more',
+                  label: '更多',
+                  icon: <MoreOutlined />,
+                  children: [
+                    { key: 'copy-id', label: '复制会话 ID', icon: <CopyOutlined /> },
+                    ...(conversation.unread ? [{ key: 'mark-read', label: '清除未读', icon: <MailOutlined /> }] : []),
+                    ...(conversation.archivedAt ? [{ key: 'restore', label: '恢复归档', icon: <RollbackOutlined /> }] : []),
+                  ],
+                },
+                { type: 'divider' },
+                conversation.archivedAt
+                  ? { key: 'restore-main', label: '恢复归档', icon: <RollbackOutlined /> }
+                  : { key: 'archive', label: '归档', icon: <InboxOutlined />, disabled: isRunning },
+                { key: 'delete', label: '永久删除', icon: <DeleteOutlined />, danger: true, disabled: isRunning },
+              ]
+              const content = (
+                <>
+                  {batchMode && <Checkbox checked={selected.has(conversation.id)} aria-label={`选择会话 ${conversation.title}`} onClick={(event) => event.stopPropagation()} onChange={() => toggleSelection(conversation.id)} />}
+                  <button
+                    type="button"
+                    className="conversation-select"
+                    onClick={() => batchMode ? toggleSelection(conversation.id) : onSelect(conversation.id)}
+                    title={conversation.title}
+                    aria-current={snapshot.settings.activeConversationId === conversation.id ? 'page' : undefined}
+                  >
+                    {conversation.sideTask ? <BranchesOutlined /> : <MessageOutlined />}
+                    <span>{conversation.title}</span>
+                    {(conversation.pinnedGlobal || conversation.pinnedWorkspace) && <PushpinOutlined className="conversation-pin" />}
+                    {conversation.source === 'codex' && <small className="conversation-source">Codex</small>}
+                    {conversation.source !== 'codex' && conversation.resumeUnavailable && <small className="conversation-source">只读</small>}
+                  </button>
+                  {conversation.unread && <span className="conversation-unread-dot" aria-label="未读" />}
+                  {isRunning && <LoadingOutlined className="conversation-running" spin title="运行中" aria-label="运行中" />}
+                  {!batchMode && <Button type="text" size="small" icon={<MoreOutlined />} aria-label={`会话菜单 ${conversation.title}`} className="conversation-menu-button" onClick={(event) => { event.stopPropagation(); setOpenMenuId(conversation.id) }} />}
+                  <time>{timeLabel(conversation.updatedAt)}</time>
+                </>
+              )
+              if (batchMode) return <div key={conversation.id} className={rowClassName}>{content}</div>
+              return (
+                <Dropdown
+                  key={conversation.id}
+                  open={openMenuId === conversation.id}
+                  onOpenChange={(open) => setOpenMenuId(open ? conversation.id : null)}
+                  trigger={['contextMenu']}
+                  classNames={{ root: 'conversation-menu-overlay' }}
+                  menu={{ items: menuItems, onClick: ({ key }) => {
+                    setOpenMenuId(null)
+                    if (key === 'rename') onRename(conversation)
+                    else if (key === 'batch') onToggleBatch()
+                    else if (key === 'pin-global') onUpdateMetadata([conversation.id], { pinnedGlobal: !conversation.pinnedGlobal })
+                    else if (key === 'pin-workspace') onUpdateMetadata([conversation.id], { pinnedWorkspace: !conversation.pinnedWorkspace })
+                    else if (key === 'group') onMoveGroup(conversation)
+                    else if (key === 'unread') onUpdateMetadata([conversation.id], { unread: !conversation.unread })
+                    else if (key === 'mark-read') onUpdateMetadata([conversation.id], { unread: false })
+                    else if (key === 'side-task') onSideTask(conversation.id)
+                    else if (key === 'copy-id') onCopyId(conversation.id)
+                    else if (key === 'archive') onArchive([conversation.id])
+                    else if (key === 'restore' || key === 'restore-main') onUpdateMetadata([conversation.id], { archivedAt: null })
+                    else if (key === 'delete') onDelete([conversation.id])
+                  } }}
+                >
+                  <div className={rowClassName} onContextMenu={(event) => { event.preventDefault(); setOpenMenuId(conversation.id) }}>{content}</div>
+                </Dropdown>
+              )
+            })}
+          </section>
+        ))}
+        {groups.every((group) => group.items.length === 0) && (
+          <Empty
+            className="conversation-empty"
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={query.trim() ? '没有匹配的会话' : archivedView ? '没有已归档会话' : '这个工作区还没有会话'}
+          />
+        )}
+      </nav>
+      <div className="sidebar-footer">
+        <button type="button" className="account-row" onClick={onSettings}>
+          <span className={`account-dot ${snapshot.auth.signedIn ? 'online' : ''}`} />
+          <span>{snapshot.auth.signedIn ? 'Astra 已连接' : '需要登录'}</span>
+          <SettingOutlined />
+        </button>
+        <div className="version-row">Astra CLI {snapshot.astraVersion || '检测中'}</div>
+      </div>
+    </aside>
+  )
+}
+
+function QueuedMessageView({
+  message,
+  onEdit,
+  onCopy,
+  onCancel,
+}: {
+  message: ChatMessage
+  onEdit: () => void
+  onCopy: () => void
+  onCancel: () => void
+}) {
+  return (
+    <article className="queued-message" aria-label="排队插话">
+      <div className="queued-message-meta">
+        <span className="queued-message-label"><ArrowRightOutlined />插话</span>
+        <div className="queued-message-actions">
+          <Tooltip title="编辑插话"><Button type="text" size="small" icon={<EditOutlined />} aria-label="编辑插话" onClick={onEdit} /></Tooltip>
+          <Tooltip title="复制插话"><Button type="text" size="small" icon={<CopyOutlined />} aria-label="复制插话" onClick={onCopy} /></Tooltip>
+          <Tooltip title="取消插话"><Button type="text" size="small" icon={<CloseOutlined />} aria-label="取消插话" onClick={onCancel} /></Tooltip>
+        </div>
+      </div>
+      {message.text && <div className="queued-message-text">{message.text}</div>}
+      {Boolean(message.attachments?.length) && (
+        <div className="queued-message-files">
+          {(message.attachments || []).map((attachment) => <span key={attachment.id}><FileTextOutlined />{attachment.name}</span>)}
+        </div>
+      )}
+    </article>
+  )
+}
+
+function DataImportView({
+  snapshot,
+  detection,
+  detecting,
+  importing,
+  onBack,
+  onDetect,
+  onImportAstra,
+  onImportCodex,
+  onOpenFolder,
+}: {
+  snapshot: DesktopSnapshot
+  detection: CodexDetection | null
+  detecting: boolean
+  importing: boolean
+  onBack: () => void
+  onDetect: () => void
+  onImportAstra: () => void
+  onImportCodex: () => void
+  onOpenFolder: () => void
+}) {
+  const codexItems = detection ? [
+    ['对话', `${detection.allowedConversations} 条属于保留工作区 · 源数据 ${detection.conversations} 条`],
+    ['工作区', `${detection.allowedWorkspaces} 个保留工作区 · 源数据 ${detection.workspaces} 个`],
+    ['定时任务', `${detection.automations} 个任务定义`],
+    ['记忆', `${detection.memories} 条记忆`],
+    ['Skill', `${detection.skills} 个 Skill`],
+    ['MCP 连接器', `${detection.mcpServers} 个连接器`],
+    ['插件', `${detection.plugins} 个插件`],
+  ] as const : []
+  return (
+    <div className="import-view">
+      <header className="main-header import-header">
+        <div className="header-title">
+          <Button type="text" icon={<ArrowLeftOutlined />} aria-label="返回聊天" onClick={onBack} />
+          <div><h1>数据导入</h1><div className="header-subtitle">从其他应用导入新增内容</div></div>
+        </div>
+        <Button icon={<ReloadOutlined />} loading={detecting} onClick={onDetect}>重新检测</Button>
+      </header>
+      <div className="import-scroll">
+        <div className="import-intro">
+          <h2>把已有工作带到 Astra Desktop</h2>
+          <p>只导入来源应用的副本；不建立自动同步，也不改动来源应用的数据。</p>
+        </div>
+        <section className="import-section">
+          <div className="import-section-heading"><h3>从应用导入</h3><span>手动快照 · 可重复导入新增内容</span></div>
+          <div className="import-source-list">
+            <div className="import-source-card">
+              <div className="import-source-main">
+                <div className="source-logo astra-logo"><AstraMark size={25} /></div>
+                <div className="source-copy"><strong>Astra CLI</strong><span>本地 JSONL 会话历史</span></div>
+                <span className="source-selection">已选择 1 项</span>
+                <Button type="primary" onClick={onImportAstra}>导入数据</Button>
+              </div>
+              <div className="source-detail"><CheckCircleFilled /><span>会话消息、工具调用与 Token 用量</span></div>
+            </div>
+            <div className="import-source-card codex-source-card">
+              <div className="import-source-main">
+                <div className="source-logo codex-logo"><CodeOutlined /></div>
+                <div className="source-copy"><strong>Codex</strong><span>{detection?.available === false ? '未检测到本地 Codex 数据' : '本地会话、工作区与资源快照'}</span></div>
+                <span className="source-selection">已选择 {detection ? 7 : 0} 项</span>
+                <Button type="primary" loading={importing} disabled={!detection?.available} onClick={onImportCodex}>导入数据</Button>
+              </div>
+              <div className="codex-import-grid">
+                {codexItems.map(([label, detail]) => (
+                  <div className="codex-import-item" key={label}><CheckCircleFilled /><span><strong>{label}</strong><small>{detail}</small></span></div>
+                ))}
+              </div>
+              <div className="source-detail"><CheckCircleFilled /><span>仅导入左侧保留的 7 个工作区；已归档会话不统计，对话副本保存到 Astra Desktop 自有目录。</span></div>
+              {detection && detection.metadataOnlyConversations > 0 && (
+                <div className="source-detail warning"><span>源数据中有 {detection.metadataOnlyConversations} 条记录仅有 Codex 元数据；保留工作区内的此类记录只导入标题与摘要。</span></div>
+              )}
+              {detection && detection.unavailableWorkspaces > 0 && (
+                <div className="source-detail warning"><span>{detection.unavailableWorkspaces} 个历史工作区目录已不存在，仅保留会话快照。</span></div>
+              )}
+            </div>
+          </div>
+        </section>
+        <section className="import-section">
+          <div className="import-section-heading"><h3>从 SSH 实例导入</h3><span>当前版本暂未支持</span></div>
+          <div className="ssh-empty"><strong>尚未添加 SSH 实例</strong><span>后续可在设置 → 连接中添加 SSH 实例并检测。</span></div>
+        </section>
+        <div className="import-safety"><CheckCircleFilled /><span>Codex 对话导入后可在原会话中接续；Astra 线程与消息副本保存在桌面端，不回写 Codex。MCP 凭据不会导入，插件与定时任务不会自动启用。</span></div>
+        {snapshot.codexImport && (
+          <div className="import-last-summary">
+            <span>上次导入：{new Date(snapshot.codexImport.importedAt).toLocaleString('zh-CN')}</span>
+            <Button type="link" onClick={onOpenFolder}>打开快照目录</Button>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function WorkspaceApp() {
+  const { message, modal } = AntApp.useApp()
+  const [snapshot, setSnapshot] = useState<DesktopSnapshot | null>(null)
+  const [draft, setDraft] = useState('')
+  // Selected or pasted files stay in the composer until the message is sent.
+  const [pendingFiles, setPendingFiles] = useState<FileAttachmentInput[]>([])
+  const [sending, setSending] = useState(false)
+  const [error, setError] = useState('')
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [workspaceCreatorOpen, setWorkspaceCreatorOpen] = useState(false)
+  const [workspaceName, setWorkspaceName] = useState('')
+  const [creatingWorkspace, setCreatingWorkspace] = useState(false)
+  const [externalCapabilities, setExternalCapabilities] = useState<ExternalCapabilities | null>(null)
+  const [externalLoading, setExternalLoading] = useState(false)
+  const [wechatToken, setWechatToken] = useState('')
+  const [configuringWechat, setConfiguringWechat] = useState(false)
+  const [mcpBusy, setMcpBusy] = useState('')
+  const [mcpTestResult, setMcpTestResult] = useState<McpTestResult | null>(null)
+  const [navigationOpen, setNavigationOpen] = useState(false)
+  const [conversationPanelOpen, setConversationPanelOpen] = useState(true)
+  const [batchMode, setBatchMode] = useState(false)
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [renameTarget, setRenameTarget] = useState<Conversation | null>(null)
+  const [renameValue, setRenameValue] = useState('')
+  const [groupTarget, setGroupTarget] = useState<Conversation | null>(null)
+  const [groupValue, setGroupValue] = useState('')
+  const [metadataBusy, setMetadataBusy] = useState(false)
+  const [queuedEditTarget, setQueuedEditTarget] = useState<ChatMessage | null>(null)
+  const [queuedEditConversationId, setQueuedEditConversationId] = useState('')
+  const [queuedEditValue, setQueuedEditValue] = useState('')
+  // The browser owns a native child view, so its visibility is coordinated with the React panel.
+  const [browserOpen, setBrowserOpen] = useState(false)
+  const [view, setView] = useState<'chat' | 'imports' | 'usage'>('chat')
+  const [detection, setDetection] = useState<CodexDetection | null>(null)
+  const [detecting, setDetecting] = useState(false)
+  const [codexImporting, setCodexImporting] = useState(false)
+  const [approvalBusy, setApprovalBusy] = useState(false)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<InputRef>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
+  const refresh = useCallback(async () => {
+    try {
+      setSnapshot(await window.astraDesktop.getSnapshot())
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    }
+  }, [])
+
+  useEffect(() => {
+    const unsubscribe = window.astraDesktop.onSnapshot(setSnapshot)
+    void refresh()
+    return unsubscribe
+  }, [refresh])
+
+  const conversation = snapshot?.conversations.find((item) => item.id === snapshot.settings.activeConversationId) || null
+  const queuedMessages = conversation?.messages.filter((message) => message.role === 'user' && message.status === 'queued') || []
+  const running = snapshot?.runningConversationIds.includes(conversation?.id || '') || false
+  const approval = snapshot?.approvals.find((item) => item.conversationId === conversation?.id) || null
+  const activeWorkspace = snapshot?.workspaces.find((item) => item.id === snapshot?.settings.activeWorkspaceId)
+  const conversations = snapshot?.conversations || []
+  const existingGroups = useMemo(() => [...new Set(conversations.map((conversation) => conversation.groupName).filter((name): name is string => Boolean(name)))].sort((a, b) => a.localeCompare(b, 'zh-CN')), [conversations])
+
+  useEffect(() => {
+    setSelectedIds((current) => current.filter((id) => conversations.some((conversation) => conversation.id === id)))
+  }, [conversations])
+
+  useEffect(() => setPendingFiles([]), [conversation?.id])
+
+  useEffect(() => {
+    const element = scrollRef.current
+    if (element) element.scrollTo({ top: element.scrollHeight, behavior: running ? 'auto' : 'smooth' })
+  }, [conversation?.id, conversation?.messages, conversation?.messages.length, conversation?.updatedAt, running, approval])
+
+  const execute = useCallback(async (action: () => Promise<unknown>, success?: string) => {
+    setError('')
+    try {
+      await action()
+      if (success) message.success(success)
+    } catch (cause) {
+      const text = cause instanceof Error ? cause.message : String(cause)
+      setError(text)
+      message.error(text)
+    }
+  }, [message])
+
+  const updateMetadata = useCallback((ids: string[], patch: ConversationMetadataPatch) => {
+    void execute(() => window.astraDesktop.updateConversationMetadata(ids, patch))
+  }, [execute])
+
+  const toggleBatch = useCallback(() => {
+    setBatchMode((current) => !current)
+    setSelectedIds([])
+  }, [])
+
+  const archiveConversations = useCallback((ids: string[]) => {
+    setBatchMode(false)
+    setSelectedIds([])
+    void execute(() => window.astraDesktop.updateConversationMetadata(ids, { archivedAt: new Date().toISOString() }), `已归档 ${ids.length} 个会话`)
+  }, [execute])
+
+  const deleteConversations = useCallback((ids: string[]) => {
+    modal.confirm({
+      title: `永久删除 ${ids.length} 个会话？`,
+      content: '只删除 Astra Desktop 内的记录、快照和未共享附件，并阻止再次导入；不会修改 Codex 或 Astra 来源数据。',
+      okText: '永久删除',
+      cancelText: '取消',
+      okButtonProps: { danger: true },
+      onOk: () => {
+        setBatchMode(false)
+        setSelectedIds([])
+        return execute(() => window.astraDesktop.deleteConversations(ids), `已永久删除 ${ids.length} 个会话`)
+      },
+    })
+  }, [execute, modal])
+
+  const startSideTask = useCallback((id: string) => {
+    void execute(async () => {
+      const conversation = await window.astraDesktop.startSideTask(id)
+      await window.astraDesktop.selectConversation(conversation.id)
+      message.success('已创建并切换至侧边任务')
+    })
+  }, [execute, message])
+
+  const copyConversationId = useCallback((id: string) => {
+    void execute(() => navigator.clipboard.writeText(id), '会话 ID 已复制')
+  }, [execute])
+
+  const openQueuedEdit = useCallback((conversationId: string, message: ChatMessage) => {
+    setQueuedEditConversationId(conversationId)
+    setQueuedEditTarget(message)
+    setQueuedEditValue(message.text)
+  }, [])
+
+  const submitQueuedEdit = useCallback(() => {
+    if (!queuedEditTarget || (!queuedEditValue.trim() && !queuedEditTarget.attachments?.length) || metadataBusy) return
+    const conversationId = queuedEditConversationId
+    const messageId = queuedEditTarget.id
+    const text = queuedEditValue.trim()
+    setMetadataBusy(true)
+    void execute(() => window.astraDesktop.updateQueuedMessage(conversationId, messageId, text), '插话已更新').finally(() => {
+      setMetadataBusy(false)
+      setQueuedEditTarget(null)
+    })
+  }, [execute, metadataBusy, queuedEditConversationId, queuedEditTarget, queuedEditValue])
+
+  const cancelQueuedMessage = useCallback((conversationId: string, messageId: string) => {
+    void execute(() => window.astraDesktop.cancelQueuedMessage(conversationId, messageId), '已取消插话')
+  }, [execute])
+
+  const flushQueuedMessages = useCallback((conversationId: string) => {
+    void execute(() => window.astraDesktop.flushQueuedMessages(conversationId), '开始发送排队插话')
+  }, [execute])
+
+  const openRename = useCallback((conversation: Conversation) => {
+    setRenameTarget(conversation)
+    setRenameValue(conversation.title)
+  }, [])
+
+  const submitRename = useCallback(() => {
+    if (!renameTarget || !renameValue.trim() || metadataBusy) return
+    const id = renameTarget.id
+    const title = renameValue.trim()
+    setMetadataBusy(true)
+    void execute(() => window.astraDesktop.updateConversationMetadata([id], { title }), '会话已重命名').finally(() => {
+      setMetadataBusy(false)
+      setRenameTarget(null)
+    })
+  }, [execute, metadataBusy, renameTarget, renameValue])
+
+  const openMoveGroup = useCallback((conversation: Conversation) => {
+    setGroupTarget(conversation)
+    setGroupValue(conversation.groupName || '')
+  }, [])
+
+  const submitGroup = useCallback(() => {
+    if (!groupTarget || metadataBusy) return
+    const id = groupTarget.id
+    const groupName = groupValue.trim()
+    setMetadataBusy(true)
+    void execute(() => window.astraDesktop.updateConversationMetadata([id], { groupName }), groupName ? `已移动到 ${groupName}` : '已取消分组').finally(() => {
+      setMetadataBusy(false)
+      setGroupTarget(null)
+    })
+  }, [execute, groupTarget, groupValue, metadataBusy])
+
+  const detectCodex = useCallback(async () => {
+    setDetecting(true)
+    setError('')
+    try {
+      setDetection(await window.astraDesktop.detectCodex())
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setDetecting(false)
+    }
+  }, [])
+
+  const openImportView = useCallback(() => {
+    setNavigationOpen(false)
+    setView('imports')
+    void detectCodex()
+  }, [detectCodex])
+
+  const openUsageView = useCallback(() => {
+    setNavigationOpen(false)
+    setView('usage')
+  }, [])
+
+  const refreshExternalCapabilities = useCallback(async () => {
+    setExternalLoading(true)
+    try {
+      setExternalCapabilities(await window.astraDesktop.getExternalCapabilities())
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setExternalLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (settingsOpen) void refreshExternalCapabilities()
+  }, [settingsOpen, refreshExternalCapabilities])
+
+  const newConversation = useCallback(() => {
+    setNavigationOpen(false)
+    setBatchMode(false)
+    setSelectedIds([])
+    void execute(() => window.astraDesktop.newConversation())
+  }, [execute])
+
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'n') {
+        event.preventDefault()
+        newConversation()
+      }
+      if ((event.metaKey || event.ctrlKey) && event.key === ',') {
+        event.preventDefault()
+        setSettingsOpen(true)
+      }
+    }
+    window.addEventListener('keydown', handler)
+    return () => window.removeEventListener('keydown', handler)
+  }, [newConversation])
+
+  async function addFiles(files: File[]) {
+    if (files.length === 0) return
+    const available = MAX_FILE_ATTACHMENTS - pendingFiles.length
+    if (available <= 0) {
+      message.warning('每条消息最多添加 4 个文件。')
+      return
+    }
+    if (files.length > available) message.warning(`每条消息最多添加 4 个文件，已忽略多余文件。`)
+    const results = await Promise.allSettled(files.slice(0, available).map(readAttachment))
+    const accepted = results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])
+    if (accepted.length) setPendingFiles((current) => [...current, ...accepted].slice(0, MAX_FILE_ATTACHMENTS))
+    const rejected = results.find((result) => result.status === 'rejected')
+    if (rejected?.status === 'rejected') message.error(rejected.reason instanceof Error ? rejected.reason.message : String(rejected.reason))
+  }
+
+  async function submit() {
+    const text = draft.trim()
+    if ((!text && pendingFiles.length === 0) || sending) return
+    const files = pendingFiles
+    setDraft('')
+    setPendingFiles([])
+    setSending(true)
+    await execute(() => window.astraDesktop.sendMessage(text, files))
+    setSending(false)
+    inputRef.current?.focus()
+  }
+
+  if (!snapshot) {
+    return (
+      <div className="startup-screen">
+        <div className="startup-brand"><AstraMark size={38} /><strong>Astra Desktop</strong></div>
+        <Skeleton active title={{ width: 220 }} paragraph={{ rows: 3, width: 320 }} />
+        {error && <Alert type="error" title="无法读取桌面状态" description={error} action={<Button onClick={() => void refresh()}>重试</Button>} />}
+      </div>
+    )
+  }
+
+  const selectWorkspace = (id: string) => {
+    setConversationPanelOpen(true)
+    setBatchMode(false)
+    setSelectedIds([])
+    void execute(() => window.astraDesktop.activateWorkspace(id))
+  }
+  const addWorkspace = () => void execute(async () => {
+    const workspace = await window.astraDesktop.chooseWorkspace()
+    if (workspace) {
+      await window.astraDesktop.activateWorkspace(workspace.id)
+      setConversationPanelOpen(true)
+      setWorkspaceCreatorOpen(false)
+      message.success(`已添加 ${workspace.name}`)
+    }
+  })
+  const createWorkspace = () => {
+    const name = workspaceName.trim()
+    if (!name || creatingWorkspace) return
+    setCreatingWorkspace(true)
+    void execute(async () => {
+      const workspace = await window.astraDesktop.createWorkspace(name)
+      await window.astraDesktop.activateWorkspace(workspace.id)
+      setConversationPanelOpen(true)
+      setWorkspaceCreatorOpen(false)
+      setWorkspaceName('')
+      message.success(`已创建 ${workspace.name}`)
+    }).finally(() => setCreatingWorkspace(false))
+  }
+  const sidebarProps = {
+    snapshot,
+    activeWorkspace,
+    conversations,
+    batchMode,
+    selectedIds,
+    onSelect: (id: string) => {
+      setNavigationOpen(false)
+      setConversationPanelOpen(true)
+      setBatchMode(false)
+      setSelectedIds([])
+      void execute(() => window.astraDesktop.selectConversation(id))
+    },
+    onNew: newConversation,
+    onImport: () => void execute(async () => {
+      const result = await window.astraDesktop.importHistory()
+      message.success(`已导入 ${result.imported} 个会话，更新 ${result.updated} 个`)
+    }),
+    onOpenImport: openImportView,
+    onSettings: () => setSettingsOpen(true),
+    onCollapse: () => setConversationPanelOpen(false),
+    onToggleBatch: toggleBatch,
+    onSelectionChange: setSelectedIds,
+    onRename: openRename,
+    onMoveGroup: openMoveGroup,
+    onUpdateMetadata: updateMetadata,
+    onArchive: archiveConversations,
+    onDelete: deleteConversations,
+    onSideTask: startSideTask,
+    onCopyId: copyConversationId,
+  }
+  const railProps = {
+    snapshot,
+    activeWorkspace,
+    panelOpen: conversationPanelOpen,
+    onTogglePanel: () => setConversationPanelOpen((open) => !open),
+    onWorkspace: selectWorkspace,
+    onAdd: () => setWorkspaceCreatorOpen(true),
+    onOpenImport: openImportView,
+    onOpenUsage: openUsageView,
+    onSettings: () => setSettingsOpen(true),
+  }
+
+  return (
+    <div className="desktop-shell">
+      <div className={`desktop-navigation ${conversationPanelOpen ? '' : 'is-collapsed'}`}>
+        <WorkspaceRail {...railProps} />
+        <div className="desktop-sidebar"><Sidebar {...sidebarProps} /></div>
+      </div>
+      <main className="main-panel">
+        {view === 'imports' ? (
+          <DataImportView
+            snapshot={snapshot}
+            detection={detection}
+            detecting={detecting}
+            importing={codexImporting}
+            onBack={() => setView('chat')}
+            onDetect={() => void detectCodex()}
+            onImportAstra={() => void execute(async () => {
+              const result = await window.astraDesktop.importHistory()
+              message.success(`已导入 ${result.imported} 个 Astra 会话，更新 ${result.updated} 个`)
+            })}
+            onImportCodex={() => {
+              setCodexImporting(true)
+              void execute(async () => {
+                const result = await window.astraDesktop.importCodex()
+                message.success(`Codex 快照已导入：新增 ${result.imported}，更新 ${result.updated}，未变化 ${result.unchanged}${result.failed ? `，失败 ${result.failed}` : ''}`)
+                await detectCodex()
+              }).finally(() => setCodexImporting(false))
+            }}
+            onOpenFolder={() => void execute(() => window.astraDesktop.openCodexImport())}
+          />
+        ) : view === 'usage' ? (
+          <UsageDashboard
+            snapshot={snapshot}
+            onBack={() => setView('chat')}
+            onRefresh={() => window.astraDesktop.getSnapshot().then(setSnapshot)}
+            onSelectConversation={(id) => {
+              setView('chat')
+              void execute(() => window.astraDesktop.selectConversation(id))
+            }}
+          />
+        ) : (
+          <>
+        <header className="main-header">
+          <div className="header-title">
+            <Button type="text" icon={<MenuOutlined />} className="mobile-menu" aria-label="打开导航" onClick={() => setNavigationOpen(true)} />
+            <div>
+              <h1>{conversation?.title || '新会话'}</h1>
+              <div className="header-subtitle">
+                <span className={`status-dot ${running ? 'running' : ''}`} />
+                {running ? `Astra 正在工作${queuedMessages.length ? ` · ${queuedMessages.length} 条插话待发送` : ''}` : conversation?.source === 'codex' ? conversation.runtimeId ? 'Codex 已接续' : 'Codex 导入 · 可续聊' : conversation?.resumeUnavailable ? '历史只读 · 无法续聊' : '就绪'}
+                <span className="subtitle-divider">·</span>
+                <span>{activeWorkspace?.name || '未选择项目'}</span>
+              </div>
+            </div>
+          </div>
+          <div className="header-actions">
+            <Tooltip title="内置浏览器"><Button type="text" icon={<GlobalOutlined />} aria-label="打开内置浏览器" aria-pressed={browserOpen} className={browserOpen ? 'active' : ''} onClick={() => setBrowserOpen(true)} /></Tooltip>
+            <Tooltip title="设置（⌘,）"><Button type="text" icon={<SettingOutlined />} aria-label="设置" onClick={() => setSettingsOpen(true)} /></Tooltip>
+          </div>
+        </header>
+
+        {!snapshot.auth.signedIn && (
+          <Alert
+            className="connection-alert"
+            type="warning"
+            showIcon
+            title="Astra 尚未连接"
+            description={snapshot.auth.summary}
+            action={<Button size="small" loading={snapshot.astraVersion === ''} onClick={() => void execute(() => window.astraDesktop.refreshAuth(), '登录状态已刷新')}>重新检查</Button>}
+          />
+        )}
+        {error && <Alert className="error-alert" type="error" showIcon closable={{ onClose: () => setError('') }} title="操作失败" description={error} />}
+        {conversation && conversation.source !== 'codex' && conversation.resumeUnavailable && (
+          <Alert
+            className="readonly-alert"
+            type="info"
+            showIcon
+            title="Astra 历史可查看，当前无法续聊"
+            description="服务端无法恢复这个历史线程，通常是账号或环境已变化。本地消息仍可查看；发送消息将新建 Astra 会话。"
+            action={<Button size="small" onClick={newConversation}>用 Astra 新建会话</Button>}
+          />
+        )}
+
+        <div className="chat-scroll" ref={scrollRef}>
+          {conversation && conversation.messages.length > 0 ? (
+            <div className="message-list">
+              {conversation.messages.map((item) => item.role === 'user' && item.status === 'queued' ? (
+                <QueuedMessageView
+                  key={item.id}
+                  message={item}
+                  onEdit={() => openQueuedEdit(conversation.id, item)}
+                  onCopy={() => void execute(() => navigator.clipboard.writeText(item.text), '插话已复制')}
+                  onCancel={() => cancelQueuedMessage(conversation.id, item.id)}
+                />
+              ) : <MessageView key={item.id} message={item} />)}
+              {approval && <ApprovalCard approval={approval} busy={approvalBusy} onRespond={(decision) => {
+                setApprovalBusy(true)
+                void execute(async () => {
+                  await window.astraDesktop.respondApproval(approval.id, decision)
+                }).finally(() => setApprovalBusy(false))
+              }} />}
+            </div>
+          ) : (
+            <div className="welcome-state">
+              <div className="welcome-mark"><AstraMark size={42} /></div>
+              <h2>今天想完成什么？</h2>
+              <p>Astra 可以在 <strong>{activeWorkspace?.name || '你的项目'}</strong> 中阅读代码、执行工具并完成任务。</p>
+              <div className="suggestion-grid">
+                <button type="button" onClick={() => { setDraft('梳理这个项目的结构，告诉我从哪里开始看'); void inputRef.current?.focus() }}>
+                  <CodeOutlined /><span><strong>理解项目</strong><small>梳理结构、依赖和入口</small></span>
+                </button>
+                <button type="button" onClick={() => { setDraft('检查当前 Git 改动，找出潜在问题并给出修改建议'); void inputRef.current?.focus() }}>
+                  <CopyOutlined /><span><strong>审阅改动</strong><small>检查 diff、边界和风险</small></span>
+                </button>
+                <button type="button" onClick={() => { setDraft('为这个项目制定一个可执行的小步改进计划'); void inputRef.current?.focus() }}>
+                  <ThunderboltOutlined /><span><strong>制定计划</strong><small>拆分任务和验证步骤</small></span>
+                </button>
+              </div>
+              <div className="welcome-hint"><KeyOutlined /> Enter 发送 · Shift + Enter 换行 · 支持粘贴图片与拖拽文件 · ⌘N 新建会话</div>
+            </div>
+          )}
+        </div>
+
+        <div className="composer-area">
+          {queuedMessages.length > 0 && !running && (
+            <div className="queued-pending-bar">
+              <ClockCircleOutlined />
+              <span>{queuedMessages.length} 条插话等待发送</span>
+              <Button size="small" type="primary" onClick={() => flushQueuedMessages(conversation!.id)}>立即发送</Button>
+            </div>
+          )}
+          <div className={`composer ${running ? 'is-running' : ''}`}>
+            {pendingFiles.length > 0 && (
+              <div className="attachment-preview" aria-label="待发送文件">
+                {pendingFiles.map((file, index) => {
+                  const kind = classifyFile(file.name, file.mimeType)?.kind
+                  return (
+                    <figure key={`${file.name}-${index}`} className={kind === 'image' ? 'is-image' : 'is-file'} title={file.name}>
+                      {kind === 'image' ? <img src={file.dataUrl} alt={file.name} /> : (
+                        <div className="file-preview-copy"><FileTextOutlined /><span>{file.name}</span><small>{formatFileSize(file.size)}</small></div>
+                      )}
+                      <Button type="text" size="small" danger icon={<CloseOutlined />} aria-label={`移除文件 ${file.name}`} onClick={() => setPendingFiles((current) => current.filter((_item, itemIndex) => itemIndex !== index))} />
+                    </figure>
+                  )
+                })}
+              </div>
+            )}
+            <Input.TextArea
+              ref={inputRef}
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              onPaste={(event) => {
+                const files = Array.from(event.clipboardData.files)
+                if (files.some((file) => file.type.startsWith('image/'))) {
+                  event.preventDefault()
+                  void addFiles(files)
+                }
+              }}
+              onDrop={(event) => {
+                const files = Array.from(event.dataTransfer.files)
+                if (files.length > 0) {
+                  event.preventDefault()
+                  void addFiles(files)
+                }
+              }}
+              onPressEnter={(event) => {
+                if (!event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault()
+                  void submit()
+                }
+              }}
+              placeholder={running ? '输入插话，当前任务完成后自动发送…' : conversation && conversation.source !== 'codex' && conversation.resumeUnavailable ? '发送消息将新建 Astra 会话…' : `给 ${activeWorkspace?.name || 'Astra'} 发送消息，可粘贴图片或拖拽文件…`}
+              autoSize={{ minRows: 2, maxRows: 7 }}
+              aria-label="消息输入"
+              className="composer-input"
+            />
+            <input
+              ref={fileInputRef}
+              className="attachment-file-input"
+              type="file"
+              accept={FILE_ACCEPT}
+              multiple
+              onChange={(event) => {
+                void addFiles(Array.from(event.target.files || []))
+                event.target.value = ''
+              }}
+            />
+            <div className="composer-toolbar">
+              <div className="composer-tools">
+                <Tooltip title="添加文件（图片也可直接粘贴）"><Button type="text" size="small" icon={<UploadOutlined />} aria-label="添加文件" disabled={pendingFiles.length >= MAX_FILE_ATTACHMENTS} onClick={() => fileInputRef.current?.click()} /></Tooltip>
+                <div className="composer-context"><FolderOutlined /><span>{activeWorkspace?.name || '选择项目'}</span></div>
+              </div>
+              <div className="composer-controls">
+                <Tooltip title="权限模式">
+                  <Select
+                    size="small"
+                    value={snapshot.settings.permissionMode}
+                    disabled={running}
+                    options={VISIBLE_PERMISSION_MODES.map((mode) => ({ value: mode, label: permissionLabels[mode] }))}
+                    onChange={(permissionMode: PermissionMode) => void execute(() => window.astraDesktop.updateSettings({ permissionMode }))}
+                    aria-label="权限模式"
+                    className="permission-select"
+                  />
+                </Tooltip>
+                <Select
+                  size="small"
+                  value={snapshot.settings.model}
+                  disabled={running || snapshot.models.length === 0}
+                  loading={snapshot.models.length === 0}
+                  options={snapshot.models.map((model) => ({ value: model.name, label: model.name }))}
+                  onChange={(model: string) => void execute(() => window.astraDesktop.updateSettings({ model }))}
+                  aria-label="模型"
+                  className="model-select"
+                />
+                {running && (
+                  <Tooltip title="停止当前任务，排队插话会保留">
+                    <Button danger icon={<StopOutlined />} aria-label="停止当前任务" className="composer-stop" onClick={() => void execute(() => window.astraDesktop.interrupt())} />
+                  </Tooltip>
+                )}
+                <Tooltip title={running ? '发送插话' : '发送消息'}>
+                  <Button type="primary" icon={<ArrowUpOutlined />} loading={sending} disabled={!draft.trim() && pendingFiles.length === 0} onClick={() => void submit()} aria-label="发送消息" className={running ? 'composer-send is-interjection' : 'composer-send'} />
+                </Tooltip>
+              </div>
+            </div>
+          </div>
+          <div className="composer-disclaimer">Astra 可能会犯错，请检查重要文件和命令。</div>
+        </div>
+          </>
+        )}
+        {browserOpen && view === 'chat' && <BrowserPanel onClose={() => setBrowserOpen(false)} />}
+      </main>
+
+      <Modal
+        title="编辑插话"
+        open={Boolean(queuedEditTarget)}
+        onCancel={() => !metadataBusy && setQueuedEditTarget(null)}
+        onOk={submitQueuedEdit}
+        okText="保存"
+        cancelText="取消"
+        confirmLoading={metadataBusy}
+        destroyOnHidden
+      >
+        <Input.TextArea
+          aria-label="插话内容"
+          value={queuedEditValue}
+          onChange={(event) => setQueuedEditValue(event.target.value)}
+          autoSize={{ minRows: 3, maxRows: 8 }}
+          placeholder="编辑这条插话"
+          autoFocus
+        />
+      </Modal>
+
+      <Modal
+        title="重命名会话"
+        open={Boolean(renameTarget)}
+        onCancel={() => !metadataBusy && setRenameTarget(null)}
+        onOk={submitRename}
+        okText="保存"
+        cancelText="取消"
+        confirmLoading={metadataBusy}
+        destroyOnHidden
+      >
+        <Input
+          aria-label="会话名称"
+          value={renameValue}
+          onChange={(event) => setRenameValue(event.target.value)}
+          onPressEnter={submitRename}
+          maxLength={120}
+          placeholder="输入会话名称"
+          autoFocus
+        />
+      </Modal>
+
+      <Modal
+        title="移动到分组"
+        open={Boolean(groupTarget)}
+        onCancel={() => !metadataBusy && setGroupTarget(null)}
+        onOk={submitGroup}
+        okText="保存"
+        cancelText="取消"
+        confirmLoading={metadataBusy}
+        destroyOnHidden
+      >
+        <Input
+          aria-label="分组名称"
+          value={groupValue}
+          onChange={(event) => setGroupValue(event.target.value)}
+          onPressEnter={submitGroup}
+          maxLength={40}
+          placeholder="输入分组名称，留空则取消分组"
+          autoFocus
+        />
+        {existingGroups.length > 0 && (
+          <div className="conversation-group-options" aria-label="已有分组">
+            {existingGroups.map((name) => <Button key={name} size="small" onClick={() => setGroupValue(name)}>{name}</Button>)}
+          </div>
+        )}
+      </Modal>
+
+      <Drawer title="导航" open={navigationOpen} onClose={() => setNavigationOpen(false)} placement="left" size={360} className="navigation-drawer">
+        <div className="drawer-navigation">
+          <WorkspaceRail {...railProps} />
+          <Sidebar {...sidebarProps} onClose={() => setNavigationOpen(false)} />
+        </div>
+      </Drawer>
+
+      <Drawer title="添加工作区" open={workspaceCreatorOpen} onClose={() => !creatingWorkspace && setWorkspaceCreatorOpen(false)} size={420}>
+        <div className="settings-content">
+          <section className="settings-section">
+            <h3>添加已有目录</h3>
+            <Button icon={<FolderOpenOutlined />} onClick={addWorkspace}>选择项目文件夹</Button>
+            <p className="settings-help">只读取你选择的目录，不会移动或修改其他应用的项目文件。</p>
+          </section>
+          <section className="settings-section">
+            <h3>新建工作区</h3>
+            <Input
+              aria-label="新工作区名称"
+              placeholder="例如：my-miniprogram"
+              maxLength={64}
+              value={workspaceName}
+              onChange={(event) => setWorkspaceName(event.target.value)}
+              onPressEnter={createWorkspace}
+              disabled={creatingWorkspace}
+            />
+            <Button type="primary" icon={<PlusOutlined />} loading={creatingWorkspace} disabled={!workspaceName.trim()} onClick={createWorkspace} className="workspace-create-button">
+              创建工作区
+            </Button>
+            <p className="settings-help">目录创建在 Astra Desktop 自己的数据目录下，不会写入 Codex 或其他应用的路径。</p>
+          </section>
+        </div>
+      </Drawer>
+
+      <Drawer title="工作台设置" open={settingsOpen} onClose={() => setSettingsOpen(false)} size={420}>
+        <div className="settings-content">
+          <section className="settings-section">
+            <h3>数据导入</h3>
+            <Button icon={<ImportOutlined />} onClick={() => { setSettingsOpen(false); openImportView() }}>打开数据导入</Button>
+            <p className="settings-help">从 Astra CLI 或 Codex 手动导入快照，不自动同步、不回写来源应用。</p>
+          </section>
+          <section className="settings-section">
+            <h3>用量统计</h3>
+            <Button icon={<BarChartOutlined />} onClick={() => { setSettingsOpen(false); openUsageView() }}>打开 Token 用量</Button>
+            <p className="settings-help">查看本地会话的输入、输出 Token、趋势和模型分布，不代表账户 Credits 额度。</p>
+          </section>
+          <section className="settings-section">
+            <h3>连接</h3>
+            <div className="connection-status"><span className={`account-dot ${snapshot.auth.signedIn ? 'online' : ''}`} /><div><strong>{snapshot.auth.signedIn ? '已登录 MOI' : '未登录'}</strong><p>{snapshot.auth.summary}</p></div></div>
+            <Button icon={<ReloadOutlined />} onClick={() => void execute(() => window.astraDesktop.refreshAuth(), '登录状态已刷新')}>刷新登录状态</Button>
+            <div className="settings-meta">Astra CLI {snapshot.astraVersion || '未检测到'}<br /><span>{snapshot.astraPath}</span></div>
+          </section>
+          <section className="settings-section">
+            <h3>默认模型</h3>
+            <Select
+              value={snapshot.settings.model}
+              disabled={running}
+              options={snapshot.models.map((model) => ({ value: model.name, label: model.name }))}
+              onChange={(model: string) => void execute(() => window.astraDesktop.updateSettings({ model }))}
+            />
+            <p className="settings-help">{snapshot.models.find((model) => model.name === snapshot.settings.model)?.description || '模型由本机 Astra CLI 提供。'}</p>
+          </section>
+          <section className="settings-section">
+            <h3>工具权限</h3>
+            <Select
+              value={snapshot.settings.permissionMode}
+              disabled={running}
+              options={VISIBLE_PERMISSION_MODES.map((mode) => ({ value: mode, label: `${permissionLabels[mode]} · ${mode}` }))}
+              onChange={(permissionMode: PermissionMode) => void execute(() => window.astraDesktop.updateSettings({ permissionMode }))}
+            />
+            <p className="settings-help">{permissionDescriptions[snapshot.settings.permissionMode]}</p>
+            {snapshot.settings.permissionMode === 'bypass' && <Alert type="warning" showIcon title="此模式会跳过工具审批" description="Astra 仍会执行安全硬限制，但请只对可信任务使用。" />}
+          </section>
+          <section className="settings-section">
+            <h3>项目目录</h3>
+            <div className="settings-workspaces">
+              {snapshot.workspaces.map((workspace) => (
+                <div key={workspace.id} className={`settings-workspace ${workspace.id === activeWorkspace?.id ? 'active' : ''}`}>
+                  <FolderOutlined />
+                  <button type="button" onClick={() => { void execute(() => window.astraDesktop.activateWorkspace(workspace.id)); setSettingsOpen(false) }}>
+                    <strong>{workspace.name}</strong><span>{workspace.path}</span>
+                  </button>
+                  {workspace.id === activeWorkspace?.id ? <CheckCircleFilled /> : <Tooltip title="移除项目"><Button type="text" size="small" danger icon={<DeleteOutlined />} aria-label={`移除项目 ${workspace.name}`} onClick={() => void execute(() => window.astraDesktop.removeWorkspace(workspace.id))} /></Tooltip>}
+                </div>
+              ))}
+            </div>
+            <div className="settings-button-row">
+              <Button icon={<FolderOpenOutlined />} onClick={() => void execute(() => window.astraDesktop.openWorkspace())}>在 Finder 中打开</Button>
+              <Button icon={<PlusOutlined />} onClick={addWorkspace}>添加项目</Button>
+              <Button icon={<PlusOutlined />} onClick={() => { setSettingsOpen(false); setWorkspaceCreatorOpen(true) }}>新建工作区</Button>
+            </div>
+          </section>
+          <section className="settings-section">
+            <h3>外部应用与自动化</h3>
+            <div className="capability-list">
+              <div><span>Shell 与文件编辑</span><strong className="capability-yes">已支持</strong></div>
+              <div><span>内置浏览器</span><strong>人工导航 · 模型控制未开放</strong></div>
+              <div><span>通用 macOS GUI 自动化</span><strong>未提供</strong></div>
+              <div><span>微信开发者工具 CLI</span><strong className={externalCapabilities?.wechatCli ? 'capability-yes' : ''}>{externalLoading ? '检测中…' : externalCapabilities?.wechatCli ? '已检测到' : '未检测到'}</strong></div>
+              <div><span>微信开发者工具 MCP</span><strong className={externalCapabilities?.wechatMcp ? 'capability-yes' : ''}>{externalLoading ? '检测中…' : externalCapabilities?.wechatMcp ? '已配置' : '未配置'}</strong></div>
+            </div>
+            <p className="settings-help">Astra 没有原生桌面鼠标/键盘控制。微信开发者工具通过官方 MCP 接入后，可在对话中编译、刷新、截图、点击、输入、预览和上传。</p>
+            <div className="mcp-server-list">
+              {(externalCapabilities?.mcpServers || []).map((server) => (
+                <div className="mcp-server-row" key={`${server.scope}:${server.name}`}>
+                  <div><strong>{server.name}</strong><span>{server.scope === 'user' ? '用户级' : '项目级'} · {server.transport}</span></div>
+                  <Button size="small" loading={mcpBusy === `${server.scope}:${server.name}`} onClick={() => void execute(async () => {
+                    setMcpBusy(`${server.scope}:${server.name}`)
+                    setMcpTestResult(null)
+                    try { setMcpTestResult(await window.astraDesktop.testMcpServer(server.name, server.scope)) }
+                    finally { setMcpBusy('') }
+                  })}>测试</Button>
+                  <Tooltip title="移除 MCP"><Button size="small" danger type="text" aria-label={`移除 MCP ${server.name}`} onClick={() => void execute(async () => {
+                    setExternalCapabilities(await window.astraDesktop.removeMcpServer(server.name, server.scope))
+                    setMcpTestResult(null)
+                  })}>移除</Button></Tooltip>
+                </div>
+              ))}
+              {externalCapabilities && externalCapabilities.mcpServers.length === 0 && <p className="settings-help">暂无 MCP 连接器。</p>}
+            </div>
+            {mcpTestResult && <Alert className="mcp-test-result" type={mcpTestResult.ok ? 'success' : 'error'} showIcon title={mcpTestResult.ok ? 'MCP 连接成功' : 'MCP 连接失败'} description={mcpTestResult.detail} />}
+            <div className="wechat-mcp-form">
+              <Input.Password
+                aria-label="微信开发者工具 MCP Token"
+                placeholder="从微信开发者工具 设置 → 安全 复制 MCP Token"
+                value={wechatToken}
+                onChange={(event) => setWechatToken(event.target.value)}
+                onPressEnter={() => void execute(async () => {
+                  setConfiguringWechat(true)
+                  try {
+                    setExternalCapabilities(await window.astraDesktop.configureWechatMcp(wechatToken))
+                    setWechatToken('')
+                    message.success('微信开发者工具 MCP 已配置，新建对话后生效')
+                  } finally {
+                    setConfiguringWechat(false)
+                  }
+                })}
+              />
+              <Button type="primary" loading={configuringWechat} disabled={!wechatToken.trim()} onClick={() => void execute(async () => {
+                setConfiguringWechat(true)
+                try {
+                  setExternalCapabilities(await window.astraDesktop.configureWechatMcp(wechatToken))
+                  setWechatToken('')
+                  message.success('微信开发者工具 MCP 已配置，新建对话后生效')
+                } finally {
+                  setConfiguringWechat(false)
+                }
+              })}>配置微信 MCP</Button>
+            </div>
+            <p className="settings-help">Token 只保存在本机 macOS 钥匙串中，不会写入项目、日志或 Codex 配置。配置修改在下一次新建对话时加载。</p>
+          </section>
+        </div>
+      </Drawer>
+    </div>
+  )
+}
+
+export default function App() {
+  return (
+    <ConfigProvider locale={zhCN} theme={theme}>
+      <AntApp><WorkspaceApp /></AntApp>
+    </ConfigProvider>
+  )
+}

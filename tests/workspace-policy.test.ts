@@ -1,0 +1,95 @@
+import { describe, expect, it } from 'vitest'
+import type { Conversation, DesktopSnapshot, Workspace } from '@shared/types'
+import { applyWorkspacePolicy, DESKTOP_WORKSPACES, isAllowedWorkspacePath, workspaceDefinition } from '../src/main/workspace-policy'
+
+function workspace(id: string, name: string, directory = name): Workspace {
+  return { id, name, path: `/Projects/${directory}`, available: true }
+}
+
+function conversation(id: string, workspaceId: string): Conversation {
+  return {
+    id,
+    workspaceId,
+    title: id,
+    model: 'test',
+    messages: [],
+    createdAt: '2026-11-26T00:00:00.000Z',
+    updatedAt: '2026-11-26T00:00:00.000Z',
+  }
+}
+
+describe('workspace policy', () => {
+  it('keeps only the seven named workspaces in display order', () => {
+    const workspaces = [
+      workspace('unused', 'unused'),
+      workspace('ata', 'A to A'),
+      workspace('mywork', 'mywork', 'mywork'),
+      workspace('sci', 'sci'),
+      workspace('matrix', 'matirxflow'),
+      workspace('cocos', 'cocos dashboard'),
+      workspace('auto', 'autotest'),
+      workspace('bot', 'OpenMausBot test'),
+    ]
+    const conversations = workspaces.map((item) => conversation(`conversation-${item.id}`, item.id))
+    const result = applyWorkspacePolicy({
+      workspaces,
+      conversations,
+      settings: {
+        model: 'test',
+        permissionMode: 'prompt',
+        activeWorkspaceId: 'unused',
+        activeConversationId: 'conversation-unused',
+      },
+    })
+
+    expect(result.workspaces.map((item) => item.name)).toEqual(DESKTOP_WORKSPACES.map((item) => item.name))
+    expect(result.workspaces.find((item) => item.id === 'mywork')?.name).toBe('myyyywork')
+    expect(result.conversations).toHaveLength(7)
+    expect(result.archivedWorkspaces.map((item) => item.id)).toEqual(['unused'])
+    expect(result.archivedConversations.map((item) => item.id)).toEqual(['conversation-unused'])
+    expect(result.settings.activeWorkspaceId).toBe('matrix')
+    expect(result.settings.activeConversationId).toBeNull()
+  })
+
+  it('matches workspace directories without allowing unrelated paths', () => {
+    expect(isAllowedWorkspacePath('/Users/test/Documents/ChatGPT/mywork')).toBe(true)
+    expect(isAllowedWorkspacePath('/Users/test/Documents/ChatGPT/myyywork-backup')).toBe(false)
+    expect(isAllowedWorkspacePath('/Users/test/Documents/ChatGPT/other')).toBe(false)
+  })
+
+  it('derives portable names for arbitrary project directories', () => {
+    expect(workspaceDefinition('/Volumes/Projects/my-agent-app')).toEqual({ name: 'my-agent-app', directory: 'my-agent-app' })
+    expect(isAllowedWorkspacePath('/Volumes/Projects/my-agent-app')).toBe(false)
+  })
+
+  it('preserves a valid active workspace and conversation', () => {
+    const settings: DesktopSnapshot['settings'] = {
+      model: 'test',
+      permissionMode: 'prompt',
+      activeWorkspaceId: 'ata',
+      activeConversationId: 'conversation-ata',
+    }
+    const result = applyWorkspacePolicy({
+      workspaces: [workspace('ata', 'A to A')],
+      conversations: [conversation('conversation-ata', 'ata')],
+      settings,
+    })
+
+    expect(result.changed).toBe(false)
+    expect(result.settings).toEqual(settings)
+  })
+
+  it('keeps app-managed workspaces alongside the seven named workspaces', () => {
+    const managed = { ...workspace('managed', 'my-miniprogram'), managed: true }
+    const result = applyWorkspacePolicy({
+      workspaces: [workspace('matrix', 'matirxflow'), managed],
+      conversations: [conversation('conversation-managed', 'managed')],
+      settings: {
+        model: 'test', permissionMode: 'prompt', activeWorkspaceId: 'managed', activeConversationId: 'conversation-managed',
+      },
+    })
+    expect(result.workspaces.map((item) => item.name)).toEqual(['matirxflow', 'my-miniprogram'])
+    expect(result.archivedWorkspaces).toEqual([])
+    expect(result.settings.activeWorkspaceId).toBe('managed')
+  })
+})

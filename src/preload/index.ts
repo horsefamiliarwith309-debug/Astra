@@ -1,0 +1,58 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import type { DesktopApi } from '@shared/types'
+
+const api: DesktopApi = {
+  getSnapshot: () => ipcRenderer.invoke('astra:getSnapshot'),
+  chooseWorkspace: () => ipcRenderer.invoke('astra:chooseWorkspace'),
+  addWorkspace: (path) => ipcRenderer.invoke('astra:addWorkspace', path),
+  createWorkspace: (name) => ipcRenderer.invoke('astra:createWorkspace', name),
+  getExternalCapabilities: () => ipcRenderer.invoke('astra:getExternalCapabilities'),
+  configureWechatMcp: (token) => ipcRenderer.invoke('astra:configureWechatMcp', token),
+  testMcpServer: (name, scope) => ipcRenderer.invoke('astra:testMcpServer', name, scope),
+  removeMcpServer: (name, scope) => ipcRenderer.invoke('astra:removeMcpServer', name, scope),
+  removeWorkspace: (id) => ipcRenderer.invoke('astra:removeWorkspace', id),
+  activateWorkspace: (id) => ipcRenderer.invoke('astra:activateWorkspace', id),
+  updateSettings: (input) => ipcRenderer.invoke('astra:updateSettings', input),
+  newConversation: () => ipcRenderer.invoke('astra:newConversation'),
+  importHistory: () => ipcRenderer.invoke('astra:importHistory'),
+  importCodex: () => ipcRenderer.invoke('astra:importCodex'),
+  detectCodex: () => ipcRenderer.invoke('astra:detectCodex'),
+  openCodexImport: () => ipcRenderer.invoke('astra:openCodexImport'),
+  selectConversation: (id) => ipcRenderer.invoke('astra:selectConversation', id),
+  updateConversationMetadata: (ids, patch) => ipcRenderer.invoke('astra:updateConversationMetadata', ids, patch),
+  deleteConversations: (ids) => ipcRenderer.invoke('astra:deleteConversations', ids),
+  deleteConversation: (id) => ipcRenderer.invoke('astra:deleteConversation', id),
+  startSideTask: (id) => ipcRenderer.invoke('astra:startSideTask', id),
+  sendMessage: (text, files) => ipcRenderer.invoke('astra:sendMessage', text, files),
+  updateQueuedMessage: (conversationId, messageId, text) => ipcRenderer.invoke('astra:updateQueuedMessage', conversationId, messageId, text),
+  cancelQueuedMessage: (conversationId, messageId) => ipcRenderer.invoke('astra:cancelQueuedMessage', conversationId, messageId),
+  flushQueuedMessages: (conversationId) => ipcRenderer.invoke('astra:flushQueuedMessages', conversationId),
+  interrupt: () => ipcRenderer.invoke('astra:interrupt'),
+  respondApproval: (id, decision) => ipcRenderer.invoke('astra:respondApproval', id, decision),
+  refreshAuth: () => ipcRenderer.invoke('astra:refreshAuth'),
+  openWorkspace: () => ipcRenderer.invoke('astra:openWorkspace'),
+  openAttachment: (path) => ipcRenderer.invoke('astra:openAttachment', path),
+  browser: {
+    open: (url) => ipcRenderer.invoke('astra:browser.open', url),
+    close: () => ipcRenderer.invoke('astra:browser.close'),
+    navigate: (url) => ipcRenderer.invoke('astra:browser.navigate', url),
+    back: () => ipcRenderer.invoke('astra:browser.back'),
+    forward: () => ipcRenderer.invoke('astra:browser.forward'),
+    reload: () => ipcRenderer.invoke('astra:browser.reload'),
+    stop: () => ipcRenderer.invoke('astra:browser.stop'),
+    resize: (bounds) => ipcRenderer.invoke('astra:browser.resize', bounds),
+  },
+  onEvent: (listener) => subscribe('astra:event', listener),
+  onRunningChange: (listener) => subscribe('astra:running', listener),
+  onApproval: (listener) => subscribe('astra:approval', listener),
+  onSnapshot: (listener) => subscribe('astra:snapshot', listener),
+  onBrowserState: (listener) => subscribe('astra:browserState', listener),
+}
+
+function subscribe<T>(channel: string, listener: (value: T) => void): () => void {
+  const handler = (_event: Electron.IpcRendererEvent, value: T) => listener(value)
+  ipcRenderer.on(channel, handler)
+  return () => ipcRenderer.removeListener(channel, handler)
+}
+
+contextBridge.exposeInMainWorld('astraDesktop', api)

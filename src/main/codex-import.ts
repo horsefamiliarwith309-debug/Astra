@@ -1,0 +1,722 @@
+import { app } from 'electron'
+import { createReadStream } from 'node:fs'
+import { access, copyFile, lstat, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { createInterface } from 'node:readline'
+import { DatabaseSync } from 'node:sqlite'
+import TOML from '@iarna/toml'
+import type { ChatMessage, CodexDetection, CodexImportResult, CodexImportSummary, Conversation, Workspace } from '@shared/types'
+import { parseCodexJournal } from './codex-journal'
+import { isAllowedWorkspacePath, selectDesktopWorkspaces, workspaceDefinition } from './workspace-policy'
+
+interface CodexThread {
+  id: string
+  title: string
+  cwd: string
+  model: string
+  createdAt: string
+  updatedAt: string
+  rolloutPath: string
+  firstUserMessage: string
+  preview: string
+}
+
+interface ConversationSnapshot {
+  source: 'codex'
+  sourceId: string
+  workspacePath: string
+  title: string
+  model: string
+  createdAt: string
+  updatedAt: string
+  messages: ChatMessage[]
+  metadataOnly?: boolean
+}
+
+interface SnapshotIndexEntry {
+  id: string
+  workspacePath: string
+  title: string
+  model: string
+  createdAt: string
+  updatedAt: string
+  snapshotPath: string
+  metadataOnly: boolean
+  continued?: boolean
+  astraSnapshotPath?: string
+  runtimeId?: string
+  contextSeeded?: boolean
+}
+
+interface ImportManifest {
+  version: 1
+  importedAt: string
+  threads: Record<string, { size: number; mtimeMs: number; missing?: boolean }>
+}
+
+interface ImportCounts {
+  automations: number
+  memories: number
+  skills: number
+  mcpServers: number
+  plugins: number
+}
+
+export function codexImportRoot(): string {
+  return path.join(app.getPath('userData'), 'imports', 'codex')
+}
+
+export function isCodexImportConversationPath(filePath: string): boolean {
+  const root = path.join(codexImportRoot(), 'conversations')
+  const resolved = path.resolve(filePath)
+  return path.dirname(resolved) === root && isInside(root, resolved)
+}
+
+async function withCodexDatabase<T>(sourcePath: string, read: (database: DatabaseSync) => T): Promise<T> {
+  const directory = path.join(app.getPath('userData'), 'tmp', 'codex-sqlite', crypto.randomUUID())
+  const databasePath = path.join(directory, path.basename(sourcePath))
+  await mkdir(directory, { recursive: true })
+  try {
+    await copyFile(sourcePath, databasePath)
+    const walPath = `${sourcePath}-wal`
+    if (await fileExists(walPath)) await copyFile(walPath, `${databasePath}-wal`)
+    const database = new DatabaseSync(databasePath, { readOnly: true })
+    try {
+      return read(database)
+    } finally {
+      database.close()
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+}
+
+export function isArchivedCodexRollout(codexHome: string, rolloutPath: string): boolean {
+  return isInside(path.join(codexHome, 'archived_sessions'), path.resolve(codexHome, rolloutPath))
+}
+
+async function readActiveCodexThreadIds(codexHome: string): Promise<Set<string> | null> {
+  try {
+    return await withCodexDatabase(path.join(codexHome, 'state_5.sqlite'), (database) => {
+      const rows = database.prepare('select id, rollout_path from threads').all() as unknown as Array<{ id: unknown; rollout_path: unknown }>
+      return new Set(rows.flatMap((row) => {
+        const id = stringValue(row.id)
+        const rolloutPath = stringValue(row.rollout_path)
+        return id && rolloutPath && !isArchivedCodexRollout(codexHome, rolloutPath) ? [id] : []
+      }))
+    })
+  } catch {
+    return null
+  }
+}
+
+export async function syncActiveCodexThreadIds(): Promise<void> {
+  const codexHome = path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'))
+  const activeIds = await readActiveCodexThreadIds(codexHome)
+  if (!activeIds) return
+  await writeJson(path.join(codexImportRoot(), 'active-threads.json'), [...activeIds].sort())
+}
+
+export async function detectCodexResources(restrictWorkspaces = true): Promise<CodexDetection> {
+  const codexHome = path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'))
+  const empty: CodexDetection = {
+    available: false,
+    conversations: 0,
+    allowedConversations: 0,
+    fullConversations: 0,
+    metadataOnlyConversations: 0,
+    workspaces: 0,
+    allowedWorkspaces: 0,
+    automations: 0,
+    memories: 0,
+    skills: 0,
+    mcpServers: 0,
+    plugins: 0,
+    unavailableWorkspaces: 0,
+  }
+  if (!await fileExists(path.join(codexHome, 'state_5.sqlite'))) return empty
+  let conversations = 0
+  let allowedConversations = 0
+  let workspacePaths: string[] = []
+  let rolloutPaths: string[] = []
+  await withCodexDatabase(path.join(codexHome, 'state_5.sqlite'), (database) => {
+    const rows = database.prepare('select cwd, rollout_path from threads').all() as unknown as Array<{ cwd: unknown; rollout_path: unknown }>
+    const activeRows = rows.filter((row) => {
+      const rolloutPath = stringValue(row.rollout_path)
+      return !rolloutPath || !isArchivedCodexRollout(codexHome, rolloutPath)
+    })
+    const cwds = activeRows.map((row) => stringValue(row.cwd)).filter((value): value is string => Boolean(value))
+    conversations = activeRows.length
+    allowedConversations = restrictWorkspaces ? cwds.filter(isAllowedWorkspacePath).length : cwds.length
+    workspacePaths = [...new Set(cwds.map((value) => path.resolve(value)))]
+    rolloutPaths = activeRows
+      .map((row) => stringValue(row.rollout_path))
+      .filter((value): value is string => Boolean(value))
+      .map((value) => path.resolve(codexHome, value))
+  })
+
+  const automations = (await readdir(path.join(codexHome, 'automations'), { withFileTypes: true }).catch(() => []))
+    .filter((entry) => entry.isDirectory())
+  const automationCount = await Promise.all(automations.map(async (entry) => (
+    await fileExists(path.join(codexHome, 'automations', entry.name, 'automation.toml')) ? 1 : 0
+  )))
+  const skills = (await readdir(path.join(codexHome, 'skills'), { withFileTypes: true }).catch(() => []))
+    .filter((entry) => entry.isDirectory())
+  const skillCount = await Promise.all(skills.map(async (entry) => (
+    await fileExists(path.join(codexHome, 'skills', entry.name, 'SKILL.md')) ? 1 : 0
+  )))
+  let memories = 0
+  if (await fileExists(path.join(codexHome, 'memories_1.sqlite'))) {
+    memories = await withCodexDatabase(path.join(codexHome, 'memories_1.sqlite'), (database) => (
+      numberValue(database.prepare('select count(*) as count from stage1_outputs').get()?.count) || 0
+    ))
+  }
+  let mcpServers = 0
+  let plugins = 0
+  const config = await readFile(path.join(codexHome, 'config.toml'), 'utf8').catch(() => '')
+  if (config) {
+    const parsed = TOML.parse(config) as Record<string, unknown>
+    mcpServers = Object.keys(asRecord(parsed.mcp_servers) || {}).length
+    plugins = Object.keys(asRecord(parsed.plugins) || {}).length
+  }
+  const availability = await Promise.all(workspacePaths.map(isDirectory))
+  const rolloutAvailability = await Promise.all(rolloutPaths.map(fileExists))
+  const fullConversations = rolloutAvailability.filter(Boolean).length
+  return {
+    available: true,
+    conversations,
+    allowedConversations,
+    fullConversations,
+    metadataOnlyConversations: Math.max(0, conversations - fullConversations),
+    workspaces: workspacePaths.length,
+    allowedWorkspaces: restrictWorkspaces ? workspacePaths.filter(isAllowedWorkspacePath).length : workspacePaths.length,
+    automations: automationCount.reduce<number>((total, value) => total + value, 0),
+    memories,
+    skills: skillCount.reduce<number>((total, value) => total + value, 0),
+    mcpServers,
+    plugins,
+    unavailableWorkspaces: workspacePaths.filter((workspacePath, index) => (!restrictWorkspaces || isAllowedWorkspacePath(workspacePath)) && !availability[index]).length,
+  }
+}
+
+export async function importCodexSnapshot(
+  data: { workspaces: Workspace[]; conversations: Conversation[]; codexImport: CodexImportSummary | null; restrictWorkspaces?: boolean; deletedConversationIds?: string[] },
+  save: () => Promise<void>,
+): Promise<CodexImportResult> {
+  const codexHome = path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'))
+  const snapshotRoot = codexImportRoot()
+  await mkdir(snapshotRoot, { recursive: true })
+  const restrictWorkspaces = data.restrictWorkspaces !== false
+  const deletedIds = new Set(data.deletedConversationIds || [])
+  const threads = (await readCodexThreads(codexHome)).filter((thread) => (
+    !deletedIds.has(`codex:${thread.id}`)
+    && (!restrictWorkspaces || isAllowedWorkspacePath(thread.cwd))
+  ))
+  const activeIds = new Set(threads.map((thread) => thread.id))
+  const manifest = await readManifest(snapshotRoot)
+  const nextManifest: ImportManifest = { version: 1, importedAt: new Date().toISOString(), threads: {} }
+  const workspaceByPath = new Map(data.workspaces.map((workspace) => [workspace.path, workspace]))
+  let imported = 0
+  let updated = 0
+  let unchanged = 0
+  let failed = 0
+  let fullConversations = 0
+  let metadataOnlyConversations = 0
+  let skippedEmpty = 0
+  const metadataOnlyIds = new Set<string>()
+
+  for (const thread of threads) {
+    try {
+      const sourceStat = await stat(thread.rolloutPath).catch(() => null)
+      const previous = manifest.threads[thread.id]
+      const snapshotPath = path.join(snapshotRoot, 'conversations', `${safeId(thread.id)}.json`)
+      const snapshotExists = await fileExists(snapshotPath)
+      const canReuse = snapshotExists && (
+        sourceStat
+          ? previous?.size === sourceStat.size && previous?.mtimeMs === sourceStat.mtimeMs
+          : previous?.missing === true || Boolean(previous)
+      )
+      let snapshot: ConversationSnapshot
+
+      if (canReuse) {
+        snapshot = JSON.parse(await readFile(snapshotPath, 'utf8')) as ConversationSnapshot
+      } else if (sourceStat) {
+        const parsed = await parseCodexJournal(
+          createInterface({ input: createReadStream(thread.rolloutPath, { encoding: 'utf8' }), crlfDelay: Infinity }),
+          thread,
+        )
+        snapshot = {
+          source: 'codex',
+          sourceId: thread.id,
+          workspacePath: thread.cwd,
+          title: parsed.title || thread.title || 'Codex conversation',
+          model: parsed.model || thread.model || 'unknown',
+          createdAt: parsed.createdAt || thread.createdAt,
+          updatedAt: parsed.updatedAt || thread.updatedAt,
+          messages: parsed.messages,
+        }
+        await writeJson(snapshotPath, snapshot)
+      } else {
+        const text = thread.firstUserMessage || thread.preview
+        snapshot = {
+          source: 'codex',
+          sourceId: thread.id,
+          workspacePath: thread.cwd,
+          title: thread.title || text.slice(0, 80) || 'Codex conversation',
+          model: thread.model || 'unknown',
+          createdAt: thread.createdAt,
+          updatedAt: thread.updatedAt,
+          messages: text ? [{
+            id: `${thread.id}-metadata-user`,
+            role: 'user',
+            text,
+            createdAt: thread.createdAt,
+            status: 'completed',
+            tools: [],
+          }] : [],
+          metadataOnly: true,
+        }
+        await writeJson(snapshotPath, snapshot)
+      }
+
+      nextManifest.threads[thread.id] = sourceStat
+        ? { size: sourceStat.size, mtimeMs: sourceStat.mtimeMs }
+        : { size: 0, mtimeMs: 0, missing: true }
+      if (snapshot.messages.length === 0) {
+        skippedEmpty += 1
+        continue
+      }
+      if (snapshot.metadataOnly) {
+        metadataOnlyConversations += 1
+        metadataOnlyIds.add(`codex:${thread.id}`)
+      } else {
+        fullConversations += 1
+      }
+      const workspace = await ensureWorkspace(data.workspaces, workspaceByPath, thread.cwd)
+      const id = `codex:${thread.id}`
+      const existing = data.conversations.find((conversation) => conversation.id === id || conversation.sourcePath === snapshotPath)
+      if (existing) {
+        const continued = Boolean(existing.runtimeId || existing.astraSnapshotPath)
+        existing.workspaceId = workspace.id
+        if (!continued) {
+          existing.title = existing.titleOverride || snapshot.title
+          existing.model = snapshot.model
+          existing.createdAt = snapshot.createdAt
+          existing.updatedAt = snapshot.updatedAt
+          existing.messages = snapshot.messages
+        }
+        existing.source = 'codex'
+        existing.sourcePath = snapshotPath
+        if (canReuse) unchanged += 1
+        else updated += 1
+      } else {
+        data.conversations.unshift({
+          id,
+          workspaceId: workspace.id,
+          title: snapshot.title,
+          model: snapshot.model,
+          messages: snapshot.messages,
+          createdAt: snapshot.createdAt,
+          updatedAt: snapshot.updatedAt,
+          source: 'codex',
+          sourcePath: snapshotPath,
+        })
+        imported += 1
+      }
+    } catch {
+      failed += 1
+    }
+  }
+
+  const resources = await importResources(codexHome, snapshotRoot)
+  if (restrictWorkspaces) data.workspaces = selectDesktopWorkspaces(data.workspaces)
+  const summary: CodexImportSummary = {
+    importedAt: nextManifest.importedAt,
+    conversations: threads.length - failed - skippedEmpty,
+    fullConversations,
+    metadataOnlyConversations,
+    workspaces: workspaceByPath.size,
+    automations: resources.automations,
+    memories: resources.memories,
+    skills: resources.skills,
+    mcpServers: resources.mcpServers,
+    plugins: resources.plugins,
+    unavailableWorkspaces: [...workspaceByPath.values()].filter((workspace) => workspace.available === false).length,
+  }
+  data.codexImport = summary
+  data.conversations.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  await writeJson(path.join(snapshotRoot, 'manifest.json'), nextManifest)
+  await writeJson(path.join(snapshotRoot, 'active-threads.json'), [...activeIds].sort())
+  await writeJson(path.join(snapshotRoot, 'summary.json'), summary)
+  await writeJson(path.join(snapshotRoot, 'conversation-index.json'), data.conversations
+    .filter((conversation) => conversation.source === 'codex' && conversation.sourcePath)
+    .map((conversation) => ({
+      id: conversation.id,
+      workspacePath: data.workspaces.find((workspace) => workspace.id === conversation.workspaceId)?.path || '',
+      title: conversation.title,
+      model: conversation.model,
+      createdAt: conversation.createdAt,
+      updatedAt: conversation.updatedAt,
+      snapshotPath: conversation.sourcePath!,
+      metadataOnly: metadataOnlyIds.has(conversation.id),
+      continued: Boolean(conversation.runtimeId || conversation.astraSnapshotPath),
+      astraSnapshotPath: conversation.astraSnapshotPath,
+      runtimeId: conversation.runtimeId,
+      contextSeeded: conversation.contextSeeded,
+    })))
+  await save()
+  return { ...summary, imported, updated, unchanged, failed }
+}
+
+export async function recoverCodexImportMetadata(
+  data: { workspaces: Workspace[]; conversations: Conversation[]; codexImport: CodexImportSummary | null; restrictWorkspaces?: boolean; deletedConversationIds?: string[] },
+): Promise<boolean> {
+  if (data.codexImport) return false
+  const deletedIds = new Set(data.deletedConversationIds || [])
+  const snapshotRoot = codexImportRoot()
+  let summary: CodexImportSummary | null = null
+  try {
+    summary = JSON.parse(await readFile(path.join(snapshotRoot, 'summary.json'), 'utf8')) as CodexImportSummary
+  } catch {
+    return false
+  }
+  if (!summary) return false
+  let entries: SnapshotIndexEntry[] = []
+  try {
+    entries = JSON.parse(await readFile(path.join(snapshotRoot, 'conversation-index.json'), 'utf8')) as SnapshotIndexEntry[]
+  } catch {
+    const conversationsRoot = path.join(snapshotRoot, 'conversations')
+    for (const entry of await readdir(conversationsRoot, { withFileTypes: true }).catch(() => [])) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue
+      const snapshotPath = path.join(conversationsRoot, entry.name)
+      try {
+        const snapshot = JSON.parse(await readFile(snapshotPath, 'utf8')) as ConversationSnapshot
+        entries.push({
+          id: `codex:${snapshot.sourceId}`,
+          workspacePath: snapshot.workspacePath,
+          title: snapshot.title,
+          model: snapshot.model,
+          createdAt: snapshot.createdAt,
+          updatedAt: snapshot.updatedAt,
+          snapshotPath,
+          metadataOnly: Boolean(snapshot.metadataOnly),
+        })
+      } catch {
+        continue
+      }
+    }
+  }
+  if (!Array.isArray(entries) || entries.length === 0) return false
+  const allowedEntries = entries.filter((entry) => !deletedIds.has(entry.id)
+    && entry.workspacePath
+    && (data.restrictWorkspaces === false || isAllowedWorkspacePath(entry.workspacePath)))
+  if (allowedEntries.length === 0) return false
+  const workspaceByPath = new Map(data.workspaces.map((workspace) => [workspace.path, workspace]))
+  let changed = allowedEntries.length !== entries.length
+  for (const entry of allowedEntries) {
+    if (!entry.id || !entry.workspacePath || !entry.snapshotPath) continue
+    const workspace = await ensureWorkspace(data.workspaces, workspaceByPath, entry.workspacePath)
+    const existing = data.conversations.find((conversation) => conversation.id === entry.id)
+    if (existing) continue
+    data.conversations.unshift({
+      id: entry.id,
+      workspaceId: workspace.id,
+      title: entry.title,
+      model: entry.model,
+      messages: [],
+      createdAt: entry.createdAt,
+      updatedAt: entry.updatedAt,
+      source: 'codex',
+      sourcePath: entry.snapshotPath,
+      astraSnapshotPath: entry.astraSnapshotPath,
+      runtimeId: entry.runtimeId,
+      contextSeeded: entry.contextSeeded,
+    })
+    changed = true
+  }
+  if (!changed) return false
+  data.codexImport = {
+    ...summary,
+    conversations: allowedEntries.length,
+    fullConversations: allowedEntries.filter((entry) => !entry.metadataOnly).length,
+    metadataOnlyConversations: allowedEntries.filter((entry) => entry.metadataOnly).length,
+  }
+  await writeJson(path.join(snapshotRoot, 'conversation-index.json'), allowedEntries)
+  return true
+}
+
+export async function readCodexConversationSnapshot(sourcePath: string): Promise<ConversationSnapshot | null> {
+  const root = codexImportRoot()
+  const relative = path.relative(root, sourcePath)
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null
+  try {
+    const snapshot = JSON.parse(await readFile(sourcePath, 'utf8')) as ConversationSnapshot
+    return snapshot.source === 'codex' && Array.isArray(snapshot.messages) ? snapshot : null
+  } catch {
+    return null
+  }
+}
+
+async function readCodexThreads(codexHome: string): Promise<CodexThread[]> {
+  const databasePath = path.join(codexHome, 'state_5.sqlite')
+  await access(databasePath)
+  return withCodexDatabase(databasePath, (database) => {
+    const rows = database.prepare(`
+      select id, title, cwd, model, created_at, updated_at, rollout_path, first_user_message, preview
+      from threads
+      order by updated_at desc
+    `).all() as unknown as Array<Record<string, unknown>>
+    const threads: CodexThread[] = []
+    for (const row of rows) {
+      const id = stringValue(row.id)
+      const cwd = stringValue(row.cwd)
+      const rolloutPath = stringValue(row.rollout_path)
+      if (!id || !cwd || !rolloutPath) continue
+      const resolvedRollout = path.resolve(codexHome, rolloutPath)
+      if (!isInside(codexHome, resolvedRollout) || isArchivedCodexRollout(codexHome, rolloutPath)) continue
+      threads.push({
+        id,
+        title: stringValue(row.title) || '',
+        cwd: path.resolve(cwd),
+        model: stringValue(row.model) || 'unknown',
+        createdAt: toIso(row.created_at),
+        updatedAt: toIso(row.updated_at),
+        rolloutPath: resolvedRollout,
+        firstUserMessage: stringValue(row.first_user_message) || '',
+        preview: stringValue(row.preview) || '',
+      })
+    }
+    return threads
+  })
+}
+
+async function importResources(codexHome: string, snapshotRoot: string): Promise<ImportCounts> {
+  const counts: ImportCounts = { automations: 0, memories: 0, skills: 0, mcpServers: 0, plugins: 0 }
+  const automationsRoot = path.join(codexHome, 'automations')
+  const automationTarget = path.join(snapshotRoot, 'automations')
+  await rm(automationTarget, { recursive: true, force: true })
+  await mkdir(automationTarget, { recursive: true })
+  for (const entry of await readdir(automationsRoot, { withFileTypes: true }).catch(() => [])) {
+    if (!entry.isDirectory()) continue
+    const source = path.join(automationsRoot, entry.name, 'automation.toml')
+    if (!await fileExists(source)) continue
+    try {
+      const parsed = TOML.parse(await readFile(source, 'utf8')) as Record<string, unknown>
+      await writeJson(path.join(automationTarget, `${safeId(entry.name)}.json`), sanitizeValue(parsed))
+      counts.automations += 1
+    } catch {
+      continue
+    }
+  }
+
+  const skillsSource = path.join(codexHome, 'skills')
+  const skillsTarget = path.join(snapshotRoot, 'skills')
+  await rm(skillsTarget, { recursive: true, force: true })
+  await mkdir(skillsTarget, { recursive: true })
+  await copyTextSnapshot(skillsSource, skillsTarget)
+  counts.skills = await countTopLevelManifests(skillsSource, 'SKILL.md')
+
+  const pluginsSource = path.join(codexHome, 'plugins')
+  const pluginsTarget = path.join(snapshotRoot, 'plugins')
+  await rm(pluginsTarget, { recursive: true, force: true })
+  await mkdir(pluginsTarget, { recursive: true })
+  const cachedPluginCount = await copyTextSnapshot(pluginsSource, pluginsTarget)
+  counts.plugins = cachedPluginCount
+
+  const configPath = path.join(codexHome, 'config.toml')
+  const config = await readFile(configPath, 'utf8').catch(() => '')
+  if (config) {
+    const parsed = TOML.parse(config) as Record<string, unknown>
+    const mcpServers = sanitizeValue(asRecord(parsed.mcp_servers) || {})
+    const plugins = sanitizeValue(asRecord(parsed.plugins) || {})
+    const projects = Object.keys(asRecord(parsed.projects) || {}).map((projectPath) => ({ path: projectPath }))
+    await writeJson(path.join(snapshotRoot, 'mcp-servers.json'), { importedAt: new Date().toISOString(), servers: mcpServers })
+    await writeJson(path.join(snapshotRoot, 'plugin-config.json'), { importedAt: new Date().toISOString(), plugins })
+    await writeJson(path.join(snapshotRoot, 'projects.json'), { importedAt: new Date().toISOString(), projects })
+    counts.mcpServers = Object.keys(asRecord(mcpServers) || {}).length
+    counts.plugins = Object.keys(asRecord(plugins) || {}).length || cachedPluginCount
+  }
+
+  const memoriesPath = path.join(codexHome, 'memories_1.sqlite')
+  if (await fileExists(memoriesPath)) {
+    const memories = await withCodexDatabase(memoriesPath, (database) => {
+      const rows = database.prepare(`
+        select thread_id, raw_memory, rollout_summary, rollout_slug, generated_at, usage_count, last_usage
+        from stage1_outputs
+        order by generated_at desc
+      `).all() as unknown as Array<Record<string, unknown>>
+      return rows.map((row) => ({
+        threadId: stringValue(row.thread_id),
+        memory: sanitizeText(stringValue(row.raw_memory) || ''),
+        summary: sanitizeText(stringValue(row.rollout_summary) || ''),
+        slug: stringValue(row.rollout_slug),
+        generatedAt: numberValue(row.generated_at),
+        usageCount: numberValue(row.usage_count),
+        lastUsage: numberValue(row.last_usage),
+      }))
+    })
+    await writeJson(path.join(snapshotRoot, 'memories.json'), { importedAt: new Date().toISOString(), memories })
+    counts.memories = memories.length
+  }
+  return counts
+}
+
+async function ensureWorkspace(
+  workspaces: Workspace[],
+  workspaceByPath: Map<string, Workspace>,
+  workspacePath: string,
+): Promise<Workspace> {
+  const existing = workspaceByPath.get(workspacePath)
+  const definition = workspaceDefinition(workspacePath)
+  const available = await isDirectory(workspacePath)
+  if (existing) {
+    existing.available = available
+    if (definition) existing.name = definition.name
+    return existing
+  }
+  const workspace: Workspace = {
+    id: crypto.randomUUID(),
+    path: workspacePath,
+    name: definition?.name || path.basename(workspacePath) || workspacePath,
+    available,
+  }
+  workspaces.push(workspace)
+  workspaceByPath.set(workspacePath, workspace)
+  return workspace
+}
+
+async function countTopLevelManifests(root: string, manifestName: string): Promise<number> {
+  const entries = await readdir(root, { withFileTypes: true }).catch(() => [])
+  let count = 0
+  for (const entry of entries) {
+    if (entry.isDirectory() && await fileExists(path.join(root, entry.name, manifestName))) count += 1
+  }
+  return count
+}
+
+async function copyTextSnapshot(sourceRoot: string, targetRoot: string): Promise<number> {
+  let count = 0
+  async function visit(source: string, target: string): Promise<void> {
+    const entries = await readdir(source, { withFileTypes: true }).catch(() => [])
+    for (const entry of entries) {
+      if (entry.name === '.git' || entry.name === 'node_modules' || entry.name === '.env') continue
+      const sourcePath = path.join(source, entry.name)
+      const targetPath = path.join(target, entry.name)
+      const info = await lstat(sourcePath).catch(() => null)
+      if (!info || info.isSymbolicLink()) continue
+      if (info.isDirectory()) {
+        await mkdir(targetPath, { recursive: true })
+        await visit(sourcePath, targetPath)
+      } else if (info.isFile()) {
+        await mkdir(path.dirname(targetPath), { recursive: true })
+        if (isTextFile(entry.name)) {
+          const text = sanitizeText(await readFile(sourcePath, 'utf8'))
+          await writeFile(targetPath, text, 'utf8')
+        } else {
+          const { copyFile } = await import('node:fs/promises')
+          await copyFile(sourcePath, targetPath)
+        }
+        if (entry.name === 'SKILL.md' || entry.name === '.codex-plugin') count += 1
+      }
+    }
+  }
+  await visit(sourceRoot, targetRoot)
+  return count
+}
+
+function sanitizeValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sanitizeValue)
+  const record = asRecord(value)
+  if (!record) return typeof value === 'string' ? sanitizeText(value) : value
+  const result: Record<string, unknown> = {}
+  for (const [key, item] of Object.entries(record)) {
+    const lower = key.toLowerCase()
+    if (lower === 'env' || lower === 'env_vars' || lower.includes('header') || lower.includes('token') || lower.includes('secret') || lower.includes('password') || lower.includes('auth')) {
+      result[key] = redactStructure(item)
+    } else {
+      result[key] = sanitizeValue(item)
+    }
+  }
+  return result
+}
+
+function redactStructure(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(() => '<redacted>')
+  const record = asRecord(value)
+  if (record) return Object.fromEntries(Object.keys(record).map((key) => [key, '<redacted>']))
+  return '<redacted>'
+}
+
+function sanitizeText(text: string): string {
+  return text
+    .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?-----END [^-]*PRIVATE KEY-----/g, '<redacted private key>')
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '<redacted token>')
+    .replace(/\b(?:sk|ghp|gho|ghu|ghs|ghr)-[A-Za-z0-9_-]{16,}\b/g, '<redacted token>')
+    .replace(/\b(password|passwd|token|secret|api[_-]?key)\b\s*[:=]\s*["']?[^\s"',}]+/gi, '$1=<redacted>')
+}
+
+async function readManifest(snapshotRoot: string): Promise<ImportManifest> {
+  try {
+    const manifest = JSON.parse(await readFile(path.join(snapshotRoot, 'manifest.json'), 'utf8')) as ImportManifest
+    return manifest.version === 1 && manifest.threads ? manifest : { version: 1, importedAt: '', threads: {} }
+  } catch {
+    return { version: 1, importedAt: '', threads: {} }
+  }
+}
+
+async function writeJson(filePath: string, value: unknown): Promise<void> {
+  await mkdir(path.dirname(filePath), { recursive: true })
+  const temporary = `${filePath}.tmp`
+  await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, 'utf8')
+  await rename(temporary, filePath)
+}
+
+function isInside(root: string, target: string): boolean {
+  const relative = path.relative(root, target)
+  return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative)
+}
+
+async function fileExists(filePath: string): Promise<boolean> {
+  try {
+    await access(filePath)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function isDirectory(directory: string): Promise<boolean> {
+  try {
+    return (await stat(directory)).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+function isTextFile(name: string): boolean {
+  return /\.(md|txt|json|toml|yaml|yml|js|mjs|cjs|ts|tsx|py|sh|css|html)$/i.test(name) || name.startsWith('.') && !name.includes('.')
+}
+
+function safeId(value: string): string {
+  return value.replace(/[^A-Za-z0-9_-]/g, '_')
+}
+
+function toIso(value: unknown): string {
+  const numeric = numberValue(value)
+  if (numeric === null) return new Date().toISOString()
+  const milliseconds = numeric < 10_000_000_000 ? numeric * 1000 : numeric
+  return new Date(milliseconds).toISOString()
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
+}
+
+function stringValue(value: unknown): string | null {
+  return typeof value === 'string' && value ? value : null
+}
+
+function numberValue(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}

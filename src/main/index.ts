@@ -1,0 +1,1187 @@
+import { app, BrowserWindow, dialog, ipcMain, protocol, shell } from 'electron'
+import { constants } from 'node:fs'
+import { access, mkdir, unlink } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { AstraProcess, turnParams } from './astra-process'
+import { readAuth, readModels, runCli } from './cli'
+import { DesktopStore } from './store'
+import { findAstraJournal, isAstraJournalPath, listAstraJournals, readAstraJournal } from './journal'
+import { codexImportRoot, detectCodexResources, importCodexSnapshot, isCodexImportConversationPath, readCodexConversationSnapshot, recoverCodexImportMetadata, syncActiveCodexThreadIds } from './codex-import'
+import { isAstraConversationPath, readAstraConversationSnapshot, saveAstraConversationSnapshot } from './astra-conversations'
+import { canRestartUnrestorableThread, codexContinuationPrompt, findEmptyConversation, normalizeEmptyConversations, sideTaskContinuationPrompt } from './conversation-context'
+import { BrowserManager } from './browser'
+import { configureWechatMcp, getExternalCapabilities, removeMcpServer, testMcpServer } from './mcp'
+import { completeMessageStep, completeRunningSteps, completeToolStep, startMessageStep, startToolStep, updateThinkingStep } from './run-steps'
+import { attachmentRoot, isAttachmentPath, registerAttachmentProtocol, saveFileAttachments } from './attachments'
+import { withFilePrompt } from './file-policy'
+import { isAllowedWorkspacePath, selectDesktopWorkspaces, workspaceDefinition } from './workspace-policy'
+import type {
+  Approval,
+  AstraEvent,
+  AuthInfo,
+  ChatMessage,
+  CodexImportResult,
+  Conversation,
+  ConversationMetadataPatch,
+  DesktopApi,
+  DesktopSnapshot,
+  FileAttachment,
+  FileAttachmentInput,
+  ModelInfo,
+  ToolCall,
+  Workspace,
+} from '@shared/types'
+
+protocol.registerSchemesAsPrivileged([{
+  scheme: 'astra-attachment',
+  privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+}])
+
+const store = new DesktopStore()
+const singleInstanceLock = app.requestSingleInstanceLock()
+let window: BrowserWindow | null = null
+let browserManager: BrowserManager | null = null
+let executable = ''
+let version = ''
+let auth: AuthInfo = { signedIn: false, summary: 'Checking Astra…' }
+let models: ModelInfo[] = []
+interface ActiveTurn {
+  conversationId: string
+  workspaceId: string
+  threadId: string
+  turnId: string
+  process: AstraProcess
+}
+const activeTurns = new Map<string, ActiveTurn>()
+const startingTurns = new Set<string>()
+const queuedTurnDrains = new Set<string>()
+const conversationCreations = new Map<string, Promise<Conversation>>()
+const liveProcesses = new Set<AstraProcess>()
+const approvals = new Map<string, { approval: Approval; process: AstraProcess }>()
+const hydratedCodexConversations = new Set<string>()
+const hydratedAstraConversations = new Set<string>()
+let codexRecoveryAttempted = false
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function activeWorkspace(): Workspace {
+  const data = store.getCurrent()
+  return data.workspaces.find((item) => item.id === data.settings.activeWorkspaceId) || data.workspaces[0]
+}
+
+function workspaceForConversation(conversation: Conversation): Workspace {
+  const data = store.getCurrent()
+  const workspace = data.workspaces.find((item) => item.id === conversation.workspaceId)
+  if (!workspace) throw new Error('Project not found.')
+  return workspace
+}
+
+function activeConversation(): Conversation | null {
+  const data = store.getCurrent()
+  const id = data.settings.activeConversationId
+  return data.conversations.find((item) => item.id === id) || null
+}
+
+async function hydrateConversations(): Promise<void> {
+  const data = await store.load()
+  for (const conversation of data.conversations) {
+    if (activeTurns.has(conversation.id) || startingTurns.has(conversation.id)) continue
+    if (conversation.source === 'codex') {
+      if (hydratedCodexConversations.has(conversation.id)) continue
+      const astraSnapshot = conversation.astraSnapshotPath
+        ? await readAstraConversationSnapshot(conversation.astraSnapshotPath)
+        : null
+      if (astraSnapshot) {
+        conversation.messages = astraSnapshot.messages
+        conversation.title = conversation.titleOverride || astraSnapshot.title
+        conversation.model = astraSnapshot.model
+        conversation.createdAt = astraSnapshot.createdAt
+        conversation.updatedAt = astraSnapshot.updatedAt
+        hydratedCodexConversations.add(conversation.id)
+        continue
+      }
+      if (!conversation.sourcePath) continue
+      const snapshot = await readCodexConversationSnapshot(conversation.sourcePath)
+      if (!snapshot) continue
+      conversation.messages = snapshot.messages
+      conversation.title = conversation.titleOverride || snapshot.title
+      conversation.model = snapshot.model
+      conversation.createdAt = snapshot.createdAt
+      conversation.updatedAt = snapshot.updatedAt
+      hydratedCodexConversations.add(conversation.id)
+      continue
+    }
+    if (hydratedAstraConversations.has(conversation.id)) continue
+    let snapshotPath = conversation.sourcePath || ''
+    let snapshot = snapshotPath ? await readAstraConversationSnapshot(snapshotPath) : null
+    if (!snapshot) {
+      const journalPath = conversation.sourcePath && isAstraJournalPath(conversation.sourcePath)
+        ? conversation.sourcePath
+        : await findAstraJournal(conversation.id)
+      const journal = journalPath ? await readAstraJournal(journalPath) : null
+      snapshot = journal
+        ? {
+            version: 1 as const,
+            source: 'astra' as const,
+            id: journal.id,
+            title: journal.title,
+            model: journal.model,
+            createdAt: journal.createdAt,
+            updatedAt: journal.updatedAt,
+            messages: journal.messages,
+          }
+        : {
+            version: 1 as const,
+            source: 'astra' as const,
+            id: conversation.id,
+            title: conversation.title,
+            model: conversation.model,
+            createdAt: conversation.createdAt,
+            updatedAt: conversation.updatedAt,
+            messages: conversation.messages,
+          }
+      snapshotPath = await saveAstraConversationSnapshot({ ...conversation, ...snapshot })
+    }
+    if (!snapshot || snapshot.messages.length < conversation.messages.length) continue
+    conversation.sourcePath = snapshotPath
+    conversation.messages = snapshot.messages
+    conversation.model = snapshot.model
+    conversation.createdAt = snapshot.createdAt
+    conversation.updatedAt = snapshot.updatedAt
+    if (!conversation.title || conversation.title === 'New conversation') conversation.title = snapshot.title
+    if (conversation.titleOverride) conversation.title = conversation.titleOverride
+    hydratedAstraConversations.add(conversation.id)
+  }
+}
+
+async function snapshot(): Promise<DesktopSnapshot> {
+  const data = await store.load()
+  if (!codexRecoveryAttempted) {
+    codexRecoveryAttempted = true
+    await syncActiveCodexThreadIds()
+    if (await recoverCodexImportMetadata(data)) await store.save()
+  }
+  await hydrateConversations()
+  const busyIds = new Set([...activeTurns.keys(), ...startingTurns.keys()])
+  const normalized = normalizeEmptyConversations(data.conversations, data.settings, busyIds)
+  if (normalized.removed > 0) {
+    data.conversations = normalized.conversations
+    data.settings = normalized.settings
+    if (data.codexImport) {
+      const codexCount = data.conversations.filter((conversation) => conversation.source === 'codex').length
+      data.codexImport = { ...data.codexImport, conversations: codexCount }
+    }
+    await store.save()
+  }
+  return {
+    auth,
+    astraVersion: version,
+    astraPath: executable,
+    models,
+    workspaces: data.workspaces,
+    conversations: data.conversations,
+    runningConversationIds: [...new Set([...activeTurns.keys(), ...startingTurns.keys()])],
+    approvals: [...approvals.values()].map(({ approval }) => approval),
+    codexImport: data.codexImport || null,
+    settings: data.settings,
+  }
+}
+
+async function broadcast(): Promise<void> {
+  if (!window || window.isDestroyed()) return
+  window.webContents.send('astra:snapshot', await snapshot())
+}
+
+function emitEvent(conversationId: string, method: string, params: Record<string, unknown>): void {
+  if (!window || window.isDestroyed()) return
+  const event: AstraEvent = { conversationId, method, params }
+  window.webContents.send('astra:event', event)
+}
+
+function setRunning(): void {
+  window?.webContents.send('astra:running', [...new Set([...activeTurns.keys(), ...startingTurns.keys()])])
+}
+
+async function findExecutable(): Promise<string> {
+  const home = os.homedir()
+  const candidates = [
+    process.env.ASTRA_DESKTOP_BIN,
+    ...(process.env.PATH || '').split(path.delimiter).filter(Boolean).map((directory) => path.join(directory, 'astra')),
+    path.join(home, '.local/bin/astra'),
+    path.join(home, '.local/share/moi/client/bin/astra'),
+    '/usr/local/bin/astra',
+    '/opt/homebrew/bin/astra',
+  ].filter((value): value is string => Boolean(value))
+  for (const candidate of new Set(candidates)) {
+    try {
+      await access(candidate, constants.X_OK)
+      return candidate
+    } catch {
+      continue
+    }
+  }
+  throw new Error('Astra CLI not found. Install Astra or set ASTRA_DESKTOP_BIN.')
+}
+
+async function stopProcessInstance(current: AstraProcess): Promise<void> {
+  liveProcesses.delete(current)
+  await current.stop()
+}
+
+async function startProcess(workspace: Workspace): Promise<AstraProcess> {
+  if (workspace.available === false) throw new Error(`项目目录不存在：${workspace.path}`)
+  const data = await store.load()
+  await mkdir(attachmentRoot(), { recursive: true })
+  const current = new AstraProcess(executable, workspace.path, data.settings.model, undefined, [attachmentRoot()])
+  try {
+    await current.start()
+    liveProcesses.add(current)
+    return current
+  } catch (error) {
+    await stopProcessInstance(current)
+    throw error
+  }
+}
+
+async function persistConversationSnapshot(conversation: Conversation): Promise<void> {
+  const file = await saveAstraConversationSnapshot(conversation)
+  if (conversation.source === 'codex') conversation.astraSnapshotPath = file
+  else conversation.sourcePath = file
+}
+
+async function bindConversation(conversation: Conversation): Promise<{ current: AstraProcess; threadId: string }> {
+  const workspace = workspaceForConversation(conversation)
+  const current = await startProcess(workspace)
+  current.events.on('notification', (method: string, params: Record<string, unknown>) => {
+    void handleNotification(conversation.id, current, method, params)
+  })
+  current.events.on('exit', () => {
+    liveProcesses.delete(current)
+    if (activeTurns.get(conversation.id)?.process === current) {
+      void failTurn(conversation.id, 'Astra App Server stopped unexpectedly.')
+    }
+  })
+  let threadId = conversation.runtimeId || conversation.id
+  try {
+    if (conversation.source === 'codex' && !conversation.runtimeId) {
+      const result = await current.request('thread/start', {})
+      threadId = (result.thread as { id?: string })?.id || ''
+      if (!threadId) throw new Error('Astra did not return a session ID.')
+      conversation.runtimeId = threadId
+      conversation.contextSeeded = false
+      await store.save()
+    } else {
+      try {
+        await current.request('thread/resume', { threadId })
+      } catch (error) {
+        if (!canRestartUnrestorableThread(conversation, errorText(error))) throw error
+        const result = await current.request('thread/start', {})
+        threadId = (result.thread as { id?: string })?.id || ''
+        if (!threadId) throw new Error('Astra did not return a session ID.')
+        conversation.runtimeId = threadId
+        conversation.contextSeeded = false
+        await store.save()
+      }
+    }
+  } catch (error) {
+    await stopProcessInstance(current)
+    throw error
+  }
+  conversation.resumeUnavailable = false
+  return { current, threadId }
+}
+
+function streamingMessage(conversation: Conversation): ChatMessage {
+  return [...conversation.messages].reverse().find((message) => message.role === 'assistant') || conversation.messages.at(-1)!
+}
+
+function messageSteps(message: ChatMessage): NonNullable<ChatMessage['steps']> {
+  message.steps ||= []
+  return message.steps
+}
+
+function runningTool(conversation: Conversation, name: string): ToolCall | undefined {
+  return [...conversation.messages].reverse().flatMap((message) => message.tools).reverse().find((tool) => tool.name === name && tool.status === 'running')
+}
+
+function clearApprovals(conversationId: string): void {
+  for (const [id, entry] of approvals) {
+    if (entry.approval.conversationId === conversationId) approvals.delete(id)
+  }
+}
+
+async function handleNotification(conversationId: string, current: AstraProcess, method: string, params: Record<string, unknown>): Promise<void> {
+  const conversation = store.getCurrent().conversations.find((item) => item.id === conversationId)
+  if (!conversation) return
+  const active = activeTurns.get(conversationId)
+  if (method === 'turn/completed' && (!active || active.process !== current || (params.turn as { id?: string } | undefined)?.id !== active.turnId)) return
+  if ((active && active.process !== current) || (!active && !startingTurns.has(conversationId))) return
+  const now = new Date().toISOString()
+  conversation.updatedAt = now
+
+  if (method === 'item/agentMessage/delta') {
+    const delta = params.delta
+    if (typeof delta !== 'string') return
+    const message = streamingMessage(conversation)
+    if (message.role !== 'assistant') return
+    if (!message.text) startMessageStep(messageSteps(message), now, crypto.randomUUID())
+    message.text += delta
+    message.status = 'streaming'
+  } else if (method === 'item/reasoning/textDelta') {
+    const message = streamingMessage(conversation)
+    if (message.role !== 'assistant') return
+    const delta = params.delta || params.text
+    if (typeof delta === 'string' && delta) updateThinkingStep(messageSteps(message), delta, now, crypto.randomUUID())
+    message.status = 'streaming'
+  } else if (method === 'item/started') {
+    const item = params.item as { type?: string; name?: string; tool?: string; arguments?: { description?: string }; input?: { description?: string } }
+    if (item?.type === 'dynamicToolCall') {
+      const message = streamingMessage(conversation)
+      if (message.role !== 'assistant') return
+      const name = item.name || item.tool || 'tool'
+      const description = item.arguments?.description || item.input?.description || ''
+      const id = crypto.randomUUID()
+      message.tools.push({ id, name, description, status: 'running' })
+      startToolStep(messageSteps(message), name, description, now, id)
+    }
+  } else if (method === 'item/completed') {
+    const item = params.item as { type?: string; text?: string; name?: string; tool?: string; durationMs?: number }
+    if (item?.type === 'agentMessage' && typeof item.text === 'string') {
+      const message = streamingMessage(conversation)
+      if (message.role !== 'assistant') return
+      message.text = item.text
+      message.status = 'completed'
+      completeMessageStep(messageSteps(message), now)
+    } else if (item?.type === 'dynamicToolCall') {
+      const name = item.name || item.tool || ''
+      const tool = runningTool(conversation, name)
+      if (tool) {
+        tool.status = 'completed'
+        tool.durationMs = item.durationMs
+      }
+      completeToolStep(messageSteps(streamingMessage(conversation)), name, item.durationMs, now)
+    }
+  } else if (method === 'thread/tokenUsage/updated') {
+    const last = (params.tokenUsage as { last?: { inputTokens?: number; outputTokens?: number } })?.last
+    const message = streamingMessage(conversation)
+    if (last && message.role === 'assistant') {
+      message.usage = { input: last.inputTokens || 0, output: last.outputTokens || 0 }
+    }
+  } else if (method === 'approval/requested') {
+    const request = params.approval as Omit<Approval, 'conversationId'> | undefined
+    if (!request?.id) return
+    const approval: Approval = { ...request, conversationId }
+    approvals.set(approval.id, { approval, process: current })
+    window?.webContents.send('astra:approval', approval)
+  } else if (method === 'turn/completed') {
+    const status = String(params.status || 'failed')
+    const message = [...conversation.messages].reverse().find((item) => item.role === 'assistant')
+    if (message) {
+      if (status === 'completed') message.status = 'completed'
+      else if (message.status === 'streaming') message.status = 'interrupted'
+      completeRunningSteps(messageSteps(message), status === 'completed' ? 'completed' : 'failed', now)
+    }
+    if (status !== 'completed') {
+      const detail = params.error as { message?: string } | undefined
+      conversation.messages.push({
+        id: crypto.randomUUID(),
+        role: 'system',
+        text: detail?.message || (status === 'interrupted' ? 'Task stopped.' : 'Astra task failed.'),
+        createdAt: now,
+        status: status === 'interrupted' ? 'interrupted' : 'failed',
+        tools: [],
+      })
+    }
+    if (store.getCurrent().settings.activeConversationId !== conversationId) conversation.unread = true
+    activeTurns.delete(conversationId)
+    clearApprovals(conversationId)
+    setRunning()
+    await persistConversationSnapshot(conversation)
+    await store.save()
+    await stopProcessInstance(current)
+    if (status === 'completed') await drainQueuedMessages(conversationId).catch(() => undefined)
+  } else if (method === 'error') {
+    const message = streamingMessage(conversation)
+    const text = String(params.message || 'Astra reported an error.')
+    if (message?.role === 'assistant' && message.status === 'streaming') {
+      message.status = 'failed'
+      message.text += `${message.text ? '\n\n' : ''}> ${text}`
+      completeRunningSteps(messageSteps(message), 'failed', now)
+    }
+  } else if (method === 'warning') {
+    conversation.messages.push({
+      id: crypto.randomUUID(),
+      role: 'system',
+      text: String(params.message || 'Astra warning.'),
+      createdAt: now,
+      status: 'completed',
+      tools: [],
+    })
+  }
+  emitEvent(conversationId, method, params)
+  void broadcast()
+}
+
+async function failTurn(conversationId: string, text: string): Promise<void> {
+  const active = activeTurns.get(conversationId)
+  activeTurns.delete(conversationId)
+  clearApprovals(conversationId)
+  const conversation = store.getCurrent().conversations.find((item) => item.id === conversationId)
+  const message = conversation ? [...conversation.messages].reverse().find((item) => item.role === 'assistant') : undefined
+  const streaming = message?.status === 'streaming'
+  if (!active && !streaming) return
+  if (conversation && message && streaming) {
+    message.status = 'failed'
+    completeRunningSteps(messageSteps(message), 'failed', new Date().toISOString())
+  }
+  if (conversation) {
+    conversation.messages.push({
+      id: crypto.randomUUID(),
+      role: 'system',
+      text,
+      createdAt: new Date().toISOString(),
+      status: 'failed',
+      tools: [],
+    })
+    conversation.updatedAt = new Date().toISOString()
+    await persistConversationSnapshot(conversation)
+    await store.save()
+  }
+  setRunning()
+  void broadcast()
+}
+
+async function importHistory(): Promise<{ imported: number; updated: number }> {
+  const data = await store.load()
+  const workspace = activeWorkspace()
+  let imported = 0
+  let updated = 0
+  for (const sourcePath of await listAstraJournals()) {
+    const journal = await readAstraJournal(sourcePath)
+    if (!journal) continue
+    if (data.deletedConversationIds.includes(journal.id)) continue
+    const existing = data.conversations.find((conversation) => conversation.id === journal.id || conversation.sourcePath === sourcePath)
+    if (existing) {
+      if (activeTurns.has(existing.id) || startingTurns.has(existing.id)) continue
+      existing.source = 'astra'
+      if (journal.messages.length >= existing.messages.length) {
+        existing.messages = journal.messages
+        existing.model = journal.model
+        existing.title = journal.title
+        existing.createdAt = journal.createdAt
+        existing.updatedAt = journal.updatedAt
+      }
+      existing.sourcePath = await saveAstraConversationSnapshot(existing)
+      updated += 1
+      continue
+    }
+    const conversation: Conversation = {
+      id: journal.id,
+      workspaceId: workspace.id,
+      title: journal.title,
+      model: journal.model,
+      messages: journal.messages,
+      createdAt: journal.createdAt,
+      updatedAt: journal.updatedAt,
+      source: 'astra',
+    }
+    conversation.sourcePath = await saveAstraConversationSnapshot(conversation)
+    data.conversations.unshift(conversation)
+    imported += 1
+  }
+  data.conversations.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  await store.save()
+  await broadcast()
+  return { imported, updated }
+}
+
+async function importCodex(): Promise<CodexImportResult> {
+  const data = await store.load()
+  const result = await importCodexSnapshot(data, () => store.save())
+  await broadcast()
+  return result
+}
+
+async function createConversation(): Promise<Conversation> {
+  const data = await store.load()
+  const workspace = activeWorkspace()
+  const pending = conversationCreations.get(workspace.id)
+  if (pending) return pending
+  const creation = (async (): Promise<Conversation> => {
+    await hydrateConversations()
+    const busyIds = new Set([...activeTurns.keys(), ...startingTurns.keys()])
+    const empty = findEmptyConversation(data.conversations, workspace.id, data.settings.activeConversationId, busyIds)
+    if (empty) {
+      empty.unread = false
+      data.settings.activeWorkspaceId = workspace.id
+      data.settings.activeConversationId = empty.id
+      await store.save()
+      await broadcast()
+      return empty
+    }
+    const current = await startProcess(workspace)
+    let id = ''
+    try {
+      const result = await current.request('thread/start', {})
+      id = (result.thread as { id?: string })?.id || ''
+      if (!id) throw new Error('Astra did not return a session ID.')
+    } finally {
+      await stopProcessInstance(current)
+    }
+    const now = new Date().toISOString()
+    const conversation: Conversation = {
+      id,
+      workspaceId: workspace.id,
+      title: 'New conversation',
+      model: data.settings.model,
+      messages: [],
+      createdAt: now,
+      updatedAt: now,
+      source: 'astra',
+      resumeUnavailable: false,
+    }
+    data.conversations.unshift(conversation)
+    data.settings.activeWorkspaceId = workspace.id
+    data.settings.activeConversationId = id
+    await store.save()
+    await broadcast()
+    return conversation
+  })()
+  conversationCreations.set(workspace.id, creation)
+  try {
+    return await creation
+  } finally {
+    if (conversationCreations.get(workspace.id) === creation) conversationCreations.delete(workspace.id)
+  }
+}
+
+async function startTurn(
+  conversation: Conversation,
+  prompt: string,
+  attachments: FileAttachment[],
+  queuedMessageId?: string,
+): Promise<void> {
+  const conversationId = conversation.id
+  if (activeTurns.has(conversationId) || startingTurns.has(conversationId)) throw new Error('This conversation is still working on the previous task.')
+  const queuedMessage = queuedMessageId
+    ? conversation.messages.find((message) => message.id === queuedMessageId && message.role === 'user' && message.status === 'queued')
+    : undefined
+  if (queuedMessageId && !queuedMessage) throw new Error('Queued message not found.')
+  startingTurns.add(conversationId)
+  let current: AstraProcess | null = null
+  try {
+    const data = await store.load()
+    const requestText = prompt || '请阅读这些文件，总结关键内容。'
+    const codexSeed = conversation.source === 'codex' && !conversation.contextSeeded
+    const sideTaskParent = conversation.sideTask && conversation.parentId && !conversation.contextSeeded
+      ? data.conversations.find((item) => item.id === conversation.parentId)
+      : undefined
+    const contextualPrompt = codexSeed
+      ? codexContinuationPrompt(conversation, requestText)
+      : sideTaskParent
+        ? sideTaskContinuationPrompt(sideTaskParent, requestText)
+        : requestText
+    const turnText = withFilePrompt(contextualPrompt, attachments)
+    const bound = await bindConversation(conversation)
+    current = bound.current
+    const now = new Date().toISOString()
+    if (queuedMessage) {
+      queuedMessage.status = 'completed'
+      queuedMessage.text = prompt
+      if (attachments.length > 0) queuedMessage.attachments = attachments
+    } else {
+      conversation.messages.push({
+        id: crypto.randomUUID(),
+        role: 'user',
+        text: prompt,
+        createdAt: now,
+        status: 'completed',
+        tools: [],
+        ...(attachments.length ? { attachments } : {}),
+      })
+    }
+    conversation.messages.push({
+      id: crypto.randomUUID(),
+      role: 'assistant',
+      text: '',
+      createdAt: now,
+      status: 'streaming',
+      tools: [],
+      steps: [],
+      model: data.settings.model,
+    })
+    const titleSource = prompt || `文件附件 × ${attachments.length}`
+    if (conversation.title === 'New conversation') {
+      conversation.title = titleSource.length > 42 ? `${titleSource.slice(0, 42)}…` : titleSource
+    }
+    conversation.updatedAt = now
+    await persistConversationSnapshot(conversation)
+    await store.save()
+    await broadcast()
+    const result = await current.request('turn/start', turnParams(bound.threadId, turnText, {
+      model: data.settings.model,
+      permissionMode: data.settings.permissionMode,
+    }))
+    const turnId = (result.turn as { id?: string })?.id
+    if (!turnId) throw new Error('Astra did not return a task ID.')
+    activeTurns.set(conversationId, {
+      conversationId,
+      workspaceId: conversation.workspaceId,
+      threadId: bound.threadId,
+      turnId,
+      process: current,
+    })
+    if (codexSeed || sideTaskParent) {
+      conversation.contextSeeded = true
+      await store.save()
+    }
+    setRunning()
+    void broadcast()
+  } catch (error) {
+    if (current) {
+      await failTurn(conversationId, errorText(error))
+      await stopProcessInstance(current)
+    }
+    throw error
+  } finally {
+    startingTurns.delete(conversationId)
+  }
+}
+
+async function drainQueuedMessages(conversationId: string): Promise<void> {
+  if (activeTurns.has(conversationId) || startingTurns.has(conversationId) || queuedTurnDrains.has(conversationId)) return
+  const conversation = store.getCurrent().conversations.find((item) => item.id === conversationId)
+  const queued = conversation?.messages.find((message) => message.role === 'user' && message.status === 'queued')
+  if (!conversation || !queued) return
+  queuedTurnDrains.add(conversationId)
+  try {
+    await startTurn(conversation, queued.text, queued.attachments || [], queued.id)
+  } catch (error) {
+    await store.save()
+    await broadcast()
+    throw error
+  } finally {
+    queuedTurnDrains.delete(conversationId)
+  }
+}
+
+async function sendMessage(text: string, files: FileAttachmentInput[] = []): Promise<void> {
+  const prompt = text.trim()
+  if (!prompt && files.length === 0) throw new Error('Enter a message or attach a file first.')
+  let conversation = activeConversation()
+  if (!conversation || (conversation.source !== 'codex' && conversation.resumeUnavailable)) conversation = await createConversation()
+  const attachments = await saveFileAttachments(files)
+  const shouldQueue = activeTurns.has(conversation.id)
+    || startingTurns.has(conversation.id)
+    || conversation.messages.some((message) => message.role === 'user' && message.status === 'queued')
+  if (shouldQueue) {
+    const now = new Date().toISOString()
+    conversation.messages.push({
+      id: crypto.randomUUID(),
+      role: 'user',
+      text: prompt,
+      createdAt: now,
+      status: 'queued',
+      tools: [],
+      ...(attachments.length ? { attachments } : {}),
+    })
+    const titleSource = prompt || `文件附件 × ${attachments.length}`
+    if (conversation.title === 'New conversation') {
+      conversation.title = titleSource.length > 42 ? `${titleSource.slice(0, 42)}…` : titleSource
+    }
+    conversation.updatedAt = now
+    await persistConversationSnapshot(conversation)
+    await store.save()
+    await broadcast()
+    return
+  }
+  await startTurn(conversation, prompt, attachments)
+}
+
+async function updateQueuedMessage(conversationId: string, messageId: string, text: string): Promise<void> {
+  const prompt = text.trim()
+  const data = await store.load()
+  const conversation = data.conversations.find((item) => item.id === conversationId)
+  const message = conversation?.messages.find((item) => item.id === messageId && item.role === 'user' && item.status === 'queued')
+  if (!conversation || !message) throw new Error('Queued message not found.')
+  if (!prompt && !(message.attachments?.length)) throw new Error('插话内容不能为空。')
+  message.text = prompt
+  conversation.updatedAt = new Date().toISOString()
+  await persistConversationSnapshot(conversation)
+  await store.save()
+  await broadcast()
+}
+
+async function cancelQueuedMessage(conversationId: string, messageId: string): Promise<void> {
+  const data = await store.load()
+  const conversation = data.conversations.find((item) => item.id === conversationId)
+  const message = conversation?.messages.find((item) => item.id === messageId && item.role === 'user' && item.status === 'queued')
+  if (!conversation || !message) return
+  conversation.messages = conversation.messages.filter((item) => item.id !== messageId)
+  const referenced = new Set(data.conversations.flatMap((item) => (
+    item.messages.flatMap((entry) => entry.attachments?.map((attachment) => attachment.path) || [])
+  )))
+  for (const attachment of message.attachments || []) {
+    if (referenced.has(attachment.path) || !isAttachmentPath(attachment.path)) continue
+    await unlink(attachment.path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+    })
+  }
+  await persistConversationSnapshot(conversation)
+  await store.save()
+  await broadcast()
+}
+
+function normalizeMetadataPatch(input: ConversationMetadataPatch): ConversationMetadataPatch {
+  const patch: ConversationMetadataPatch = {}
+  if (input.title !== undefined) {
+    const title = input.title.trim()
+    if (!title) throw new Error('会话名称不能为空。')
+    if (title.length > 120) throw new Error('会话名称不能超过 120 个字符。')
+    patch.title = title
+  }
+  for (const key of ['pinnedGlobal', 'pinnedWorkspace', 'unread'] as const) {
+    if (input[key] !== undefined) {
+      if (typeof input[key] !== 'boolean') throw new Error('会话状态无效。')
+      patch[key] = input[key]
+    }
+  }
+  if (input.groupName !== undefined) {
+    const groupName = input.groupName?.trim() || ''
+    if (groupName.length > 40) throw new Error('分组名称不能超过 40 个字符。')
+    patch.groupName = groupName || null
+  }
+  if (input.archivedAt !== undefined) {
+    if (input.archivedAt === null) patch.archivedAt = null
+    else {
+      const date = new Date(input.archivedAt)
+      if (Number.isNaN(date.getTime())) throw new Error('归档时间无效。')
+      patch.archivedAt = date.toISOString()
+    }
+  }
+  return patch
+}
+
+async function updateConversationMetadata(ids: string[], input: ConversationMetadataPatch): Promise<void> {
+  const uniqueIds = [...new Set(ids)]
+  if (uniqueIds.length === 0) throw new Error('请选择至少一个会话。')
+  const patch = normalizeMetadataPatch(input)
+  await hydrateConversations()
+  const data = await store.load()
+  const targets = uniqueIds.map((id) => data.conversations.find((conversation) => conversation.id === id))
+  if (targets.some((conversation) => !conversation)) throw new Error('部分会话不存在。')
+  if (patch.archivedAt && targets.some((conversation) => conversation && (activeTurns.has(conversation.id) || startingTurns.has(conversation.id)))) {
+    throw new Error('请先停止运行中的任务，再归档会话。')
+  }
+  for (const conversation of targets) {
+    if (!conversation) continue
+    if (patch.title !== undefined) {
+      conversation.title = patch.title
+      conversation.titleOverride = patch.title
+    }
+    if (patch.pinnedGlobal !== undefined) conversation.pinnedGlobal = patch.pinnedGlobal
+    if (patch.pinnedWorkspace !== undefined) conversation.pinnedWorkspace = patch.pinnedWorkspace
+    if (patch.unread !== undefined) conversation.unread = patch.unread
+    if (patch.groupName !== undefined) {
+      if (patch.groupName) conversation.groupName = patch.groupName
+      else delete conversation.groupName
+    }
+    if (patch.archivedAt !== undefined) {
+      if (patch.archivedAt) conversation.archivedAt = patch.archivedAt
+      else delete conversation.archivedAt
+    }
+  }
+  if (patch.title !== undefined) {
+    for (const conversation of targets) {
+      if (conversation) await persistConversationSnapshot(conversation)
+    }
+  }
+  const active = data.conversations.find((conversation) => conversation.id === data.settings.activeConversationId)
+  if (!active || active.archivedAt) {
+    data.settings.activeConversationId = data.conversations.find((conversation) => (
+      conversation.workspaceId === data.settings.activeWorkspaceId && !conversation.archivedAt
+    ))?.id || null
+  }
+  await store.save()
+  await broadcast()
+}
+
+async function deleteConversations(ids: string[]): Promise<void> {
+  const uniqueIds = [...new Set(ids)]
+  if (uniqueIds.length === 0) throw new Error('请选择至少一个会话。')
+  if (uniqueIds.some((id) => activeTurns.has(id) || startingTurns.has(id))) {
+    throw new Error('请先停止运行中的任务，再永久删除会话。')
+  }
+  await hydrateConversations()
+  const data = await store.load()
+  const idSet = new Set(uniqueIds)
+  const targets = data.conversations.filter((conversation) => idSet.has(conversation.id))
+  if (targets.length === 0) return
+  data.deletedConversationIds = [...new Set([...data.deletedConversationIds, ...targets.map((conversation) => conversation.id)])]
+  data.conversations = data.conversations.filter((conversation) => !idSet.has(conversation.id))
+  for (const id of uniqueIds) {
+    hydratedCodexConversations.delete(id)
+    hydratedAstraConversations.delete(id)
+    clearApprovals(id)
+  }
+  if (idSet.has(data.settings.activeConversationId || '')) {
+    data.settings.activeConversationId = data.conversations.find((conversation) => (
+      conversation.workspaceId === data.settings.activeWorkspaceId && !conversation.archivedAt
+    ))?.id || null
+  }
+  const snapshotPaths = new Set(targets.flatMap((conversation) => [conversation.sourcePath, conversation.astraSnapshotPath].filter((value): value is string => Boolean(value))))
+  for (const snapshotPath of snapshotPaths) {
+    if (!isAstraConversationPath(snapshotPath) && !isCodexImportConversationPath(snapshotPath)) continue
+    await unlink(snapshotPath).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+    })
+  }
+  const referencedAttachments = new Set(data.conversations.flatMap((conversation) => (
+    conversation.messages.flatMap((message) => message.attachments?.map((attachment) => attachment.path) || [])
+  )))
+  const attachmentPaths = new Set(targets.flatMap((conversation) => (
+    conversation.messages.flatMap((message) => message.attachments?.map((attachment) => attachment.path) || [])
+  )))
+  for (const attachmentPath of attachmentPaths) {
+    if (referencedAttachments.has(attachmentPath) || !isAttachmentPath(attachmentPath)) continue
+    await unlink(attachmentPath).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+    })
+  }
+  await store.save()
+  await broadcast()
+}
+
+async function startSideTask(id: string): Promise<Conversation> {
+  await hydrateConversations()
+  const data = await store.load()
+  const parent = data.conversations.find((conversation) => conversation.id === id)
+  if (!parent) throw new Error('Conversation not found.')
+  const workspace = workspaceForConversation(parent)
+  const current = await startProcess(workspace)
+  let threadId = ''
+  try {
+    const result = await current.request('thread/start', {})
+    threadId = (result.thread as { id?: string })?.id || ''
+    if (!threadId) throw new Error('Astra did not return a session ID.')
+  } finally {
+    await stopProcessInstance(current)
+  }
+  const now = new Date().toISOString()
+  const title = `侧边任务 · ${parent.title.length > 36 ? `${parent.title.slice(0, 36)}…` : parent.title}`
+  const conversation: Conversation = {
+    id: threadId,
+    workspaceId: parent.workspaceId,
+    title,
+    model: data.settings.model,
+    messages: [],
+    createdAt: now,
+    updatedAt: now,
+    source: 'astra',
+    resumeUnavailable: false,
+    sideTask: true,
+    parentId: parent.id,
+    contextSeeded: false,
+  }
+  data.conversations.unshift(conversation)
+  data.settings.activeWorkspaceId = parent.workspaceId
+  data.settings.activeConversationId = threadId
+  await store.save()
+  await broadcast()
+  return conversation
+}
+
+function registerIpc(): void {
+  const browser = () => {
+    if (!browserManager) throw new Error('桌面窗口尚未就绪。')
+    return browserManager
+  }
+  const browserApi: DesktopApi['browser'] = {
+    open: (url) => browser().open(url),
+    close: () => browser().close(),
+    navigate: (url) => browser().navigate(url),
+    back: () => browser().back(),
+    forward: () => browser().forward(),
+    reload: () => browser().reload(),
+    stop: () => browser().stop(),
+    resize: (bounds) => browser().resize(bounds),
+  }
+  const api: DesktopApi = {
+    getSnapshot: snapshot,
+    chooseWorkspace: async () => {
+      const result = await dialog.showOpenDialog(window!, {
+        title: 'Choose an Astra project',
+        properties: ['openDirectory', 'createDirectory'],
+      })
+      const selected = result.canceled ? null : result.filePaths[0]
+      if (!selected) return null
+      return addWorkspace(selected)
+    },
+    addWorkspace,
+    createWorkspace: (name) => createWorkspace(name),
+    getExternalCapabilities: async () => getExternalCapabilities(activeWorkspace().path),
+    configureWechatMcp: async (token) => configureWechatMcp(executable, activeWorkspace().path, app.getPath('userData'), String(token || '')),
+    testMcpServer: async (name, scope) => testMcpServer(executable, activeWorkspace().path, String(name), scope === 'project' ? 'project' : 'user'),
+    removeMcpServer: async (name, scope) => removeMcpServer(executable, activeWorkspace().path, String(name), scope === 'project' ? 'project' : 'user'),
+    removeWorkspace: async (id) => {
+      const data = await store.load()
+      if (data.workspaces.length <= 1) throw new Error('Keep at least one project folder.')
+      const workspaceBusy = [...activeTurns.values()].some((turn) => turn.workspaceId === id)
+        || data.conversations.some((conversation) => conversation.workspaceId === id && startingTurns.has(conversation.id))
+      if (workspaceBusy) throw new Error('Stop the tasks in this project before removing it.')
+      data.workspaces = data.workspaces.filter((item) => item.id !== id)
+      data.conversations = data.conversations.filter((item) => item.workspaceId !== id)
+      if (data.settings.activeWorkspaceId === id) {
+        data.settings.activeWorkspaceId = data.workspaces[0].id
+        const active = data.conversations.find((item) => item.workspaceId === data.workspaces[0].id && !item.archivedAt)
+        data.settings.activeConversationId = active?.id || null
+        if (active) active.unread = false
+      }
+      await store.save()
+      await broadcast()
+    },
+    activateWorkspace: async (id) => {
+      const data = await store.load()
+      const workspace = data.workspaces.find((item) => item.id === id)
+      if (!workspace) throw new Error('Project not found.')
+      data.settings.activeWorkspaceId = id
+      const active = data.conversations.find((item) => item.workspaceId === id && !item.archivedAt)
+      data.settings.activeConversationId = active?.id || null
+      if (active) active.unread = false
+      await store.save()
+      await broadcast()
+    },
+    updateSettings: async (input) => {
+      const data = await store.load()
+      data.settings = { ...data.settings, ...input }
+      const conversation = activeConversation()
+      if (conversation && (conversation.source !== 'codex' || conversation.runtimeId) && input.model) conversation.model = input.model
+      await store.save()
+      await broadcast()
+    },
+    newConversation: createConversation,
+    importHistory,
+    importCodex,
+    detectCodex: async () => detectCodexResources((await store.load()).restrictWorkspaces),
+    openCodexImport: async () => {
+      await shell.openPath(codexImportRoot())
+    },
+    selectConversation: async (id) => {
+      const data = await store.load()
+      const conversation = data.conversations.find((item) => item.id === id)
+      if (!conversation) throw new Error('Conversation not found.')
+      data.settings.activeWorkspaceId = conversation.workspaceId
+      data.settings.activeConversationId = id
+      conversation.unread = false
+      await store.save()
+      await broadcast()
+    },
+    updateConversationMetadata,
+    deleteConversations,
+    deleteConversation: (id) => deleteConversations([id]),
+    startSideTask,
+    sendMessage,
+    updateQueuedMessage,
+    cancelQueuedMessage,
+    flushQueuedMessages: (id) => drainQueuedMessages(String(id)),
+    interrupt: async () => {
+      const conversationId = store.getCurrent().settings.activeConversationId
+      const active = conversationId ? activeTurns.get(conversationId) : undefined
+      if (!active) return
+      await active.process.request('turn/interrupt', { threadId: active.threadId, turnId: active.turnId })
+    },
+    respondApproval: async (id, decision) => {
+      const entry = approvals.get(id)
+      if (!entry) throw new Error('Approval not found.')
+      await entry.process.request('approval/respond', { approvalId: id, decision })
+      approvals.delete(id)
+      void broadcast()
+    },
+    refreshAuth: async () => {
+      auth = await readAuth(executable)
+      await broadcast()
+      return auth
+    },
+    openWorkspace: async () => {
+      const workspace = activeWorkspace()
+      if (!workspace) return
+      if (workspace.available === false) throw new Error(`项目目录不存在：${workspace.path}`)
+      await shell.openPath(workspace.path)
+    },
+    openAttachment: async (filePath) => {
+      if (!isAttachmentPath(filePath)) throw new Error('只能打开 Astra Desktop 的附件文件。')
+      const error = await shell.openPath(filePath)
+      if (error) throw new Error(error)
+    },
+    browser: browserApi,
+    onEvent: (listener) => subscribe('astra:event', listener),
+    onRunningChange: (listener) => subscribe('astra:running', listener),
+    onApproval: (listener) => subscribe('astra:approval', listener),
+    onSnapshot: (listener) => subscribe('astra:snapshot', listener),
+    onBrowserState: (listener) => subscribe('astra:browserState', listener),
+  }
+  for (const [key, value] of Object.entries(api)) {
+    if (key.startsWith('on') || key === 'browser') continue
+    ipcMain.handle(`astra:${key}`, async (_event, ...args: unknown[]) => {
+      try {
+        return await (value as (...input: unknown[]) => Promise<unknown>)(...args)
+      } catch (error) {
+        throw new Error(errorText(error))
+      }
+    })
+  }
+  for (const [key, value] of Object.entries(browserApi)) {
+    ipcMain.handle(`astra:browser.${key}`, async (_event, ...args: unknown[]) => {
+      try {
+        return await (value as (...input: unknown[]) => Promise<unknown>)(...args)
+      } catch (error) {
+        throw new Error(errorText(error))
+      }
+    })
+  }
+}
+
+function subscribe<T>(channel: string, listener: (value: T) => void): () => void {
+  const handler = (_event: Electron.IpcMainEvent, value: T) => listener(value)
+  ipcMain.on(channel, handler)
+  return () => ipcMain.removeListener(channel, handler)
+}
+
+async function addWorkspace(workspacePath: string): Promise<Workspace> {
+  const resolved = path.resolve(workspacePath)
+  const definition = workspaceDefinition(resolved)
+  const data = await store.load()
+  if (data.restrictWorkspaces && !isAllowedWorkspacePath(resolved)) {
+    throw new Error('此工作区不在 Astra Desktop 的保留列表中。')
+  }
+  await mkdir(resolved, { recursive: true })
+  const existing = data.workspaces.find((item) => item.path === resolved)
+  if (existing) {
+    existing.name = definition.name
+    existing.available = true
+    return existing
+  }
+  const workspace: Workspace = { id: crypto.randomUUID(), path: resolved, name: definition.name, available: true }
+  data.workspaces.push(workspace)
+  if (data.restrictWorkspaces) data.workspaces = selectDesktopWorkspaces(data.workspaces)
+  await store.save()
+  return workspace
+}
+
+async function createWorkspace(name: string): Promise<Workspace> {
+  const normalized = name.trim().replace(/\s+/g, ' ')
+  if (!normalized) throw new Error('请输入工作区名称。')
+  if (normalized.length > 64) throw new Error('工作区名称不能超过 64 个字符。')
+  if (!/^[\p{L}\p{N}][\p{L}\p{N} ._-]*$/u.test(normalized) || normalized === '.' || normalized === '..') {
+    throw new Error('工作区名称只能包含文字、数字、空格、点、下划线和连字符。')
+  }
+  const root = path.join(app.getPath('userData'), 'workspaces')
+  const resolved = path.resolve(root, normalized)
+  if (path.dirname(resolved) !== root) throw new Error('工作区路径无效。')
+  const data = await store.load()
+  const existing = data.workspaces.find((item) => item.path === resolved)
+  if (existing) {
+    existing.available = true
+    existing.managed = true
+    await store.save()
+    return existing
+  }
+  await mkdir(resolved, { recursive: true })
+  const workspace: Workspace = {
+    id: crypto.randomUUID(),
+    path: resolved,
+    name: normalized,
+    available: true,
+    managed: true,
+  }
+  data.workspaces.push(workspace)
+  if (data.restrictWorkspaces) data.workspaces = selectDesktopWorkspaces(data.workspaces)
+  await store.save()
+  return workspace
+}
+
+async function createWindow(): Promise<void> {
+  window = new BrowserWindow({
+    width: 1440,
+    height: 900,
+    minWidth: 390,
+    minHeight: 620,
+    title: 'Astra Desktop',
+    titleBarStyle: 'hiddenInset',
+    trafficLightPosition: { x: 18, y: 18 },
+    backgroundColor: '#f7f8fa',
+    webPreferences: {
+      preload: path.join(__dirname, '../preload/index.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  })
+  browserManager = new BrowserManager(window)
+  window.on('closed', () => {
+    browserManager?.destroy()
+    browserManager = null
+    window = null
+  })
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('https://')) void shell.openExternal(url)
+    return { action: 'deny' }
+  })
+  window.webContents.on('will-navigate', (event) => event.preventDefault())
+  if (process.env.ELECTRON_RENDERER_URL) {
+    await window.loadURL(process.env.ELECTRON_RENDERER_URL)
+  } else {
+    await window.loadFile(path.join(__dirname, '../renderer/index.html'))
+  }
+}
+
+if (!singleInstanceLock) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    if (!window || window.isDestroyed()) return
+    window.show()
+    window.focus()
+  })
+
+  app.whenReady().then(async () => {
+    registerAttachmentProtocol()
+    registerIpc()
+    await createWindow()
+    try {
+      executable = await findExecutable()
+      const [authResult, modelResult, versionResult] = await Promise.all([
+        readAuth(executable),
+        readModels(executable).catch(() => []),
+        runCli(executable, ['--version']).then((result) => result.stdout.trim().replace(/^astra\s+/i, '')).catch(() => ''),
+      ])
+      auth = authResult
+      models = modelResult
+      version = versionResult
+      const data = await store.load()
+      if (models.length > 0 && !models.some((model) => model.name === data.settings.model)) {
+        data.settings.model = models[0].name
+        await store.save()
+      }
+    } catch (error) {
+      auth = { signedIn: false, summary: errorText(error) }
+    }
+    await broadcast()
+  }).catch((error) => {
+    dialog.showErrorBox('Astra Desktop could not start', errorText(error))
+    app.quit()
+  })
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit()
+  })
+  app.on('before-quit', () => {
+    for (const current of liveProcesses) void stopProcessInstance(current)
+  })
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) void createWindow()
+  })
+}
