@@ -15,7 +15,9 @@ import { canRestartUnrestorableThread, codexContinuationPrompt, findEmptyConvers
 import { BrowserManager } from './browser'
 import { readDocumentPreview, resolveDocumentFile } from './document-preview'
 import { copyWorkspaceDocument, documentOpenCommand, readWorkspaceDocumentContent } from './document-actions'
-import { configureWechatMcp, getExternalCapabilities, removeMcpServer, testMcpServer } from './mcp'
+import { configureWechatMcp, getExternalCapabilities, removeMcpServer, saveMcpServer as saveMcpServerConfig, setMcpServerEnabled as setMcpServerEnabledConfig, testMcpServer } from './mcp'
+import { CapabilityEventStore } from './capability-events'
+import { readCapabilityCenter } from './capability-center'
 import { completeMessageStep, completeRunningSteps, completeToolStep, startMessageStep, startToolStep, updateThinkingStep } from './run-steps'
 import { applySubagentInspection, applySubagentStatusToParentStep, isSubagentControlAction, linkSubagentStep, messagesForRun, parseAstraSessionInspection } from './subagents'
 import { attachmentRoot, isAttachmentPath, registerAttachmentProtocol, saveFileAttachments } from './attachments'
@@ -28,6 +30,7 @@ import type {
   AuthInfo,
   ChatMessage,
   CodexImportResult,
+  CapabilityCenterSnapshot,
   Conversation,
   ConversationMetadataPatch,
   DesktopApi,
@@ -45,6 +48,7 @@ protocol.registerSchemesAsPrivileged([{
 }])
 
 const store = new DesktopStore()
+let capabilityEvents: CapabilityEventStore | null = null
 const singleInstanceLock = app.requestSingleInstanceLock()
 let window: BrowserWindow | null = null
 let browserManager: BrowserManager | null = null
@@ -76,6 +80,11 @@ const subagentPollers = new Map<string, NodeJS.Timeout>()
 const subagentSyncs = new Map<string, Promise<void>>()
 const SUBAGENT_POLL_MS = 1_200
 let codexRecoveryAttempted = false
+
+function capabilityEventStore(): CapabilityEventStore {
+  capabilityEvents ??= new CapabilityEventStore(path.join(app.getPath('userData'), 'capability-events.json'))
+  return capabilityEvents
+}
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -1152,6 +1161,12 @@ async function openExternalUrl(value: string): Promise<void> {
   await shell.openExternal(url.href)
 }
 
+async function getCapabilityCenter(): Promise<CapabilityCenterSnapshot> {
+  const data = await store.load()
+  const operationLogs = await capabilityEventStore().list()
+  return readCapabilityCenter(executable, activeWorkspace().path, [...data.conversations, ...data.subagents], operationLogs)
+}
+
 function registerIpc(): void {
   const browser = () => {
     if (!browserManager) throw new Error('桌面窗口尚未就绪。')
@@ -1199,9 +1214,99 @@ function registerIpc(): void {
       return ids.length
     },
     getExternalCapabilities: async () => getExternalCapabilities(activeWorkspace().path),
-    configureWechatMcp: async (token) => configureWechatMcp(executable, activeWorkspace().path, app.getPath('userData'), String(token || '')),
-    testMcpServer: async (name, scope) => testMcpServer(executable, activeWorkspace().path, String(name), scope === 'project' ? 'project' : 'user'),
-    removeMcpServer: async (name, scope) => removeMcpServer(executable, activeWorkspace().path, String(name), scope === 'project' ? 'project' : 'user'),
+    getCapabilityCenter,
+    configureWechatMcp: async (token) => {
+      try {
+        const result = await configureWechatMcp(executable, activeWorkspace().path, app.getPath('userData'), String(token || ''))
+        await capabilityEventStore().append({
+          source: 'MCP · wechatide',
+          action: '添加配置',
+          status: 'success',
+          detail: '微信开发者工具 Token 已保存到本机钥匙串，配置在新建对话加载。',
+        })
+        return result
+      } catch (error) {
+        await capabilityEventStore().append({
+          source: 'MCP · wechatide',
+          action: '添加配置',
+          status: 'failed',
+          detail: errorText(error),
+        })
+        throw error
+      }
+    },
+    saveMcpServer: async (input) => {
+      const workspace = activeWorkspace().path
+      try {
+        await saveMcpServerConfig(workspace, input)
+        await capabilityEventStore().append({
+          source: `MCP · ${input.name}`,
+          action: '添加或更新配置',
+          status: 'success',
+          detail: `${input.scope === 'project' ? '项目级' : '用户级'}配置已保存。连接配置在新建对话加载。`,
+        })
+        return getCapabilityCenter()
+      } catch (error) {
+        await capabilityEventStore().append({
+          source: `MCP · ${input.name}`,
+          action: '添加或更新配置',
+          status: 'failed',
+          detail: errorText(error),
+        })
+        throw error
+      }
+    },
+    setMcpServerEnabled: async (name, scope, enabled) => {
+      const workspace = activeWorkspace().path
+      try {
+        await setMcpServerEnabledConfig(workspace, String(name), scope, enabled)
+        await capabilityEventStore().append({
+          source: `MCP · ${name}`,
+          action: enabled ? '启用' : '停用',
+          status: 'success',
+          detail: `${scope === 'project' ? '项目级' : '用户级'}连接器已${enabled ? '启用' : '停用'}，配置会在新建对话加载。`,
+        })
+        return getCapabilityCenter()
+      } catch (error) {
+        await capabilityEventStore().append({
+          source: `MCP · ${name}`,
+          action: enabled ? '启用' : '停用',
+          status: 'failed',
+          detail: errorText(error),
+        })
+        throw error
+      }
+    },
+    testMcpServer: async (name, scope) => {
+      const result = await testMcpServer(executable, activeWorkspace().path, String(name), scope === 'project' ? 'project' : 'user')
+      await capabilityEventStore().append({
+        source: `MCP · ${name}`,
+        action: '测试并读取工具',
+        status: result.ok ? 'success' : 'failed',
+        detail: `${result.detail}${result.tools.length ? `\\n工具：${result.tools.map((tool) => tool.name).join(', ')}` : ''}`,
+      })
+      return result
+    },
+    removeMcpServer: async (name, scope) => {
+      try {
+        const result = await removeMcpServer(executable, activeWorkspace().path, String(name), scope === 'project' ? 'project' : 'user')
+        await capabilityEventStore().append({
+          source: `MCP · ${name}`,
+          action: '移除配置',
+          status: 'success',
+          detail: `${scope === 'project' ? '项目级' : '用户级'}连接器已移除。`,
+        })
+        return result
+      } catch (error) {
+        await capabilityEventStore().append({
+          source: `MCP · ${name}`,
+          action: '移除配置',
+          status: 'failed',
+          detail: errorText(error),
+        })
+        throw error
+      }
+    },
     removeWorkspace: async (id) => {
       const data = await store.load()
       if (data.workspaces.length <= 1) throw new Error('Keep at least one project folder.')
