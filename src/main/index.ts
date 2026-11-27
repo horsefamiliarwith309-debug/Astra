@@ -1,6 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, protocol, shell } from 'electron'
 import { constants } from 'node:fs'
-import { access, mkdir, unlink } from 'node:fs/promises'
+import { access, mkdir, readFile, unlink } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { AstraProcess, turnParams } from './astra-process'
@@ -22,6 +22,8 @@ import { attachmentRoot, isAttachmentPath, registerAttachmentProtocol, saveFileA
 import { withFilePrompt } from './file-policy'
 import { isAllowedWorkspacePath, selectDesktopWorkspaces, workspaceDefinition } from './workspace-policy'
 import { activeWorkspaceConversationIds, applyWorkspaceMetadata, normalizeWorkspaceName, orderWorkspaces } from './workspace-metadata'
+import { WorkspaceMemoryStore } from './workspace-memory'
+import { buildWorkspaceBriefing, conversationReference, readProjectKnowledge, shouldSeedWorkspaceContext, workspaceContinuationPrompt } from './workspace-briefing'
 import type {
   Approval,
   AstraEvent,
@@ -45,6 +47,7 @@ protocol.registerSchemesAsPrivileged([{
 }])
 
 const store = new DesktopStore()
+let memoryStore: WorkspaceMemoryStore | null = null
 const singleInstanceLock = app.requestSingleInstanceLock()
 let window: BrowserWindow | null = null
 let browserManager: BrowserManager | null = null
@@ -79,6 +82,11 @@ let codexRecoveryAttempted = false
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+function workspaceMemories(): WorkspaceMemoryStore {
+  memoryStore ||= new WorkspaceMemoryStore(path.join(app.getPath('userData'), 'workspace-context.sqlite'))
+  return memoryStore
 }
 
 function activeWorkspace(): Workspace {
@@ -580,6 +588,11 @@ async function handleNotification(conversationId: string, current: AstraProcess,
     await store.save()
     await stopProcessInstance(current)
     if (status === 'completed') {
+      try {
+        workspaceMemories().offerCandidates(conversation)
+      } catch {
+        // Candidate extraction must never change the completed task state.
+      }
       await delay(150)
       await drainQueuedMessages(conversationId).catch(() => undefined)
     }
@@ -717,8 +730,75 @@ async function importHistory(): Promise<{ imported: number; updated: number }> {
 async function importCodex(): Promise<CodexImportResult> {
   const data = await store.load()
   const result = await importCodexSnapshot(data, () => store.save())
+  try {
+    const imported = JSON.parse(await readFile(path.join(codexImportRoot(), 'memories.json'), 'utf8')) as {
+      memories?: Array<{ threadId?: unknown; memory?: unknown }>
+    }
+    const existingByWorkspace = new Map<string, Set<string>>()
+    for (const memory of imported.memories || []) {
+      if (typeof memory.threadId !== 'string' || typeof memory.memory !== 'string' || !memory.memory.trim()) continue
+      const conversation = data.conversations.find((item) => item.id === `codex:${memory.threadId}`)
+      if (!conversation) continue
+      let existing = existingByWorkspace.get(conversation.workspaceId)
+      if (!existing) {
+        existing = new Set(workspaceMemories().listMemories(conversation.workspaceId).map((item) => item.content.trim()))
+        existingByWorkspace.set(conversation.workspaceId, existing)
+      }
+      const content = memory.memory.trim()
+      if (existing.has(content)) continue
+      workspaceMemories().createMemory(conversation.workspaceId, 'decision', content, {
+        conversationId: conversation.id,
+        candidate: true,
+      })
+      existing.add(content)
+    }
+  } catch {
+    // Older Codex snapshots may not contain a memory export.
+  }
   await broadcast()
   return result
+}
+
+async function getWorkspaceBriefing(workspaceId?: string) {
+  await hydrateConversations()
+  const data = await store.load()
+  const workspace = workspaceId
+    ? data.workspaces.find((item) => item.id === workspaceId)
+    : activeWorkspace()
+  if (!workspace) throw new Error('工作区不存在。')
+  const [memories, project] = await Promise.all([
+    Promise.resolve(workspaceMemories().listMemories(workspace.id)),
+    readProjectKnowledge(workspace.path),
+  ])
+  return buildWorkspaceBriefing(workspace, memories, data.conversations, project)
+}
+
+async function searchConversations(query: string, allWorkspaces = false) {
+  await hydrateConversations()
+  const data = await store.load()
+  workspaceMemories().syncConversations(data.conversations.filter((conversation) => conversation.messages.length > 0), data.workspaces)
+  return workspaceMemories().searchConversations(String(query || '').slice(0, 500), allWorkspaces ? null : activeWorkspace().id)
+}
+
+async function referenceConversations(ids: string[]): Promise<Conversation> {
+  const uniqueIds = [...new Set(ids)]
+  if (uniqueIds.length === 0) throw new Error('请选择至少一个要引用的会话。')
+  if (uniqueIds.length > 5) throw new Error('每个新任务最多引用 5 个会话。')
+  await hydrateConversations()
+  const data = await store.load()
+  const references = uniqueIds.map((id) => {
+    const conversation = data.conversations.find((item) => item.id === id)
+    if (!conversation) throw new Error('部分引用会话不存在。')
+    return conversationReference(conversation, workspaceForConversation(conversation))
+  })
+  const conversation = await createConversation()
+  conversation.references = [
+    ...(conversation.references || []).filter((reference) => !uniqueIds.includes(reference.conversationId)),
+    ...references,
+  ].slice(-5)
+  await store.save()
+  await broadcast()
+  return conversation
 }
 
 async function createConversation(): Promise<Conversation> {
@@ -794,14 +874,18 @@ async function startTurn(
     const data = await store.load()
     const requestText = prompt || '请阅读这些文件，总结关键内容。'
     const codexSeed = conversation.source === 'codex' && !conversation.contextSeeded
+    const workspaceSeed = shouldSeedWorkspaceContext(conversation)
     const sideTaskParent = conversation.sideTask && conversation.parentId && !conversation.contextSeeded
       ? data.conversations.find((item) => item.id === conversation.parentId)
       : undefined
+    const briefing = workspaceSeed ? await getWorkspaceBriefing(conversation.workspaceId) : null
     const contextualPrompt = codexSeed
       ? codexContinuationPrompt(conversation, requestText)
       : sideTaskParent
         ? sideTaskContinuationPrompt(sideTaskParent, requestText)
-        : requestText
+        : briefing
+          ? workspaceContinuationPrompt(briefing, conversation.references || [], requestText)
+          : requestText
     const turnText = withFilePrompt(contextualPrompt, attachments)
     const now = new Date().toISOString()
     if (queuedMessage) {
@@ -870,8 +954,9 @@ async function startTurn(
     })
     if (codexSeed || sideTaskParent) {
       conversation.contextSeeded = true
-      await store.save()
     }
+    if (workspaceSeed) conversation.workspaceContextSeeded = true
+    if (codexSeed || sideTaskParent || workspaceSeed) await store.save()
     setRunning()
     void broadcast()
   } catch (error) {
@@ -1070,6 +1155,7 @@ async function deleteConversations(ids: string[]): Promise<void> {
   data.deletedConversationIds = [...new Set([...data.deletedConversationIds, ...targets.map((conversation) => conversation.id)])]
   data.conversations = data.conversations.filter((conversation) => !idSet.has(conversation.id))
   for (const id of uniqueIds) {
+    workspaceMemories().deleteConversation(id)
     hydratedCodexConversations.delete(id)
     hydratedAstraConversations.delete(id)
     clearApprovals(id)
@@ -1209,7 +1295,10 @@ function registerIpc(): void {
         || data.conversations.some((conversation) => conversation.workspaceId === id && startingTurns.has(conversation.id))
       if (workspaceBusy) throw new Error('Stop the tasks in this project before removing it.')
       data.workspaces = data.workspaces.filter((item) => item.id !== id)
+      const removedConversationIds = data.conversations.filter((item) => item.workspaceId === id).map((item) => item.id)
       data.conversations = data.conversations.filter((item) => item.workspaceId !== id)
+      for (const conversationId of removedConversationIds) workspaceMemories().deleteConversation(conversationId)
+      workspaceMemories().clearMemories(id)
       if (data.settings.activeWorkspaceId === id) {
         data.settings.activeWorkspaceId = data.workspaces[0].id
         const active = data.conversations.find((item) => item.workspaceId === data.workspaces[0].id && !item.archivedAt)
@@ -1239,6 +1328,24 @@ function registerIpc(): void {
       await broadcast()
     },
     newConversation: createConversation,
+    getWorkspaceBriefing,
+    listWorkspaceMemories: async (workspaceId) => {
+      const data = await store.load()
+      const id = workspaceId || activeWorkspace().id
+      if (!data.workspaces.some((workspace) => workspace.id === id)) throw new Error('工作区不存在。')
+      return workspaceMemories().listMemories(id)
+    },
+    createWorkspaceMemory: async (workspaceId, kind, content) => {
+      const data = await store.load()
+      if (!data.workspaces.some((workspace) => workspace.id === workspaceId)) throw new Error('工作区不存在。')
+      return workspaceMemories().createMemory(workspaceId, kind, content)
+    },
+    updateWorkspaceMemory: async (id, patch) => workspaceMemories().updateMemory(id, patch),
+    confirmWorkspaceMemory: async (id) => workspaceMemories().confirmMemory(id),
+    deleteWorkspaceMemory: async (id) => workspaceMemories().deleteMemory(id),
+    clearWorkspaceMemories: async (workspaceId) => workspaceMemories().clearMemories(workspaceId),
+    searchConversations,
+    referenceConversations,
     importHistory,
     importCodex,
     detectCodex: async () => detectCodexResources((await store.load()).restrictWorkspaces),
@@ -1500,6 +1607,8 @@ if (!singleInstanceLock) {
   })
   app.on('before-quit', () => {
     clearInterval(turnStallWatchdog)
+    memoryStore?.close()
+    memoryStore = null
     for (const conversationId of subagentPollers.keys()) stopSubagentPolling(conversationId)
     for (const current of liveProcesses) void stopProcessInstance(current)
   })
