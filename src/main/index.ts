@@ -12,6 +12,7 @@ import { codexImportRoot, detectCodexResources, importCodexSnapshot, isCodexImpo
 import { isAstraConversationPath, readAstraConversationSnapshot, saveAstraConversationSnapshot } from './astra-conversations'
 import { canRestartUnrestorableThread, codexContinuationPrompt, findEmptyConversation, normalizeEmptyConversations, sideTaskContinuationPrompt } from './conversation-context'
 import { BrowserManager } from './browser'
+import { readDocumentPreview } from './document-preview'
 import { configureWechatMcp, getExternalCapabilities, removeMcpServer, testMcpServer } from './mcp'
 import { completeMessageStep, completeRunningSteps, completeToolStep, startMessageStep, startToolStep, updateThinkingStep } from './run-steps'
 import { attachmentRoot, isAttachmentPath, registerAttachmentProtocol, saveFileAttachments } from './attachments'
@@ -962,6 +963,17 @@ async function startSideTask(id: string): Promise<Conversation> {
   return conversation
 }
 
+async function openExternalUrl(value: string): Promise<void> {
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    throw new Error('链接格式不正确。')
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('只支持 HTTP 和 HTTPS 链接。')
+  await shell.openExternal(url.href)
+}
+
 function registerIpc(): void {
   const browser = () => {
     if (!browserManager) throw new Error('桌面窗口尚未就绪。')
@@ -1083,6 +1095,12 @@ function registerIpc(): void {
       if (!isAttachmentPath(filePath)) throw new Error('只能打开 Astra Desktop 的附件文件。')
       const error = await shell.openPath(filePath)
       if (error) throw new Error(error)
+    },
+    openExternal: (url) => openExternalUrl(String(url)),
+    readDocument: (filePath) => {
+      const workspace = activeWorkspace()
+      if (workspace.available === false) throw new Error('项目目录不存在。')
+      return readDocumentPreview(workspace.path, String(filePath))
     },
     browser: browserApi,
     onEvent: (listener) => subscribe('astra:event', listener),
