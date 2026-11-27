@@ -1,0 +1,120 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { execFile } from 'node:child_process'
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { promisify } from 'node:util'
+
+const state = vi.hoisted(() => ({ userData: '' }))
+vi.mock('electron', () => ({
+  app: { getPath: (name: string) => name === 'userData' ? state.userData : '/tmp' },
+}))
+
+import { codexWorkspaceRoot, copyCodexWorkspace, isCodexWorkspacePath } from '../src/main/codex-workspace'
+
+const execute = promisify(execFile)
+
+describe('copyCodexWorkspace', () => {
+  let root = ''
+  let source = ''
+  let codexHome = ''
+
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), 'astra-codex-workspace-'))
+    state.userData = path.join(root, 'app')
+    codexHome = path.join(root, 'codex')
+    source = path.join(root, 'project')
+    await mkdir(state.userData, { recursive: true })
+    await mkdir(codexHome, { recursive: true })
+    await mkdir(source, { recursive: true })
+    vi.stubEnv('CODEX_HOME', codexHome)
+  })
+
+  afterEach(async () => {
+    vi.unstubAllEnvs()
+    await rm(root, { recursive: true, force: true })
+  })
+
+  it('copies project files and Git history into an independent Astra directory', async () => {
+    await writeFile(path.join(source, 'index.ts'), 'export const value = 1\n')
+    await writeFile(path.join(source, '.gitignore'), 'node_modules\n')
+    await writeFile(path.join(source, '.env.example'), 'EXAMPLE=value\n')
+    await mkdir(path.join(source, '.codex'), { recursive: true })
+    await writeFile(path.join(source, '.codex', 'config.toml'), 'model = "test"\n')
+    await mkdir(path.join(source, 'node_modules'), { recursive: true })
+    await writeFile(path.join(source, 'node_modules', 'cache.txt'), 'generated\n')
+    await execute('git', ['init', '--quiet', source])
+    await execute('git', ['-C', source, 'config', 'user.name', 'Test'])
+    await execute('git', ['-C', source, 'config', 'user.email', 'test@example.invalid'])
+    await execute('git', ['-C', source, 'add', '.'])
+    await execute('git', ['-C', source, 'commit', '--quiet', '-m', 'Initial'])
+
+    const copy = await copyCodexWorkspace(source)
+    expect(copy.path.startsWith(codexWorkspaceRoot())).toBe(true)
+    expect(copy.path).not.toBe(source)
+    expect(isCodexWorkspacePath(copy.path)).toBe(true)
+    expect(await readFile(path.join(copy.path, 'index.ts'), 'utf8')).toBe('export const value = 1\n')
+    expect(await readFile(path.join(copy.path, '.gitignore'), 'utf8')).toBe('node_modules\n')
+    expect(await readFile(path.join(copy.path, '.env.example'), 'utf8')).toBe('EXAMPLE=value\n')
+    expect(await readFile(path.join(copy.path, '.codex', 'config.toml'), 'utf8')).toBe('model = "test"\n')
+    expect((await readdir(path.join(copy.path))).includes('node_modules')).toBe(false)
+    expect((await lstat(path.join(copy.path, '.git'))).isDirectory()).toBe(true)
+    expect((await execute('git', ['-C', copy.path, 'log', '--oneline'])).stdout).toContain('Initial')
+    expect((await execute('git', ['-C', copy.path, 'remote', '-v'])).stdout.trim()).toBe('')
+
+    await writeFile(path.join(copy.path, 'index.ts'), 'export const value = 2\n')
+    expect(await readFile(path.join(source, 'index.ts'), 'utf8')).toBe('export const value = 1\n')
+    const reused = await copyCodexWorkspace(source)
+    expect(reused.path).toBe(copy.path)
+    expect(await readFile(path.join(reused.path, 'index.ts'), 'utf8')).toBe('export const value = 2\n')
+  })
+
+  it('copies initialized Git repositories that do not have a first commit', async () => {
+    await writeFile(path.join(source, 'uncommitted.txt'), 'work in progress\n')
+    await execute('git', ['init', '--quiet', source])
+
+    const copy = await copyCodexWorkspace(source)
+    expect(await readFile(path.join(copy.path, 'uncommitted.txt'), 'utf8')).toBe('work in progress\n')
+    expect((await lstat(path.join(copy.path, '.git'))).isDirectory()).toBe(true)
+    expect((await execute('git', ['-C', copy.path, 'remote', '-v'])).stdout.trim()).toBe('')
+  })
+
+  it('preserves Git context when the Codex cwd is a repository subdirectory', async () => {
+    const repository = path.join(root, 'repository')
+    const nested = path.join(repository, 'packages', 'app')
+    await mkdir(nested, { recursive: true })
+    await writeFile(path.join(repository, 'root.txt'), 'repository root\n')
+    await writeFile(path.join(nested, 'nested.txt'), 'nested project\n')
+    await execute('git', ['init', '--quiet', repository])
+    await execute('git', ['-C', repository, 'config', 'user.name', 'Test'])
+    await execute('git', ['-C', repository, 'config', 'user.email', 'test@example.invalid'])
+    await execute('git', ['-C', repository, 'add', '.'])
+    await execute('git', ['-C', repository, 'commit', '--quiet', '-m', 'Initial'])
+
+    const copy = await copyCodexWorkspace(nested)
+    expect(copy.path.endsWith(path.join('repository', 'packages', 'app'))).toBe(true)
+    expect(await readFile(path.join(copy.path, 'nested.txt'), 'utf8')).toBe('nested project\n')
+    expect(await readFile(path.join(path.dirname(copy.path), '..', 'root.txt'), 'utf8')).toBe('repository root\n')
+    expect((await execute('git', ['-C', copy.path, 'log', '--oneline'])).stdout).toContain('Initial')
+    expect((await execute('git', ['-C', copy.path, 'remote', '-v'])).stdout.trim()).toBe('')
+  })
+
+  it('dereferences external symlinks without changing the source link', async () => {
+    const external = path.join(root, 'external.txt')
+    await writeFile(external, 'external content\n')
+    await symlink(external, path.join(source, 'linked.txt'))
+
+    const copy = await copyCodexWorkspace(source)
+    expect((await lstat(path.join(copy.path, 'linked.txt'))).isSymbolicLink()).toBe(false)
+    expect(await readFile(path.join(copy.path, 'linked.txt'), 'utf8')).toBe('external content\n')
+    expect((await lstat(path.join(source, 'linked.txt'))).isSymbolicLink()).toBe(true)
+  })
+
+  it('rejects Codex home and creates an empty isolated workspace for a missing source', async () => {
+    await expect(copyCodexWorkspace(codexHome)).rejects.toThrow('Codex 配置目录')
+    const missing = path.join(root, 'missing-project')
+    const copy = await copyCodexWorkspace(missing)
+    expect(copy.sourceAvailable).toBe(false)
+    expect(await readdir(copy.path)).toEqual([])
+  })
+})
