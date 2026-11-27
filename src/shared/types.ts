@@ -101,6 +101,7 @@ export type ChatMessage = {
   steps?: RunStep[]
   usage?: TokenUsage
   model?: string
+  collaborationTaskId?: string
   attachments?: FileAttachment[]
 }
 
@@ -203,6 +204,22 @@ export interface ConversationReference {
   summary: string
 }
 
+export type CollaborationTaskStatus = 'queued' | 'running' | 'completed' | 'failed' | 'interrupted'
+
+export interface CollaborationTask {
+  id: string
+  originConversationId: string
+  targetConversationId: string
+  workspaceId: string
+  instruction: string
+  status: CollaborationTaskStatus
+  depth: number
+  createdAt: string
+  updatedAt: string
+  result?: string
+  error?: string
+}
+
 export interface ConversationSearchResult {
   conversationId: string
   workspaceId: string
@@ -288,6 +305,7 @@ export interface Conversation {
   contextSeeded?: boolean
   workspaceContextSeeded?: boolean
   references?: ConversationReference[]
+  referencesSeeded?: boolean
   resumeUnavailable?: boolean
   pinnedGlobal?: boolean
   pinnedWorkspace?: boolean
@@ -506,6 +524,8 @@ export type DesktopApi = {
   clearWorkspaceMemories(workspaceId: string): Promise<number>
   searchConversations(query: string, allWorkspaces?: boolean): Promise<ConversationSearchResult[]>
   referenceConversations(ids: string[]): Promise<Conversation>
+  attachConversationReferences(conversationId: string, ids: string[]): Promise<Conversation>
+  dispatchConversationInstruction(originConversationId: string, targetConversationId: string, instruction: string): Promise<CollaborationTask>
   importHistory(): Promise<{ imported: number; updated: number }>
   importCodex(): Promise<CodexImportResult>
   detectCodex(): Promise<CodexDetection>

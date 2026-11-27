@@ -43,6 +43,7 @@ import {
   ReloadOutlined,
   RollbackOutlined,
   SearchOutlined,
+  SendOutlined,
   SettingOutlined,
   SmileOutlined,
   StopOutlined,
@@ -71,6 +72,7 @@ import { WorkspaceAppearanceModal } from './WorkspaceAppearanceModal'
 import { WorkspaceIcon } from './WorkspaceIcon'
 import { WorkspaceBriefingPanel } from './WorkspaceBriefingPanel'
 import { ConversationReferenceModal } from './ConversationReferenceModal'
+import { ConversationDispatchModal } from './ConversationDispatchModal'
 import { MemoryCenter } from './MemoryCenter'
 import { theme } from './theme'
 import './styles.css'
@@ -296,6 +298,7 @@ function Sidebar({
   onArchive,
   onDelete,
   onSideTask,
+  onDelegate,
   onCopyId,
 }: {
   snapshot: DesktopSnapshot
@@ -318,6 +321,7 @@ function Sidebar({
   onArchive: (ids: string[]) => void
   onDelete: (ids: string[]) => void
   onSideTask: (id: string) => void
+  onDelegate: (conversation: Conversation) => void
   onCopyId: (id: string) => void
 }) {
   const [query, setQuery] = useState('')
@@ -399,6 +403,7 @@ function Sidebar({
                 { key: 'group', label: '移动到分组', icon: <FolderOutlined /> },
                 { key: 'unread', label: conversation.unread ? '标记为已读' : '标记为未读', icon: <MailOutlined /> },
                 { key: 'side-task', label: '开始侧边任务', icon: <BranchesOutlined /> },
+                { key: 'delegate', label: '向此会话派发任务', icon: <SendOutlined />, disabled: snapshot.settings.activeConversationId === conversation.id || Boolean(conversation.archivedAt) || Boolean(conversation.sideTask) },
                 {
                   key: 'more',
                   label: '更多',
@@ -458,6 +463,7 @@ function Sidebar({
                     else if (key === 'unread') onUpdateMetadata([conversation.id], { unread: !conversation.unread })
                     else if (key === 'mark-read') onUpdateMetadata([conversation.id], { unread: false })
                     else if (key === 'side-task') onSideTask(conversation.id)
+                    else if (key === 'delegate') onDelegate(conversation)
                     else if (key === 'copy-id') onCopyId(conversation.id)
                     else if (key === 'archive') onArchive([conversation.id])
                     else if (key === 'restore' || key === 'restore-main') onUpdateMetadata([conversation.id], { archivedAt: null })
@@ -664,6 +670,7 @@ function WorkspaceApp() {
   const [selectedSubagentId, setSelectedSubagentId] = useState<string | null>(null)
   const [view, setView] = useState<'chat' | 'imports' | 'capabilities' | 'usage' | 'memory'>('chat')
   const [referenceOpen, setReferenceOpen] = useState(false)
+  const [dispatchTarget, setDispatchTarget] = useState<Conversation | null>(null)
   const [detection, setDetection] = useState<CodexDetection | null>(null)
   const [detecting, setDetecting] = useState(false)
   const [codexImporting, setCodexImporting] = useState(false)
@@ -1375,6 +1382,9 @@ function WorkspaceApp() {
     onArchive: archiveConversations,
     onDelete: deleteConversations,
     onSideTask: startSideTask,
+    onDelegate: (target: Conversation) => {
+      if (conversation && conversation.id !== target.id) setDispatchTarget(target)
+    },
     onCopyId: copyConversationId,
   }
   const railProps = {
@@ -1797,12 +1807,30 @@ function WorkspaceApp() {
         <ConversationReferenceModal
           open={referenceOpen}
           workspace={activeWorkspace}
+          currentConversationId={conversation?.id || ''}
           onClose={() => setReferenceOpen(false)}
           onReferenced={(created) => {
             setReferenceOpen(false)
             setView('chat')
             void execute(() => window.astraDesktop.selectConversation(created.id))
             inputRef.current?.focus()
+          }}
+          onAttach={() => {
+            setReferenceOpen(false)
+            message.success('已加入当前对话，下一次请求生效')
+            inputRef.current?.focus()
+          }}
+        />
+      )}
+
+      {conversation && (
+        <ConversationDispatchModal
+          origin={conversation}
+          target={dispatchTarget}
+          onClose={() => setDispatchTarget(null)}
+          onDispatched={(task) => {
+            setDispatchTarget(null)
+            message.success(task.status === 'queued' ? '已加入目标对话队列' : '已派发，等待结果回传')
           }}
         />
       )}

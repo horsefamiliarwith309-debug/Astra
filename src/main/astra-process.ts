@@ -25,7 +25,7 @@ export class AstraProcess {
     private readonly model: string,
     private readonly launcher: Launcher = spawn,
     private readonly additionalDirectories: readonly string[] = [],
-    private readonly options: { instructionsEnabled?: boolean } = {},
+    private readonly options: { instructionsEnabled?: boolean; environment?: Record<string, string> } = {},
     private readonly environment: Record<string, string> = {},
   ) {}
 
@@ -41,7 +41,7 @@ export class AstraProcess {
   }
 
   private async launch(): Promise<void> {
-    const env = { ...process.env, ...this.environment }
+    const env = { ...process.env, ...this.options.environment, ...this.environment }
     delete env.ASTRA_CLI_AUTO_APPROVE
     const child = this.launcher(this.executable, serveArgs(this.model, this.additionalDirectories, this.options), {
       cwd: this.cwd,

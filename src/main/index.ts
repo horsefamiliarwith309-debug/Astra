@@ -43,11 +43,13 @@ import { isAllowedWorkspacePath, selectDesktopWorkspaces, workspaceDefinition } 
 import { activeWorkspaceConversationIds, applyWorkspaceMetadata, normalizeWorkspaceName, orderWorkspaces } from './workspace-metadata'
 import { WorkspaceMemoryStore } from './workspace-memory'
 import { buildWorkspaceBriefing, conversationReference, readProjectKnowledge, shouldSeedWorkspaceContext, workspaceContinuationPrompt } from './workspace-briefing'
+import { collaborationInstructionPrompt, collaborationInstructions, conversationListItem, conversationReadout, ConversationCollaborationServer, ensureCollaborationCli, referencedConversationsPrompt, validateCollaborationDispatch, type CollaborationRequest } from './conversation-collaboration'
 import type {
   Approval,
   AstraEvent,
   AuthInfo,
   AutomationState,
+  CollaborationTask,
   ChatMessage,
   CodexImportResult,
   CapabilityCenterSnapshot,
@@ -70,6 +72,9 @@ protocol.registerSchemesAsPrivileged([{
 const store = new DesktopStore()
 let memoryStore: WorkspaceMemoryStore | null = null
 let capabilityEvents: CapabilityEventStore | null = null
+let collaborationServer: ConversationCollaborationServer | null = null
+let collaborationSocket = ''
+let collaborationCli = ''
 const singleInstanceLock = app.requestSingleInstanceLock()
 let window: BrowserWindow | null = null
 let browserManager: BrowserManager | null = null
@@ -88,6 +93,7 @@ interface ActiveTurn {
   process: AstraProcess
   lastActivityAt: number
   runId?: string
+  collaborationTaskId?: string
 }
 const activeTurns = new Map<string, ActiveTurn>()
 const interruptedTurns = new Set<string>()
@@ -314,6 +320,11 @@ async function startProcess(workspace: Workspace, conversationId = ''): Promise<
   const binDirectory = path.dirname(automationWrapperPath())
   const current = new AstraProcess(executable, workspace.path, data.settings.model, undefined, [attachmentRoot(), automationRoot()], {
     instructionsEnabled: workspace.instructionsEnabled !== false,
+    environment: conversationId ? {
+      ASTRA_DESKTOP_CONVERSATION_ID: conversationId,
+      ASTRA_DESKTOP_COLLABORATION_SOCKET: collaborationSocket,
+      ASTRA_DESKTOP_COLLABORATION_CLI: collaborationCli,
+    } : {},
   }, {
     PATH: [binDirectory, process.env.PATH || ''].filter(Boolean).join(path.delimiter),
     ASTRA_DESKTOP_AUTOMATION_CONVERSATION: conversationId,
@@ -654,6 +665,15 @@ async function handleNotification(conversationId: string, current: AstraProcess,
         tools: [],
       })
     }
+    const collaborationError = status === 'completed'
+      ? undefined
+      : String((params.error as { message?: string } | undefined)?.message || message?.text || 'Astra task failed.')
+    await finishCollaborationTask(
+      active?.collaborationTaskId,
+      status === 'completed' ? 'completed' : interrupted ? 'interrupted' : 'failed',
+      message?.text,
+      collaborationError,
+    )
     if (store.getCurrent().settings.activeConversationId !== conversationId) conversation.unread = true
     if (store.getCurrent().subagents.some((item) => item.parentId === conversationId)) {
       await syncConversationSubagents(conversationId).catch(() => failRunningSubagents(conversationId, '无法读取子智能体最终状态。'))
@@ -737,6 +757,7 @@ async function failTurn(conversationId: string, text: string, assistantMessageId
     await persistConversationSnapshot(conversation)
     await store.save()
   }
+  await finishCollaborationTask(active?.collaborationTaskId, interrupted ? 'interrupted' : 'failed', undefined, text)
   setRunning()
   void broadcast()
 }
@@ -888,6 +909,152 @@ async function referenceConversations(ids: string[]): Promise<Conversation> {
   return conversation
 }
 
+async function attachConversationReferences(conversationId: string, ids: string[]): Promise<Conversation> {
+  const uniqueIds = [...new Set(ids)]
+  if (uniqueIds.length === 0 || uniqueIds.length > 5) throw new Error('每次最多引用 5 个会话。')
+  await hydrateConversations()
+  const data = await store.load()
+  const conversation = data.conversations.find((item) => item.id === conversationId)
+  if (!conversation) throw new Error('当前对话不存在。')
+  const references = uniqueIds.map((id) => {
+    if (id === conversationId) throw new Error('不能引用当前对话自身。')
+    const source = data.conversations.find((item) => item.id === id)
+    if (!source) throw new Error('部分引用会话不存在。')
+    return conversationReference(source, workspaceForConversation(source))
+  })
+  conversation.references = [
+    ...(conversation.references || []).filter((reference) => !uniqueIds.includes(reference.conversationId)),
+    ...references,
+  ].slice(-5)
+  conversation.referencesSeeded = false
+  await persistConversationSnapshot(conversation)
+  await store.save()
+  await broadcast()
+  return conversation
+}
+
+async function finishCollaborationTask(
+  taskId: string | undefined,
+  status: CollaborationTask['status'],
+  result?: string,
+  error?: string,
+): Promise<void> {
+  if (!taskId) return
+  const data = store.getCurrent()
+  const task = data.collaborationTasks.find((item) => item.id === taskId)
+  if (!task || ['completed', 'failed', 'interrupted'].includes(task.status)) return
+  const now = new Date().toISOString()
+  task.status = status
+  task.updatedAt = now
+  task.result = result?.slice(0, 4_000)
+  task.error = error?.slice(0, 1_000)
+  const origin = data.conversations.find((item) => item.id === task.originConversationId)
+  const target = data.conversations.find((item) => item.id === task.targetConversationId)
+  if (origin) {
+    origin.messages.push({
+      id: crypto.randomUUID(),
+      role: 'system',
+      text: [
+        `协作回传 · ${target?.title || '目标对话'} · ${status === 'completed' ? '已完成' : status === 'interrupted' ? '已停止' : '失败'}`,
+        `任务 ID：${task.id}`,
+        (error || result || '目标对话已结束。').slice(0, 4_000),
+      ].join('\n\n'),
+      createdAt: now,
+      status: status === 'failed' ? 'failed' : status === 'interrupted' ? 'interrupted' : 'completed',
+      tools: [],
+      collaborationTaskId: task.id,
+    })
+    origin.updatedAt = now
+    if (data.settings.activeConversationId !== origin.id) origin.unread = true
+    await persistConversationSnapshot(origin)
+  }
+  await store.save()
+  await broadcast()
+}
+
+async function dispatchConversationInstruction(
+  originConversationId: string,
+  targetConversationId: string,
+  instruction: string,
+  requestId?: string,
+): Promise<CollaborationTask> {
+  await hydrateConversations()
+  const data = await store.load()
+  if (requestId && !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,99}$/.test(requestId)) throw new Error('协作请求 ID 格式不正确。')
+  if (requestId) {
+    const existing = data.collaborationTasks.find((task) => task.id === requestId && task.originConversationId === originConversationId)
+    if (existing) return existing
+  }
+  const origin = data.conversations.find((item) => item.id === originConversationId)
+  const target = data.conversations.find((item) => item.id === targetConversationId)
+  const depth = validateCollaborationDispatch(origin, target, instruction, data.collaborationTasks)
+  const now = new Date().toISOString()
+  const task: CollaborationTask = {
+    id: requestId || crypto.randomUUID(),
+    originConversationId,
+    targetConversationId,
+    workspaceId: target!.workspaceId,
+    instruction: instruction.trim(),
+    status: 'queued',
+    depth,
+    createdAt: now,
+    updatedAt: now,
+  }
+  data.collaborationTasks.unshift(task)
+  data.collaborationTasks = data.collaborationTasks.slice(0, 200)
+  target!.messages.push({
+    id: crypto.randomUUID(),
+    role: 'user',
+    text: task.instruction,
+    createdAt: now,
+    status: 'queued',
+    tools: [],
+    collaborationTaskId: task.id,
+  })
+  target!.updatedAt = now
+  await persistConversationSnapshot(target!)
+  await store.save()
+  await broadcast()
+  await drainQueuedMessages(targetConversationId).catch(() => undefined)
+  return data.collaborationTasks.find((item) => item.id === task.id) || task
+}
+
+async function handleCollaborationRequest(request: CollaborationRequest): Promise<unknown> {
+  await hydrateConversations()
+  const data = await store.load()
+  const origin = data.conversations.find((item) => item.id === request.originConversationId)
+  if (!origin) throw new Error('来源对话不存在或已被删除。')
+  if (request.command === 'list') {
+    return data.conversations.filter((conversation) => conversation.workspaceId === origin.workspaceId)
+      .map((conversation) => ({
+        ...conversationListItem(conversation, activeTurns.has(conversation.id) || startingTurns.has(conversation.id)),
+        self: conversation.id === origin.id,
+        dispatchEligible: conversation.id !== origin.id && !conversation.archivedAt && !conversation.sideTask && !conversation.resumeUnavailable,
+      }))
+  }
+  if (request.command === 'read') {
+    const target = data.conversations.find((item) => item.id === request.args[0] && item.workspaceId === origin.workspaceId)
+    if (!target) throw new Error('目标对话不存在或不在当前工作区。')
+    return conversationReadout(target, activeTurns.has(target.id) || startingTurns.has(target.id))
+  }
+  if (request.command === 'send') {
+    return dispatchConversationInstruction(origin.id, String(request.args[0] || ''), request.args.slice(1).join(' '), request.requestId)
+  }
+  if (request.command === 'status') {
+    const task = data.collaborationTasks.find((item) => item.id === request.args[0] && item.originConversationId === origin.id)
+    if (!task) throw new Error('协作任务不存在或不属于当前对话。')
+    return task
+  }
+  throw new Error('未知协作命令。')
+}
+
+async function startCollaborationServer(): Promise<void> {
+  collaborationSocket = path.join(app.getPath('userData'), 'conversation-collaboration.sock')
+  collaborationCli = await ensureCollaborationCli(app.getPath('userData'))
+  collaborationServer = new ConversationCollaborationServer(collaborationSocket, handleCollaborationRequest)
+  await collaborationServer.start()
+}
+
 async function createConversation(): Promise<Conversation> {
   const data = await store.load()
   const workspace = activeWorkspace()
@@ -953,13 +1120,24 @@ async function startTurn(
   let assistantMessageId: string | undefined
   try {
     const data = await store.load()
-    const requestText = prompt || '请阅读这些文件，总结关键内容。'
+    const collaborationTask = queuedMessage?.collaborationTaskId
+      ? data.collaborationTasks.find((task) => task.id === queuedMessage.collaborationTaskId)
+      : undefined
+    if (collaborationTask) {
+      collaborationTask.status = 'running'
+      collaborationTask.updatedAt = new Date().toISOString()
+    }
+    const origin = collaborationTask ? data.conversations.find((item) => item.id === collaborationTask.originConversationId) : undefined
+    const requestText = collaborationTask
+      ? collaborationInstructionPrompt(collaborationTask, origin?.title || '来源对话')
+      : prompt || '请阅读这些文件，总结关键内容。'
     const codexSeed = conversation.source === 'codex' && !conversation.contextSeeded
     const branchSeed = conversation.branchSeed && !conversation.contextSeeded
     const workspaceSeed = shouldSeedWorkspaceContext(conversation)
     const sideTaskParent = conversation.sideTask && conversation.parentId && !conversation.contextSeeded
       ? data.conversations.find((item) => item.id === conversation.parentId)
       : undefined
+    const referenceSeed = !codexSeed && !branchSeed && !workspaceSeed && !sideTaskParent && !conversation.referencesSeeded && Boolean(conversation.references?.length)
     const briefing = workspaceSeed ? await getWorkspaceBriefing(conversation.workspaceId) : null
     const contextualPrompt = codexSeed
       ? codexContinuationPrompt(conversation, requestText)
@@ -967,6 +1145,8 @@ async function startTurn(
         ? codexContinuationPrompt(conversation, requestText)
       : sideTaskParent
         ? sideTaskContinuationPrompt(sideTaskParent, requestText)
+      : referenceSeed
+        ? referencedConversationsPrompt(conversation.references || [], requestText)
         : briefing
           ? workspaceContinuationPrompt(briefing, conversation.references || [], requestText)
           : requestText
@@ -974,6 +1154,7 @@ async function startTurn(
     const now = new Date().toISOString()
     const workspace = workspaceForConversation(conversation)
     const instructions = workspace.instructionsEnabled === false ? null : await readWorkspaceInstructions(workspace)
+    const turnInstructions = [instructions?.content, collaborationServer ? collaborationInstructions() : ''].filter(Boolean).join('\n\n')
     seedConversationContext(
       conversation,
       models.find((model) => model.name === data.settings.model),
@@ -1036,7 +1217,7 @@ async function startTurn(
         reasoningEffort: models.find((model) => model.name === data.settings.model)?.reasoningEfforts.includes(data.settings.reasoningEffort || '')
           ? data.settings.reasoningEffort
           : undefined,
-        workspaceInstructions: instructions?.content,
+        workspaceInstructions: turnInstructions,
         developerInstructions: automationInstructions(),
       }))
       const id = (result.turn as { id?: string })?.id
@@ -1051,16 +1232,22 @@ async function startTurn(
       turnId,
       process: current!,
       lastActivityAt: Date.now(),
+      collaborationTaskId: queuedMessage?.collaborationTaskId,
     })
     if (codexSeed || branchSeed || sideTaskParent) {
       conversation.contextSeeded = true
     }
-    if (workspaceSeed) conversation.workspaceContextSeeded = true
-    if (codexSeed || branchSeed || sideTaskParent || workspaceSeed) await store.save()
+    if (workspaceSeed) {
+      conversation.workspaceContextSeeded = true
+      if (conversation.references?.length) conversation.referencesSeeded = true
+    }
+    if (referenceSeed) conversation.referencesSeeded = true
+    if (codexSeed || branchSeed || sideTaskParent || workspaceSeed || referenceSeed) await store.save()
     setRunning()
     void broadcast()
   } catch (error) {
     await failTurn(conversationId, describeTurnError(error), assistantMessageId)
+    await finishCollaborationTask(queuedMessage?.collaborationTaskId, 'failed', undefined, describeTurnError(error))
     if (current) await stopProcessInstance(current)
     throw error
   } finally {
@@ -1185,6 +1372,7 @@ async function cancelQueuedMessage(conversationId: string, messageId: string): P
   }
   await persistConversationSnapshot(conversation)
   await store.save()
+  await finishCollaborationTask(message.collaborationTaskId, 'interrupted', undefined, '排队中的协作任务已取消。')
   await broadcast()
 }
 
@@ -1229,8 +1417,16 @@ async function updateConversationMetadata(ids: string[], input: ConversationMeta
   if (patch.archivedAt && targets.some((conversation) => conversation && (activeTurns.has(conversation.id) || startingTurns.has(conversation.id)))) {
     throw new Error('请先停止运行中的任务，再归档会话。')
   }
+  const interruptedTaskIds: string[] = []
   for (const conversation of targets) {
     if (!conversation) continue
+    if (patch.archivedAt) {
+      for (const message of conversation.messages) {
+        if (message.status !== 'queued' || !message.collaborationTaskId) continue
+        message.status = 'interrupted'
+        interruptedTaskIds.push(message.collaborationTaskId)
+      }
+    }
     if (patch.title !== undefined) {
       conversation.title = patch.title
       conversation.titleOverride = patch.title
@@ -1247,10 +1443,13 @@ async function updateConversationMetadata(ids: string[], input: ConversationMeta
       else delete conversation.archivedAt
     }
   }
-  if (patch.title !== undefined) {
+  if (patch.title !== undefined || patch.archivedAt) {
     for (const conversation of targets) {
       if (conversation) await persistConversationSnapshot(conversation)
     }
+  }
+  for (const taskId of interruptedTaskIds) {
+    await finishCollaborationTask(taskId, 'interrupted', undefined, '目标对话已归档。')
   }
   const active = data.conversations.find((conversation) => conversation.id === data.settings.activeConversationId)
   if (!active || active.archivedAt) {
@@ -1290,6 +1489,7 @@ async function deleteConversations(ids: string[]): Promise<void> {
   await removeSubagentsForParents(idSet)
   data.deletedConversationIds = [...new Set([...data.deletedConversationIds, ...targets.map((conversation) => conversation.id)])]
   data.conversations = data.conversations.filter((conversation) => !idSet.has(conversation.id))
+  data.collaborationTasks = data.collaborationTasks.filter((task) => !idSet.has(task.originConversationId) && !idSet.has(task.targetConversationId))
   for (const id of uniqueIds) {
     workspaceMemories().deleteConversation(id)
     hydratedCodexConversations.delete(id)
@@ -1694,6 +1894,8 @@ function registerIpc(): void {
     clearWorkspaceMemories: async (workspaceId) => workspaceMemories().clearMemories(workspaceId),
     searchConversations,
     referenceConversations,
+    attachConversationReferences,
+    dispatchConversationInstruction,
     importHistory,
     importCodex,
     detectCodex: async () => detectCodexResources((await store.load()).restrictWorkspaces),
@@ -1974,6 +2176,11 @@ if (!singleInstanceLock) {
 
   app.whenReady().then(async () => {
     registerAttachmentProtocol()
+    await startCollaborationServer().catch(() => {
+      collaborationServer = null
+      collaborationSocket = ''
+      collaborationCli = ''
+    })
     registerIpc()
     await createWindow()
     try {
@@ -2005,6 +2212,8 @@ if (!singleInstanceLock) {
   })
   app.on('before-quit', () => {
     clearInterval(turnStallWatchdog)
+    void collaborationServer?.stop()
+    collaborationServer = null
     memoryStore?.close()
     memoryStore = null
     for (const conversationId of subagentPollers.keys()) stopSubagentPolling(conversationId)
