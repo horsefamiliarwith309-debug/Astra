@@ -130,10 +130,25 @@ export class AstraProcess {
     if (!child) return
     this.child = null
     this.failAll(new Error('Astra App Server stopped.'))
+
+    let exited = false
+    const exitPromise = new Promise<void>((resolve) => {
+      child.once('exit', () => {
+        exited = true
+        resolve()
+      })
+    })
+    const waitForExit = async (timeoutMs: number): Promise<boolean> => {
+      await Promise.race([exitPromise, new Promise((resolve) => setTimeout(resolve, timeoutMs))])
+      return exited
+    }
+
     child.stdin.end()
-    const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
-    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 800))])
-    if (child.exitCode === null) child.kill()
+    if (await waitForExit(800)) return
+    child.kill('SIGTERM')
+    if (await waitForExit(1_000)) return
+    child.kill('SIGKILL')
+    await waitForExit(1_000)
   }
 }
 

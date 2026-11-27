@@ -29,6 +29,21 @@ describe('Unrestorable thread recovery', () => {
     const populated = { ...conversation([message('1', 'user', 'Keep this history')]), source: 'astra' as const }
     expect(canRestartUnrestorableThread(populated, 'selected Server session has no restorable canonical state')).toBe(false)
   })
+
+  it('allows restarting when only the pending turn messages exist', () => {
+    const pending = {
+      ...conversation([
+        message('pending-user', 'user', 'Start this task'),
+        { ...message('pending-assistant', 'assistant', ''), status: 'streaming' as const },
+      ]),
+      source: 'astra' as const,
+    }
+    expect(canRestartUnrestorableThread(
+      pending,
+      'selected Server session has no restorable canonical state',
+      ['pending-user', 'pending-assistant'],
+    )).toBe(true)
+  })
 })
 
 describe('Codex continuation context', () => {
