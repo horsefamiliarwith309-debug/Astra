@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+script_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+git_dir="$(git -C "$script_root" rev-parse --path-format=absolute --git-common-dir)"
+repo_root="$(cd "$git_dir/.." && pwd)"
 branch="${1:-}"
 
 if [[ -z "$branch" ]]; then
