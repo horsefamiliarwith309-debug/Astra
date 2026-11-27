@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { app, screen } from 'electron'
-import type { AutomationState, DesktopScreenshotResult } from '@shared/automation'
+import type { AutomationState, DesktopCoordinateSpace, DesktopScreenshotResult } from '@shared/automation'
 import { automationScreenshotRoot } from './automation-paths'
 
 const execute = promisify(execFile)
@@ -57,6 +57,11 @@ export function buildKeyScript(key: string, modifiers: string[]): string {
   return `tell application "System Events" to keystroke ${appleScriptString(key)}${using}`
 }
 
+export function toDesktopPoint(x: number, y: number, scaleFactor: number, coordinateSpace: DesktopCoordinateSpace): { x: number; y: number } {
+  const divisor = coordinateSpace === 'physical' ? scaleFactor : 1
+  return { x: x / divisor, y: y / divisor }
+}
+
 function runDesktopInputHelper(executable: string, args: string[], input: Buffer = Buffer.alloc(0)): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const child = spawn(executable, args, { stdio: ['pipe', 'pipe', 'pipe'] })
@@ -100,6 +105,8 @@ export class DesktopAutomationDriver {
   private queue: Promise<unknown> = Promise.resolve()
   private suspended = false
   private revision = 0
+  private readonly activeApps = new Map<string, string>()
+  private readonly conversationEpochs = new Map<string, number>()
   private readonly listeners = new Set<(state: AutomationState) => void>()
 
   constructor(private readonly onStateChange: (state: AutomationState) => void = () => undefined) {}
@@ -131,8 +138,15 @@ export class DesktopAutomationDriver {
   stop(): AutomationState {
     this.suspended = true
     this.revision += 1
+    this.activeApps.clear()
+    this.conversationEpochs.clear()
     this.update({ mode: 'stopped', activeApp: '', lastAction: '桌面自动化已停止。', error: '' })
     return this.getState()
+  }
+
+  releaseConversation(conversationId: string): void {
+    this.activeApps.delete(conversationId)
+    this.conversationEpochs.set(conversationId, (this.conversationEpochs.get(conversationId) || 0) + 1)
   }
 
   reportError(message: string): AutomationState {
@@ -149,15 +163,21 @@ export class DesktopAutomationDriver {
     }, revision, signal)
   }
 
-  activate(app: string, signal?: AbortSignal): Promise<{ app: string }> {
+  activate(app: string, signal?: AbortSignal, conversationId = ''): Promise<{ app: string }> {
     const name = app.trim()
     if (!name || name.length > 160) throw new Error('应用名称无效。')
     const revision = this.revision
+    const conversationEpoch = conversationId ? this.conversationEpochs.get(conversationId) || 0 : 0
     return this.run(`激活应用 ${name}`, async () => {
       if (process.platform !== 'darwin') throw new Error('通用桌面自动化目前仅支持 macOS。')
       await execute('/usr/bin/osascript', ['-e', `tell application ${appleScriptString(name)} to activate`], { timeout: 10_000 })
-      this.update({ activeApp: name })
       await new Promise((resolve) => setTimeout(resolve, 250))
+      this.assertActive(revision, signal)
+      if (conversationId && (this.conversationEpochs.get(conversationId) || 0) !== conversationEpoch) {
+        throw new Error('桌面自动化会话已关闭。')
+      }
+      if (conversationId) this.activeApps.set(conversationId, name)
+      this.update({ activeApp: name })
       return { app: name }
     }, revision, signal)
   }
@@ -175,26 +195,31 @@ export class DesktopAutomationDriver {
         path: filePath,
         width: Math.round(display.size.width * display.scaleFactor),
         height: Math.round(display.size.height * display.scaleFactor),
+        scaleFactor: display.scaleFactor,
       }
     }, revision, signal)
   }
 
-  click(x: number, y: number, signal?: AbortSignal): Promise<{ x: number; y: number }> {
+  click(x: number, y: number, signal?: AbortSignal, conversationId = '', coordinateSpace: DesktopCoordinateSpace = 'dip'): Promise<{ x: number; y: number }> {
     const display = screen.getPrimaryDisplay()
-    if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x >= display.size.width || y >= display.size.height) {
+    const scale = coordinateSpace === 'physical' ? display.scaleFactor : 1
+    const width = display.size.width * scale
+    const height = display.size.height * scale
+    if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x >= width || y >= height) {
       throw new Error('桌面点击坐标超出屏幕范围。')
     }
+    const point = toDesktopPoint(x, y, display.scaleFactor, coordinateSpace)
     const revision = this.revision
-    return this.run(`点击桌面坐标 ${Math.round(x)}, ${Math.round(y)}`, async () => {
+    return this.run(`点击桌面坐标 ${Math.round(point.x)}, ${Math.round(point.y)}`, async () => {
       if (process.platform !== 'darwin') throw new Error('通用桌面自动化目前仅支持 macOS。')
       this.assertActive(revision, signal)
-      const script = this.desktopInputScript(buildClickScript(Math.round(x), Math.round(y)))
+      const script = this.desktopInputScript(buildClickScript(Math.round(point.x), Math.round(point.y)), conversationId)
       await execute('/usr/bin/osascript', ['-e', script], { timeout: 10_000 })
-      return { x: Math.round(x), y: Math.round(y) }
+      return { x: Math.round(point.x), y: Math.round(point.y) }
     }, revision, signal)
   }
 
-  type(text: string, signal?: AbortSignal): Promise<{ length: number }> {
+  type(text: string, signal?: AbortSignal, conversationId = ''): Promise<{ length: number }> {
     if (!text || text.length > 4000) throw new Error('桌面输入文本长度无效。')
     const revision = this.revision
     return this.run('向桌面应用输入文本', async () => {
@@ -209,7 +234,7 @@ export class DesktopAutomationDriver {
         const count = await runDesktopInputHelper(helper, ['set'], Buffer.from(text, 'utf8'))
         expectedCount = BigInt(count.toString('ascii').trim())
         this.assertActive(revision, signal)
-        const script = this.desktopInputScript(buildPasteScript())
+        const script = this.desktopInputScript(buildPasteScript(), conversationId)
         await execute('/usr/bin/osascript', ['-e', script], { timeout: 10_000 })
         await new Promise((resolve) => setTimeout(resolve, 150))
         this.assertActive(revision, signal)
@@ -223,21 +248,24 @@ export class DesktopAutomationDriver {
     }, revision, signal)
   }
 
-  key(key: string, modifiers: string[] = [], signal?: AbortSignal): Promise<{ key: string; modifiers: string[] }> {
+  key(key: string, modifiers: string[] = [], signal?: AbortSignal, conversationId = ''): Promise<{ key: string; modifiers: string[] }> {
     const script = buildKeyScript(key, modifiers)
     const revision = this.revision
     return this.run(`发送桌面按键 ${key}`, async () => {
       if (process.platform !== 'darwin') throw new Error('通用桌面自动化目前仅支持 macOS。')
       this.assertActive(revision, signal)
-      const inputScript = this.desktopInputScript(script)
+      const inputScript = this.desktopInputScript(script, conversationId)
       await execute('/usr/bin/osascript', ['-e', inputScript], { timeout: 10_000 })
       return { key, modifiers }
     }, revision, signal)
   }
 
-  private desktopInputScript(script: string): string {
-    const name = this.state.activeApp
-    if (!name) return script
+  private desktopInputScript(script: string, conversationId: string): string {
+    const name = conversationId ? this.activeApps.get(conversationId) || '' : this.state.activeApp
+    if (!name) {
+      if (conversationId) throw new Error('请先为当前会话调用 desktop_activate。')
+      return script
+    }
     return `tell application ${appleScriptString(name)} to activate\ndelay 0.15\n${script}`
   }
 

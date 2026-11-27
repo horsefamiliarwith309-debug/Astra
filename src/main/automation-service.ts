@@ -1,5 +1,6 @@
 import type { BrowserManager } from './browser'
 import type { DesktopAutomationDriver } from './desktop-driver'
+import type { DesktopCoordinateSpace } from '@shared/automation'
 
 export class AutomationService {
   constructor(
@@ -8,54 +9,61 @@ export class AutomationService {
     private readonly onBrowserAction: () => Promise<void> = async () => undefined,
   ) {}
 
-  async execute(action: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+  async execute(action: string, input: Record<string, unknown>, signal?: AbortSignal, conversationId = ''): Promise<unknown> {
     const args = objectArgs(input)
+    throwIfAborted(signal)
     switch (action) {
       case 'browser_open':
-        await this.showBrowser()
-        return this.browser.open(optionalUrl(args.url))
+        await this.showBrowser(signal)
+        return this.browser.open(optionalUrl(args.url), signal)
       case 'browser_navigate':
-        await this.showBrowser()
-        return this.browser.navigateAndWait(requiredString(args.url, '网址'))
+        await this.showBrowser(signal)
+        return this.browser.navigateAndWait(requiredString(args.url, '网址'), signal)
       case 'browser_read':
-        await this.showBrowser()
-        return this.browser.readPage()
+        await this.showBrowser(signal)
+        return this.browser.readPage(signal)
       case 'browser_screenshot':
-        await this.showBrowser()
-        return this.browser.screenshot()
+        await this.showBrowser(signal)
+        return this.browser.screenshot(signal)
       case 'browser_click':
-        await this.showBrowser()
+        await this.showBrowser(signal)
         return this.browser.click({
           selector: optionalString(args.selector),
           text: optionalString(args.text),
           x: optionalNumber(args.x),
           y: optionalNumber(args.y),
-        })
+        }, signal)
       case 'browser_type':
-        await this.showBrowser()
+        await this.showBrowser(signal)
         return this.browser.type({
           selector: requiredString(args.selector, '选择器'),
           text: requiredString(args.text, '文本', 20_000, false),
           clear: args.clear === true,
-        })
+        }, signal)
       case 'browser_download':
-        await this.showBrowser()
+        await this.showBrowser(signal)
         return this.browser.download({
           url: optionalUrl(args.url),
           selector: optionalString(args.selector),
-        })
+        }, signal)
       case 'desktop_list_apps':
         return this.desktop.listApps(signal)
       case 'desktop_activate':
-        return this.desktop.activate(requiredString(args.app, '应用名称'), signal)
+        return this.desktop.activate(requiredString(args.app, '应用名称'), signal, conversationId)
       case 'desktop_screenshot':
         return this.desktop.screenshot(signal)
       case 'desktop_click':
-        return this.desktop.click(requiredNumber(args.x, 'x'), requiredNumber(args.y, 'y'), signal)
+        return this.desktop.click(
+          requiredNumber(args.x, 'x'),
+          requiredNumber(args.y, 'y'),
+          signal,
+          conversationId,
+          desktopCoordinateSpace(args.coordinateSpace),
+        )
       case 'desktop_type':
-        return this.desktop.type(requiredString(args.text, '文本', 4000, false), signal)
+        return this.desktop.type(requiredString(args.text, '文本', 4000, false), signal, conversationId)
       case 'desktop_key':
-        return this.desktop.key(requiredString(args.key, '按键'), stringArray(args.modifiers), signal)
+        return this.desktop.key(requiredString(args.key, '按键'), stringArray(args.modifiers), signal, conversationId)
       case 'desktop_takeover':
         return this.desktop.takeover()
       case 'desktop_stop':
@@ -65,10 +73,22 @@ export class AutomationService {
     }
   }
 
-  private async showBrowser(): Promise<void> {
+  private async showBrowser(signal?: AbortSignal): Promise<void> {
+    throwIfAborted(signal)
     await this.onBrowserAction()
     await new Promise((resolve) => setTimeout(resolve, 180))
+    throwIfAborted(signal)
   }
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new Error('浏览器自动化已取消。')
+}
+
+function desktopCoordinateSpace(value: unknown): DesktopCoordinateSpace {
+  if (value === undefined) return 'dip'
+  if (value === 'dip' || value === 'physical') return value
+  throw new Error('桌面点击坐标空间无效。')
 }
 
 function objectArgs(value: Record<string, unknown>): Record<string, unknown> {

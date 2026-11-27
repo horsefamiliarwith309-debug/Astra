@@ -116,7 +116,7 @@ export class AutomationBridge {
       if (!conversationId || !await this.authorize(conversationId)) throw new Error('自动化会话不存在或已关闭。')
       if (request.params.token !== this.tokenFor(conversationId)) throw new Error('自动化桥接认证失败。')
       if (signal.aborted) throw new Error('自动化调用已取消。')
-      const result = await this.service.execute(request.params.action, request.params.args || {}, signal)
+      const result = await this.service.execute(request.params.action, request.params.args || {}, signal, conversationId)
       this.send(socket, { ok: true, result })
     } catch (error) {
       this.send(socket, { ok: false, error: error instanceof Error ? error.message : String(error) })

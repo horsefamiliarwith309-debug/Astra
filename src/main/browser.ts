@@ -11,6 +11,26 @@ const INITIAL_BOUNDS: BrowserBounds = { x: 0, y: 0, width: 800, height: 600 }
 const MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024
 const DOWNLOAD_TIMEOUT_MS = 30_000
 
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new Error('浏览器自动化已取消。')
+}
+
+function waitForDelay(milliseconds: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    throwIfAborted(signal)
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, milliseconds)
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      reject(new Error('浏览器自动化已取消。'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 type PendingDownload = {
   resolve: (value: BrowserDownloadResult) => void
   reject: (error: Error) => void
@@ -25,15 +45,32 @@ export class BrowserManager {
   private error = ''
   private queue: Promise<unknown> = Promise.resolve()
   private pendingDownload: PendingDownload | null = null
+  private downloadHandler: ((event: Electron.Event, item: Electron.DownloadItem) => void) | null = null
 
   constructor(private readonly owner: BrowserWindow) {}
 
-  async open(url = DEFAULT_BROWSER_URL): Promise<BrowserSnapshot> {
-    this.ensureView()
-    this.attach()
-    const contents = this.view!.webContents
-    if (!contents.getURL() || contents.getURL() === 'about:blank') this.startNavigation(normalizeBrowserUrl(url))
-    return this.state()
+  async open(url = DEFAULT_BROWSER_URL, signal?: AbortSignal): Promise<BrowserSnapshot> {
+    return this.exclusive(async () => {
+      throwIfAborted(signal)
+      this.ensureView()
+      this.attach()
+      const contents = this.view!.webContents
+      if (!contents.getURL() || contents.getURL() === 'about:blank') {
+        this.error = ''
+        const onAbort = (): void => contents.stop()
+        signal?.addEventListener('abort', onAbort, { once: true })
+        try {
+          await contents.loadURL(normalizeBrowserUrl(url))
+        } catch (error) {
+          if (signal?.aborted) throw new Error('浏览器自动化已取消。')
+          if (!/ERR_ABORTED.*\(-3\)/i.test(error instanceof Error ? error.message : String(error))) throw error
+        } finally {
+          signal?.removeEventListener('abort', onAbort)
+        }
+      }
+      throwIfAborted(signal)
+      return this.state()
+    }, signal)
   }
 
   async close(): Promise<void> {
@@ -57,12 +94,27 @@ export class BrowserManager {
     return this.state()
   }
 
-  async navigateAndWait(value: string): Promise<BrowserSnapshot> {
+  async navigateAndWait(value: string, signal?: AbortSignal): Promise<BrowserSnapshot> {
     return this.exclusive(async () => {
-      await this.navigate(value)
-      await this.waitForLoad()
-      return this.state()
-    })
+      throwIfAborted(signal)
+      const url = normalizeBrowserUrl(value)
+      const contents = this.activeContents()
+      this.error = ''
+      const onAbort = (): void => contents.stop()
+      signal?.addEventListener('abort', onAbort, { once: true })
+      try {
+        await contents.loadURL(url)
+        await this.waitForLoad(15_000, signal)
+        throwIfAborted(signal)
+        return this.state()
+      } catch (error) {
+        if (signal?.aborted) throw new Error('浏览器自动化已取消。')
+        if (/ERR_ABORTED.*\(-3\)/i.test(error instanceof Error ? error.message : String(error))) return this.state()
+        throw error
+      } finally {
+        signal?.removeEventListener('abort', onAbort)
+      }
+    }, signal)
   }
 
   async back(): Promise<void> {
@@ -94,10 +146,11 @@ export class BrowserManager {
     if (this.view && this.attached) this.view.setBounds(this.bounds)
   }
 
-  async readPage(): Promise<BrowserPageContent> {
+  async readPage(signal?: AbortSignal): Promise<BrowserPageContent> {
     return this.exclusive(async () => {
+      throwIfAborted(signal)
       const contents = this.activeContents()
-      await this.waitForLoad()
+      await this.waitForLoad(15_000, signal)
       const page = await contents.executeJavaScript(`(() => {
         const text = document.body?.innerText || ''
         const links = [...document.querySelectorAll('a[href]')].slice(0, 100).map((link) => ({
@@ -111,28 +164,32 @@ export class BrowserManager {
         }))
         return { url: location.href, title: document.title, text: text.slice(0, 20000), truncated: text.length > 20000, links, fields }
       })()`) as BrowserPageContent
+      throwIfAborted(signal)
       return page
-    })
+    }, signal)
   }
 
-  async screenshot(): Promise<BrowserScreenshotResult> {
+  async screenshot(signal?: AbortSignal): Promise<BrowserScreenshotResult> {
     return this.exclusive(async () => {
+      throwIfAborted(signal)
       const contents = this.activeContents()
-      await this.waitForLoad()
+      await this.waitForLoad(15_000, signal)
       const image = await contents.capturePage()
       const root = automationScreenshotRoot()
       await mkdir(root, { recursive: true })
       const filePath = path.join(root, `${crypto.randomUUID()}.png`)
       await writeFile(filePath, image.toPNG())
       const size = image.getSize()
+      throwIfAborted(signal)
       return { path: filePath, width: size.width, height: size.height }
-    })
+    }, signal)
   }
 
-  async click(input: { selector?: string; text?: string; x?: number; y?: number }): Promise<{ x: number; y: number }> {
+  async click(input: { selector?: string; text?: string; x?: number; y?: number }, signal?: AbortSignal): Promise<{ x: number; y: number }> {
     return this.exclusive(async () => {
+      throwIfAborted(signal)
       const contents = this.activeContents()
-      await this.waitForLoad()
+      await this.waitForLoad(15_000, signal)
       let point: { x: number; y: number }
       if (typeof input.x === 'number' || typeof input.y === 'number') {
         const x = input.x
@@ -161,17 +218,20 @@ export class BrowserManager {
         if (!clickedPoint) throw new Error('没有找到要点击的页面元素。')
         point = clickedPoint
       }
+      throwIfAborted(signal)
       contents.sendInputEvent({ type: 'mouseDown', x: point.x, y: point.y, button: 'left', clickCount: 1 })
       contents.sendInputEvent({ type: 'mouseUp', x: point.x, y: point.y, button: 'left', clickCount: 1 })
-      await new Promise((resolve) => setTimeout(resolve, 120))
+      await waitForDelay(120, signal)
+      throwIfAborted(signal)
       return point
-    })
+    }, signal)
   }
 
-  async type(input: { selector: string; text: string; clear?: boolean }): Promise<{ selector: string; length: number }> {
+  async type(input: { selector: string; text: string; clear?: boolean }, signal?: AbortSignal): Promise<{ selector: string; length: number }> {
     return this.exclusive(async () => {
+      throwIfAborted(signal)
       const contents = this.activeContents()
-      await this.waitForLoad()
+      await this.waitForLoad(15_000, signal)
       const selector = input.selector.trim()
       if (!selector) throw new Error('请输入框的 CSS 选择器。')
       const result = await contents.executeJavaScript(`(() => {
@@ -197,54 +257,82 @@ export class BrowserManager {
         return { selector, length: text.length }
       })()`) as { selector: string; length: number } | null
       if (!result) throw new Error('没有找到要输入的页面元素。')
+      throwIfAborted(signal)
       return result
-    })
+    }, signal)
   }
 
-  async download(input: { url?: string; selector?: string }): Promise<BrowserDownloadResult> {
+  async download(input: { url?: string; selector?: string }, signal?: AbortSignal): Promise<BrowserDownloadResult> {
     return this.exclusive(async () => {
+      throwIfAborted(signal)
       const contents = this.activeContents()
-      await this.waitForLoad()
+      await this.waitForLoad(15_000, signal)
       const url = typeof input.url === 'string' ? normalizeBrowserUrl(input.url) : ''
       const selector = typeof input.selector === 'string' ? input.selector.trim() : ''
       if (Boolean(url) === Boolean(selector)) throw new Error('请提供下载网址或当前页面中的下载链接选择器。')
       const result = new Promise<BrowserDownloadResult>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          this.pendingDownload?.item?.cancel()
-          this.pendingDownload = null
-          reject(new Error('下载等待超时。'))
-        }, DOWNLOAD_TIMEOUT_MS)
-        this.pendingDownload = { resolve, reject, timer }
+        let settled = false
+        let timer: NodeJS.Timeout | null = null
+        let pending: PendingDownload | null = null
+        const cleanup = (): void => {
+          if (timer) clearTimeout(timer)
+          signal?.removeEventListener('abort', onAbort)
+          if (this.pendingDownload === pending) this.pendingDownload = null
+        }
+        const finishResolve = (value: BrowserDownloadResult): void => {
+          if (settled) return
+          settled = true
+          cleanup()
+          resolve(value)
+        }
+        const finishReject = (error: Error): void => {
+          if (settled) return
+          settled = true
+          pending?.item?.cancel()
+          cleanup()
+          reject(error)
+        }
+        const onAbort = (): void => finishReject(new Error('浏览器自动化已取消。'))
+        timer = setTimeout(() => finishReject(new Error('下载等待超时。')), DOWNLOAD_TIMEOUT_MS)
+        pending = { resolve: finishResolve, reject: finishReject, timer }
+        this.pendingDownload = pending
+        signal?.addEventListener('abort', onAbort, { once: true })
+        if (signal?.aborted) onAbort()
       })
+      void result.catch(() => undefined)
       try {
+        throwIfAborted(signal)
         if (url) contents.downloadURL(url)
         else {
-          const clicked = await contents.executeJavaScript(`(() => {
+          const href = await contents.executeJavaScript(`(() => {
             const element = document.querySelector(${JSON.stringify(selector)})
-            if (!element) return false
-            element.click()
-            return true
-          })()`) as boolean
-          if (!clicked) throw new Error('没有找到下载链接。')
+            return element?.href || ''
+          })()`) as string
+          if (!href) throw new Error('没有找到下载链接。')
+          contents.downloadURL(normalizeBrowserUrl(href))
         }
         return await result
       } catch (error) {
         const pending = this.pendingDownload
         if (pending) {
           clearTimeout(pending.timer)
+          pending.item?.cancel()
           this.pendingDownload = null
+          pending.reject(error instanceof Error ? error : new Error('下载失败。'))
         }
         throw error
       }
-    })
+    }, signal)
   }
 
-  async waitForLoad(timeoutMs = 15_000): Promise<void> {
+  async waitForLoad(timeoutMs = 15_000, signal?: AbortSignal): Promise<void> {
+    throwIfAborted(signal)
     const contents = this.activeContents()
     const deadline = Date.now() + timeoutMs
     while (contents.isLoading() && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 100))
+      await waitForDelay(Math.min(100, Math.max(0, deadline - Date.now())), signal)
     }
+    throwIfAborted(signal)
     if (this.error) throw new Error(this.error)
   }
 
@@ -252,8 +340,13 @@ export class BrowserManager {
     const view = this.view
     this.view = null
     this.attached = false
+    if (this.downloadHandler) {
+      session.fromPartition(BROWSER_PARTITION).removeListener('will-download', this.downloadHandler)
+      this.downloadHandler = null
+    }
     if (this.pendingDownload) {
       clearTimeout(this.pendingDownload.timer)
+      this.pendingDownload.item?.cancel()
       this.pendingDownload.reject(new Error('内置浏览器已关闭。'))
       this.pendingDownload = null
     }
@@ -265,8 +358,14 @@ export class BrowserManager {
     }
   }
 
-  private exclusive<T>(action: () => Promise<T>): Promise<T> {
-    const result = this.queue.then(action, action)
+  private exclusive<T>(action: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const executeAction = async (): Promise<T> => {
+      throwIfAborted(signal)
+      const result = await action()
+      throwIfAborted(signal)
+      return result
+    }
+    const result = this.queue.then(executeAction, executeAction)
     this.queue = result.then(() => undefined, () => undefined)
     return result
   }
@@ -293,7 +392,8 @@ export class BrowserManager {
     const browserSession = session.fromPartition(BROWSER_PARTITION)
     browserSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
     browserSession.setPermissionCheckHandler(() => false)
-    browserSession.on('will-download', (_event, item) => this.handleDownload(item))
+    this.downloadHandler = (_event, item) => this.handleDownload(item)
+    browserSession.on('will-download', this.downloadHandler)
 
     contents.setWindowOpenHandler(({ url }) => {
       if (isAllowedBrowserUrl(url)) this.startNavigation(url)
@@ -333,10 +433,22 @@ export class BrowserManager {
       item.cancel()
       return
     }
+    if (pending.item) {
+      item.cancel()
+      pending.item.cancel()
+      clearTimeout(pending.timer)
+      this.pendingDownload = null
+      pending.reject(new Error('页面尝试同时下载多个文件。'))
+      return
+    }
     pending.item = item
     const filename = path.basename(item.getFilename()).replace(/[^\p{L}\p{N}._-]+/gu, '_').slice(0, 120) || 'download'
     const directory = automationDownloadRoot()
     void mkdir(directory, { recursive: true }).then(() => {
+      if (this.pendingDownload !== pending) {
+        item.cancel()
+        return
+      }
       const filePath = path.join(directory, `${Date.now()}-${crypto.randomUUID().slice(0, 8)}-${filename}`)
       item.setSavePath(filePath)
       const exceedsLimit = (): boolean => item.getTotalBytes() > MAX_DOWNLOAD_BYTES || item.getReceivedBytes() > MAX_DOWNLOAD_BYTES

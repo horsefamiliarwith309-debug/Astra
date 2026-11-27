@@ -265,7 +265,10 @@ async function findExecutable(): Promise<string> {
 async function stopProcessInstance(current: AstraProcess): Promise<void> {
   liveProcesses.delete(current)
   for (const [conversationId, process] of automationProcesses) {
-    if (process === current) automationProcesses.delete(conversationId)
+    if (process === current) {
+      automationProcesses.delete(conversationId)
+      desktopDriver?.releaseConversation(conversationId)
+    }
   }
   await current.stop()
 }
@@ -312,7 +315,10 @@ async function bindConversation(
   })
   current.events.on('exit', () => {
     liveProcesses.delete(current)
-    if (automationProcesses.get(conversation.id) === current) automationProcesses.delete(conversation.id)
+    if (automationProcesses.get(conversation.id) === current) {
+      automationProcesses.delete(conversation.id)
+      desktopDriver?.releaseConversation(conversation.id)
+    }
     if (activeTurns.get(conversation.id)?.process === current) {
       void failTurn(conversation.id, 'Astra App Server stopped unexpectedly.')
     }

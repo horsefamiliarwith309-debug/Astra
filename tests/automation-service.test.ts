@@ -34,24 +34,48 @@ describe('AutomationService', () => {
     const desktop = desktopMock()
     const showBrowser = vi.fn().mockResolvedValue(undefined)
     const service = new AutomationService(browser as unknown as BrowserManager, desktop as unknown as DesktopAutomationDriver, showBrowser)
+    const signal = new AbortController().signal
 
-    await service.execute('browser_navigate', { url: 'https://example.com' })
-    await service.execute('browser_click', { text: 'Continue' })
+    await service.execute('browser_navigate', { url: 'https://example.com' }, signal, 'conversation-a')
+    await service.execute('browser_click', { text: 'Continue' }, signal, 'conversation-a')
     expect(showBrowser).toHaveBeenCalledTimes(2)
-    expect(browser.navigateAndWait).toHaveBeenCalledWith('https://example.com')
-    expect(browser.click).toHaveBeenCalledWith({ selector: undefined, text: 'Continue', x: undefined, y: undefined })
+    expect(browser.navigateAndWait).toHaveBeenCalledWith('https://example.com', signal)
+    expect(browser.click).toHaveBeenCalledWith({ selector: undefined, text: 'Continue', x: undefined, y: undefined }, signal)
   })
 
-  it('routes desktop input and takeover to the independent driver', async () => {
+  it('routes desktop input and takeover to the isolated conversation driver', async () => {
     const browser = browserMock()
     const desktop = desktopMock()
     const service = new AutomationService(browser as unknown as BrowserManager, desktop as unknown as DesktopAutomationDriver)
+    const signal = new AbortController().signal
 
-    await service.execute('desktop_activate', { app: 'TextEdit' })
-    await service.execute('desktop_key', { key: 'c', modifiers: ['command'] })
-    expect(desktop.activate).toHaveBeenCalledWith('TextEdit', undefined)
-    expect(desktop.key).toHaveBeenCalledWith('c', ['command'], undefined)
-    await expect(service.execute('desktop_takeover', {})).resolves.toEqual({ mode: 'human' })
-    await expect(service.execute('desktop_type', {})).rejects.toThrow('文本无效')
+    await service.execute('desktop_activate', { app: 'TextEdit' }, signal, 'conversation-a')
+    await service.execute('desktop_key', { key: 'c', modifiers: ['command'] }, signal, 'conversation-a')
+    expect(desktop.activate).toHaveBeenCalledWith('TextEdit', signal, 'conversation-a')
+    expect(desktop.key).toHaveBeenCalledWith('c', ['command'], signal, 'conversation-a')
+    await expect(service.execute('desktop_takeover', {}, signal, 'conversation-a')).resolves.toEqual({ mode: 'human' })
+    await expect(service.execute('desktop_type', {}, signal, 'conversation-a')).rejects.toThrow('文本无效')
+  })
+
+  it('does not start browser actions after cancellation', async () => {
+    const browser = browserMock()
+    const desktop = desktopMock()
+    const showBrowser = vi.fn().mockResolvedValue(undefined)
+    const service = new AutomationService(browser as unknown as BrowserManager, desktop as unknown as DesktopAutomationDriver, showBrowser)
+    const controller = new AbortController()
+    controller.abort()
+
+    await expect(service.execute('browser_click', { text: 'Continue' }, controller.signal, 'conversation-a')).rejects.toThrow('已取消')
+    expect(showBrowser).not.toHaveBeenCalled()
+    expect(browser.click).not.toHaveBeenCalled()
+  })
+
+  it('forwards physical screenshot coordinates to the desktop driver', async () => {
+    const desktop = desktopMock()
+    const service = new AutomationService(browserMock() as unknown as BrowserManager, desktop as unknown as DesktopAutomationDriver)
+    const signal = new AbortController().signal
+
+    await service.execute('desktop_click', { x: 2000, y: 1000, coordinateSpace: 'physical' }, signal, 'conversation-a')
+    expect(desktop.click).toHaveBeenCalledWith(2000, 1000, signal, 'conversation-a', 'physical')
   })
 })

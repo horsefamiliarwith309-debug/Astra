@@ -28,10 +28,13 @@ export type BrowserDownloadResult = {
   size: number
 }
 
+export type DesktopCoordinateSpace = 'dip' | 'physical'
+
 export type DesktopScreenshotResult = {
   path: string
   width: number
   height: number
+  scaleFactor: number
 }
 
 export type AutomationToolDefinition = {
@@ -111,13 +114,22 @@ export const AUTOMATION_TOOLS: AutomationToolDefinition[] = [
   },
   {
     name: 'desktop_screenshot',
-    description: '截取 macOS 屏幕，返回 Astra Desktop 私有目录中的 PNG 路径。',
+    description: '截取 macOS 屏幕，返回私有 PNG 路径、物理像素尺寸和 scaleFactor。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
     name: 'desktop_click',
-    description: '在 macOS 屏幕坐标处点击鼠标。',
-    inputSchema: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } }, required: ['x', 'y'], additionalProperties: false },
+    description: '在 macOS 屏幕坐标处点击鼠标；截图像素坐标需使用 coordinateSpace=physical。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        x: { type: 'number' },
+        y: { type: 'number' },
+        coordinateSpace: { type: 'string', enum: ['dip', 'physical'] },
+      },
+      required: ['x', 'y'],
+      additionalProperties: false,
+    },
   },
   {
     name: 'desktop_type',
