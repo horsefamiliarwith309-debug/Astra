@@ -2183,7 +2183,6 @@ function registerIpc(): void {
     onSnapshot: (listener) => subscribe('astra:snapshot', listener),
     onBrowserState: (listener) => subscribe('astra:browserState', listener),
     onAutomationState: (listener) => subscribe('astra:automationState', listener),
-    onBrowserOpenRequested: (listener) => subscribe('astra:browserOpenRequested', listener),
   }
   for (const [key, value] of Object.entries(api)) {
     if (key.startsWith('on') || key === 'browser') continue
@@ -2270,15 +2269,7 @@ async function setupAutomation(): Promise<void> {
   desktopDriver = new DesktopAutomationDriver((state) => {
     window?.webContents.send('astra:automationState', state)
   })
-  automationService = new AutomationService(manager, desktopDriver, async () => {
-    window?.webContents.send('astra:browserOpenRequested')
-    if (window && !window.isDestroyed()) {
-      window.show()
-      window.focus()
-      manager.focus()
-    }
-    await delay(220)
-  })
+  automationService = new AutomationService(manager, desktopDriver)
   automationBridge = new AutomationBridge(automationService, async (conversationId) => automationProcesses.has(conversationId))
   try {
     await automationBridge.start()

@@ -634,5 +634,4 @@ export type DesktopApi = {
   onSnapshot(listener: (snapshot: DesktopSnapshot) => void): () => void
   onBrowserState(listener: (state: BrowserSnapshot) => void): () => void
   onAutomationState(listener: (state: AutomationState) => void): () => void
-  onBrowserOpenRequested(listener: () => void): () => void
 }

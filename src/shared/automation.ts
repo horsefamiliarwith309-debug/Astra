@@ -51,7 +51,7 @@ export type AutomationToolDefinition = {
 export const AUTOMATION_TOOLS: AutomationToolDefinition[] = [
   {
     name: 'browser_open',
-    description: '打开 Astra Desktop 内置浏览器，可选地导航到 HTTP/HTTPS 网址。',
+    description: '在后台打开 Astra Desktop 内置浏览器，可选地导航到 HTTP/HTTPS 网址；不会自动显示浏览器面板。',
     inputSchema: { type: 'object', properties: { url: { type: 'string' } }, additionalProperties: false },
   },
   {
