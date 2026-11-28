@@ -1,9 +1,17 @@
 import react from '@vitejs/plugin-react'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
+import { execFileSync } from 'node:child_process'
 import path from 'node:path'
+
+const buildCommit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim()
+const buildTime = new Date().toISOString()
 
 export default defineConfig({
   main: {
+    define: {
+      __ASTRA_BUILD_COMMIT__: JSON.stringify(buildCommit),
+      __ASTRA_BUILD_TIME__: JSON.stringify(buildTime),
+    },
     plugins: [externalizeDepsPlugin()],
     resolve: {
       alias: {

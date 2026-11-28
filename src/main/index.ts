@@ -44,6 +44,7 @@ import { activeWorkspaceConversationIds, applyWorkspaceMetadata, normalizeWorksp
 import { WorkspaceMemoryStore } from './workspace-memory'
 import { buildWorkspaceBriefing, conversationReference, readProjectKnowledge, shouldSeedWorkspaceContext, workspaceContinuationPrompt } from './workspace-briefing'
 import { collaborationInstructionPrompt, collaborationInstructions, conversationListItem, conversationReadout, ConversationCollaborationServer, ensureCollaborationCli, referencedConversationsPrompt, validateCollaborationDispatch, type CollaborationRequest } from './conversation-collaboration'
+import { buildInfo } from './build-info'
 import type {
   Approval,
   AstraEvent,
@@ -248,6 +249,7 @@ async function snapshot(): Promise<DesktopSnapshot> {
   }
   return {
     auth,
+    build: { ...buildInfo, appVersion: app.getVersion() },
     astraVersion: version,
     astraPath: executable,
     models,
