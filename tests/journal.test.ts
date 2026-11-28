@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { isAstraJournalPath, listAstraJournals, readAstraJournal } from '../src/main/journal'
+import { isAstraJournalPath, listAstraJournals, readAstraJournal, resolveAstraJournalSelection } from '../src/main/journal'
 
 describe('Astra journal import', () => {
   it('reads turns, tools and usage directly from local JSONL', async () => {
@@ -52,5 +52,13 @@ describe('Astra journal import', () => {
       else process.env.ASTRA_LOCAL_STATE_ROOT = previousRoot
       await rm(root, { recursive: true, force: true })
     }
+  })
+
+  it('imports only discovered journals that were explicitly selected', () => {
+    const available = ['/source/selected.jsonl', '/source/unselected.jsonl']
+
+    expect(resolveAstraJournalSelection(available, ['/source/selected.jsonl', '/outside/other.jsonl'])).toEqual(['/source/selected.jsonl'])
+    expect(resolveAstraJournalSelection(available, [])).toEqual([])
+    expect(() => resolveAstraJournalSelection(available, undefined)).toThrow('请选择要导入的 Astra 会话。')
   })
 })

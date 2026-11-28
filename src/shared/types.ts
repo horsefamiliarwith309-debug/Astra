@@ -234,6 +234,17 @@ export interface ConversationSearchResult {
   archived: boolean
 }
 
+export interface AstraHistoryItem {
+  id: string
+  sourcePath: string
+  title: string
+  preview: string
+  createdAt: string
+  updatedAt: string
+  messageCount: number
+  status: 'new' | 'update' | 'running'
+}
+
 export interface WorkspaceChange {
   status: string
   path: string
@@ -582,7 +593,8 @@ export type DesktopApi = {
   cancelCollaborationTask(taskId: string): Promise<CollaborationTask>
   retryCollaborationTask(taskId: string): Promise<CollaborationTask>
   continueCollaborationTask(taskId: string): Promise<Conversation>
-  importHistory(): Promise<{ imported: number; updated: number }>
+  listAstraHistory(): Promise<AstraHistoryItem[]>
+  importHistory(sourcePaths: string[]): Promise<{ imported: number; updated: number }>
   importCodex(): Promise<CodexImportResult>
   detectCodex(): Promise<CodexDetection>
   openCodexImport(): Promise<void>

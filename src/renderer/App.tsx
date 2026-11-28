@@ -75,6 +75,7 @@ import { WorkspaceAppearanceModal } from './WorkspaceAppearanceModal'
 import { WorkspaceIcon } from './WorkspaceIcon'
 import { WorkspaceBriefingPanel } from './WorkspaceBriefingPanel'
 import { ConversationReferenceModal } from './ConversationReferenceModal'
+import { AstraImportModal } from './AstraImportModal'
 import { ConversationDispatchModal } from './ConversationDispatchModal'
 import { CollaborationCenter } from './CollaborationCenter'
 import { FileAccessControl } from './FileAccessControl'
@@ -387,7 +388,7 @@ function Sidebar({
           <span>{displayedIds.length}</span>
           {!archivedView && <Tooltip title="批量操作"><Button type="text" size="small" icon={<CheckSquareOutlined />} aria-label="批量操作" onClick={onToggleBatch} /></Tooltip>}
           <Tooltip title={archivedView ? '返回对话' : '查看已归档'}><Button type="text" size="small" icon={<InboxOutlined />} aria-label={archivedView ? '返回对话' : '查看已归档'} onClick={() => { if (batchMode) onToggleBatch(); setArchivedView((value) => !value); setOpenMenuId(null) }} /></Tooltip>
-          <Tooltip title="直接导入 Astra CLI 本地 JSONL 历史"><Button type="text" size="small" icon={<DownloadOutlined />} aria-label="导入 Astra 历史" onClick={onImport} /></Tooltip>
+          <Tooltip title="选择并导入 Astra CLI 本地 JSONL 历史"><Button type="text" size="small" icon={<DownloadOutlined />} aria-label="导入 Astra 历史" onClick={onImport} /></Tooltip>
           <Tooltip title="打开数据导入"><Button type="text" size="small" icon={<ImportOutlined />} aria-label="打开数据导入" onClick={onOpenImport} /></Tooltip>
         </div>
       </div>
@@ -592,8 +593,8 @@ function DataImportView({
               <div className="import-source-main">
                 <div className="source-logo astra-logo"><AstraMark size={25} /></div>
                 <div className="source-copy"><strong>Astra CLI</strong><span>本地 JSONL 会话历史</span></div>
-                <span className="source-selection">已选择 1 项</span>
-                <Button type="primary" onClick={onImportAstra}>导入数据</Button>
+                <span className="source-selection">按会话选择</span>
+                <Button type="primary" onClick={onImportAstra}>选择并导入</Button>
               </div>
               <div className="source-detail"><CheckCircleFilled /><span>会话消息、工具调用与 Token 用量</span></div>
             </div>
@@ -690,6 +691,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   const [documentError, setDocumentError] = useState('')
   const [view, setView] = useState<'chat' | 'imports' | 'capabilities' | 'collaboration' | 'usage' | 'memory'>('chat')
   const [referenceOpen, setReferenceOpen] = useState(false)
+  const [astraImportOpen, setAstraImportOpen] = useState(false)
   const [dispatchTarget, setDispatchTarget] = useState<Conversation | null>(null)
   const [detection, setDetection] = useState<CodexDetection | null>(null)
   const [detecting, setDetecting] = useState(false)
@@ -1437,10 +1439,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
       void execute(() => window.astraDesktop.selectConversation(id))
     },
     onNew: newConversation,
-    onImport: () => void execute(async () => {
-      const result = await window.astraDesktop.importHistory()
-      message.success(`已导入 ${result.imported} 个会话，更新 ${result.updated} 个`)
-    }),
+    onImport: () => setAstraImportOpen(true),
     onOpenImport: openImportView,
     onSettings: () => setSettingsOpen(true),
     onCollapse: () => setConversationPanelOpen(false),
@@ -1494,10 +1493,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
             importing={codexImporting}
             onBack={() => setView('chat')}
             onDetect={() => void detectCodex()}
-            onImportAstra={() => void execute(async () => {
-              const result = await window.astraDesktop.importHistory()
-              message.success(`已导入 ${result.imported} 个 Astra 会话，更新 ${result.updated} 个`)
-            })}
+            onImportAstra={() => setAstraImportOpen(true)}
             onImportCodex={() => {
               setCodexImporting(true)
               void execute(async () => {
@@ -1879,6 +1875,15 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
           />
         )}
       </main>
+
+      <AstraImportModal
+        open={astraImportOpen}
+        onClose={() => setAstraImportOpen(false)}
+        onImported={(result) => {
+          setAstraImportOpen(false)
+          message.success(`已导入 ${result.imported} 个 Astra 会话，更新 ${result.updated} 个`)
+        }}
+      />
 
       {activeWorkspace && (
         <ConversationReferenceModal
