@@ -426,6 +426,7 @@ export interface McpServerInfo {
   transport: 'stdio' | 'http' | 'sse' | 'ws'
   enabled: boolean
   credentialsConfigured: boolean
+  configurationRequired?: boolean
   editableConfig: string
 }
 
@@ -434,6 +435,27 @@ export interface McpServerInput {
   scope: McpScope
   config: string
   enabled: boolean
+}
+
+export type McpCredentialKind = 'env' | 'header' | 'auth_token'
+
+export interface McpCredentialConfigurationInput extends McpServerInput {
+  credential: {
+    kind: McpCredentialKind
+    name: string
+    value: string
+    prefix?: string
+  }
+}
+
+export interface McpOAuthConfigurationInput extends McpServerInput {
+  oauth: {
+    authorizationUrl: string
+    tokenUrl: string
+    clientId: string
+    clientSecret?: string
+    scope?: string
+  }
 }
 
 export interface ExternalCapabilities {
@@ -460,6 +482,37 @@ export interface SkillInfo {
   source: string
   status: string
   description: string
+}
+
+export interface CodexResourceActivation {
+  skills: { total: number; activated: number; conflicts: string[] }
+  mcpServers: { total: number; activated: number; pending: string[]; conflicts: string[] }
+  plugins: { total: number; builtinEquivalent: number; unsupported: number; ready?: number; needsSetup?: number; partial?: number }
+  automations: { total: number; schedulable: number }
+  warnings: string[]
+}
+
+export interface PluginCompatibilityCheck {
+  capability: 'package' | 'skills' | 'mcp' | 'hooks' | 'apps' | 'browser' | 'desktop'
+  status: 'ready' | 'needs_setup' | 'builtin' | 'unsupported'
+  detail: string
+}
+
+export interface ImportedPluginInfo {
+  id: string
+  enabled: boolean
+  status: 'ready' | 'needs_setup' | 'partial' | 'builtin_equivalent' | 'unsupported'
+  detail: string
+  version?: string
+  checks?: PluginCompatibilityCheck[]
+}
+
+export interface ImportedAutomationInfo {
+  id: string
+  name: string
+  schedule: string
+  sourceStatus: string
+  detail: string
 }
 
 export type CapabilityEventStatus = 'success' | 'failed' | 'running'
@@ -496,12 +549,16 @@ export interface CapabilityCenterSnapshot {
   loadedAt: string
   mcpServers: McpServerInfo[]
   skills: SkillInfo[]
+  importedPlugins: ImportedPluginInfo[]
+  importedAutomations: ImportedAutomationInfo[]
+  resourceActivation?: CodexResourceActivation
   callLogs: CapabilityCallLog[]
   operationLogs: CapabilityOperationEvent[]
   permissionAudit: CapabilityAuditEvent[]
   mcpError?: string
   skillError?: string
   auditError?: string
+  resourceError?: string
 }
 
 export interface CodexDetection {
@@ -532,6 +589,7 @@ export interface CodexImportSummary {
   mcpServers: number
   plugins: number
   unavailableWorkspaces: number
+  resources?: CodexResourceActivation
 }
 
 export interface CodexImportResult extends CodexImportSummary {
@@ -613,6 +671,9 @@ export type DesktopApi = {
   getCapabilityCenter(): Promise<CapabilityCenterSnapshot>
   configureWechatMcp(token: string): Promise<ExternalCapabilities>
   saveMcpServer(input: McpServerInput): Promise<CapabilityCenterSnapshot>
+  configureMcpCredential(input: McpCredentialConfigurationInput): Promise<CapabilityCenterSnapshot>
+  startMcpOAuth(input: McpOAuthConfigurationInput): Promise<CapabilityCenterSnapshot>
+  cancelMcpOAuth(name: string): Promise<void>
   setMcpServerEnabled(name: string, scope: McpScope, enabled: boolean): Promise<CapabilityCenterSnapshot>
   testMcpServer(name: string, scope: McpScope): Promise<McpTestResult>
   removeMcpServer(name: string, scope: 'user' | 'project'): Promise<ExternalCapabilities>
@@ -666,6 +727,7 @@ export type DesktopApi = {
   exportConversation(id: string, format: 'markdown' | 'json'): Promise<string | null>
   reviewConversationChanges(conversationId: string, messageId: string): Promise<{ patch: string }>
   undoConversationChanges(conversationId: string, messageId: string): Promise<WorkspaceChangeSet>
+  restoreConversationCheckpoint(conversationId: string, messageId: string): Promise<Conversation>
   interrupt(): Promise<void>
   respondApproval(id: string, decision: 'allow_once' | 'always' | 'deny'): Promise<void>
   getAutomationState(): Promise<AutomationState>

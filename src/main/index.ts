@@ -11,6 +11,7 @@ import { readAuth, readModels, runCli } from './cli'
 import { DesktopStore } from './store'
 import { findAstraJournal, isAstraJournalPath, listAstraJournals, readAstraJournal, resolveAstraJournalSelection } from './journal'
 import { codexImportRoot, detectCodexResources, importCodexSnapshot, isCodexImportConversationPath, migrateCodexWorkspacePaths, readCodexConversationSnapshot, recoverCodexImportMetadata } from './codex-import'
+import { ensureImportedResourcesActivated, importCodexWorkspaceSkills } from './imported-resources'
 import { isCodexWorkspacePath } from './codex-workspace'
 import { isAstraConversationPath, readAstraConversationSnapshot, saveAstraConversationSnapshot } from './astra-conversations'
 import { canRestartUnrestorableThread, codexContinuationPrompt, findEmptyConversation, normalizeEmptyConversations, sideTaskContinuationPrompt } from './conversation-context'
@@ -31,10 +32,12 @@ import {
   conversationToJson,
   conversationToMarkdown,
   planConversationBranch,
+  planConversationCheckpoint,
   type BranchAction,
   type ConversationExportFormat,
 } from './conversation-actions'
-import { configureWechatMcp, getExternalCapabilities, removeMcpServer, saveMcpServer as saveMcpServerConfig, setMcpServerEnabled as setMcpServerEnabledConfig, testMcpServer } from './mcp'
+import { configureMcpCredential as configureMcpCredentialConfig, configureWechatMcp, getExternalCapabilities, removeMcpServer, saveMcpServer as saveMcpServerConfig, setMcpServerEnabled as setMcpServerEnabledConfig, testMcpServer } from './mcp'
+import { authorizeMcpOAuth } from './mcp-oauth'
 import { CapabilityEventStore } from './capability-events'
 import { readCapabilityCenter } from './capability-center'
 import { completeMessageStep, completeRunningSteps, completeToolStep, startMessageStep, startToolStep, updateThinkingStep } from './run-steps'
@@ -117,6 +120,7 @@ const startingTurns = new Set<string>()
 const queuedTurnDrains = new Set<string>()
 const recoveringTurns = new Set<string>()
 const workspaceRestoreLocks = new Map<string, string>()
+const oauthFlows = new Map<string, AbortController>()
 const TURN_STALL_TIMEOUT_MS = Number(process.env.ASTRA_DESKTOP_TURN_STALL_MS) || 5 * 60_000
 const TURN_STALL_CHECK_MS = 15_000
 const conversationCreations = new Map<string, Promise<Conversation>>()
@@ -1957,7 +1961,9 @@ async function createMessageBranch(
   if (!parent) throw new Error('Conversation not found.')
   const plan = action === 'branch'
     ? planConversationBranch(parent, messageId, action)
-    : planConversationBranch(parent, messageId, action, promptOverride || '')
+    : action === 'checkpoint'
+      ? planConversationCheckpoint(parent, messageId)
+      : planConversationBranch(parent, messageId, action, promptOverride || '')
   if (messageSnapshot) {
     const index = plan.messages.findIndex((message) => message.id === messageId)
     if (index >= 0) plan.messages[index] = structuredClone(messageSnapshot)
@@ -2133,7 +2139,7 @@ async function openExternalUrl(value: string): Promise<void> {
 async function getCapabilityCenter(): Promise<CapabilityCenterSnapshot> {
   const data = await store.load()
   const operationLogs = await capabilityEventStore().list()
-  return readCapabilityCenter(executable, activeWorkspace().path, [...data.conversations, ...data.subagents], operationLogs)
+  return readCapabilityCenter(executable, activeWorkspace().path, [...data.conversations, ...data.subagents], operationLogs, codexImportRoot())
 }
 
 function registerIpc(): void {
@@ -2245,6 +2251,52 @@ function registerIpc(): void {
         })
         throw error
       }
+    },
+    configureMcpCredential: async (input) => {
+      try {
+        await configureMcpCredentialConfig(activeWorkspace().path, input)
+        await capabilityEventStore().append({
+          source: `MCP · ${input.name}`,
+          action: '配置访问密钥',
+          status: 'success',
+          detail: '凭据已保存到当前用户可读的 MCP 配置，列表仅显示配置状态。',
+        })
+        return getCapabilityCenter()
+      } catch (error) {
+        await capabilityEventStore().append({ source: `MCP · ${input.name}`, action: '配置访问密钥', status: 'failed', detail: errorText(error) })
+        throw error
+      }
+    },
+    startMcpOAuth: async (input) => {
+      if (oauthFlows.has(input.name)) throw new Error('此 MCP 已有等待中的 OAuth 授权。')
+      const controller = new AbortController()
+      oauthFlows.set(input.name, controller)
+      try {
+        const token = await authorizeMcpOAuth(input.oauth, {
+          openExternal: (url) => shell.openExternal(url),
+          signal: controller.signal,
+        })
+        await configureMcpCredentialConfig(activeWorkspace().path, {
+          ...input,
+          credential: { kind: 'auth_token', name: 'auth_token', value: token.accessToken },
+        })
+        await capabilityEventStore().append({
+          source: `MCP · ${input.name}`,
+          action: 'OAuth 授权',
+          status: 'success',
+          detail: `OAuth ${token.tokenType} 授权已完成并保存。`,
+        })
+        return getCapabilityCenter()
+      } catch (error) {
+        await capabilityEventStore().append({ source: `MCP · ${input.name}`, action: 'OAuth 授权', status: 'failed', detail: errorText(error) })
+        throw error
+      } finally {
+        oauthFlows.delete(input.name)
+      }
+    },
+    cancelMcpOAuth: async (name) => {
+      oauthFlows.get(String(name))?.abort()
+      oauthFlows.delete(String(name))
     },
     setMcpServerEnabled: async (name, scope, enabled) => {
       const workspace = activeWorkspace().path
@@ -2501,6 +2553,20 @@ function registerIpc(): void {
       await broadcast()
       return changes
     },
+    restoreConversationCheckpoint: async (conversationId, messageId) => {
+      const { conversation, changes } = conversationChangeSet(conversationId, messageId)
+      if (changes.undoneAt) throw new Error('此检查点的代码已经恢复，请使用会话分支继续。')
+      const data = store.getCurrent()
+      const workspaceBusy = [...activeTurns.values()].some((turn) => turn.workspaceId === conversation.workspaceId)
+        || [...startingTurns].some((id) => data.conversations.find((item) => item.id === id)?.workspaceId === conversation.workspaceId)
+      if (workspaceBusy) throw new Error('工作区中还有任务正在运行，请完成或停止后再恢复检查点。')
+      planConversationCheckpoint(conversation, messageId)
+      await undoWorkspaceChangeSet(workspaceForConversation(conversation).path, changes)
+      changes.undoneAt = new Date().toISOString()
+      await persistConversationSnapshot(conversation)
+      const { conversation: checkpoint } = await createMessageBranch(conversationId, messageId, 'checkpoint')
+      return checkpoint
+    },
     browser: browserApi,
     onEvent: (listener) => subscribe('astra:event', listener),
     onRunningChange: (listener) => subscribe('astra:running', listener),
@@ -2664,6 +2730,10 @@ if (!singleInstanceLock) {
     })
     registerIpc()
     await createWindow()
+    await ensureImportedResourcesActivated(
+      codexImportRoot(),
+      path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), '.codex')),
+    ).catch(() => undefined)
     try {
       executable = await findExecutable()
       const [authResult, modelResult, versionResult] = await Promise.all([
@@ -2675,6 +2745,10 @@ if (!singleInstanceLock) {
       models = modelResult
       version = versionResult
       const data = await store.load()
+      for (const workspace of data.workspaces) {
+        if (!workspace.codexSourcePath || !isCodexWorkspacePath(workspace.path)) continue
+        await importCodexWorkspaceSkills(workspace.codexSourcePath, workspace.path, codexImportRoot()).catch(() => undefined)
+      }
       if (models.length > 0 && !models.some((model) => model.name === data.settings.model)) {
         data.settings.model = models[0].name
         await store.save()

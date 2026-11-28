@@ -4,7 +4,7 @@ import { promisify } from 'node:util'
 import { access, chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import type { ExternalCapabilities, McpScope, McpServerInput, McpServerInfo, McpTestResult, McpToolInfo } from '@shared/types'
+import type { ExternalCapabilities, McpCredentialConfigurationInput, McpScope, McpServerInput, McpServerInfo, McpTestResult, McpToolInfo } from '@shared/types'
 import { runCli } from './cli'
 
 const execute = promisify(execFile)
@@ -101,6 +101,13 @@ function hasCredentials(value: unknown): boolean {
   ))
 }
 
+function hasRedactedValue(value: unknown): boolean {
+  if (typeof value === 'string') return value.includes('<redacted>')
+  if (Array.isArray(value)) return value.some(hasRedactedValue)
+  if (isRecord(value)) return Object.values(value).some(hasRedactedValue)
+  return false
+}
+
 export function parseMcpServers(raw: unknown, scope: McpScope): McpServerInfo[] {
   if (!raw || typeof raw !== 'object') return []
   const servers = (raw as { mcpServers?: unknown }).mcpServers
@@ -112,7 +119,8 @@ export function parseMcpServers(raw: unknown, scope: McpScope): McpServerInfo[] 
       scope,
       transport: transportFor(value),
       enabled: value.disabled !== true,
-      credentialsConfigured: hasCredentials(value),
+      credentialsConfigured: !hasRedactedValue(value) && hasCredentials(value),
+      configurationRequired: hasRedactedValue(value),
       editableConfig: `${JSON.stringify(redactConfig(value), null, 2)}\n`,
     }]
   })
@@ -202,6 +210,39 @@ export async function saveMcpServer(workspacePath: string, input: McpServerInput
   else config.disabled = true
   scopeConfig.mcpServers = { ...servers, [name]: config }
   await writeMcpConfig(scope, workspacePath, scopeConfig)
+}
+
+export function applyMcpCredential(config: Record<string, unknown>, credential: McpCredentialConfigurationInput['credential']): Record<string, unknown> {
+  const name = credential.name.trim()
+  const value = credential.value.trim()
+  if (!name) throw new Error('请输入凭据字段名称。')
+  if (!value) throw new Error('请输入访问密钥或 Token。')
+  const next = structuredClone(config)
+  if (credential.kind === 'env') {
+    const env = isRecord(next.env) ? next.env : {}
+    env[name] = value
+    next.env = env
+  } else if (credential.kind === 'header') {
+    const headers = isRecord(next.headers) ? next.headers : {}
+    headers[name] = `${credential.prefix || ''}${value}`
+    next.headers = headers
+  } else {
+    next.auth_token = value
+  }
+  if (hasRedactedValue(next)) throw new Error('仍有其他脱敏字段，请在 JSON 高级编辑中补齐。')
+  return next
+}
+
+export async function configureMcpCredential(workspacePath: string, input: McpCredentialConfigurationInput): Promise<void> {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(input.config)
+  } catch {
+    throw new Error('MCP 连接配置不是有效 JSON。')
+  }
+  validateMcpConfig(parsed)
+  const config = applyMcpCredential(parsed, input.credential)
+  await saveMcpServer(workspacePath, { ...input, config: `${JSON.stringify(config, null, 2)}\n` })
 }
 
 export async function setMcpServerEnabled(

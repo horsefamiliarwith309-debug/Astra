@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { App as AntApp } from 'antd'
-import { Alert, Button, Drawer, Empty, Input, Popconfirm, Select, Switch, Table, Tabs, Tag } from 'antd'
+import { Alert, Button, Drawer, Empty, Input, Popconfirm, Select, Switch, Table, Tabs, Tag, Tooltip } from 'antd'
 import {
   ApiOutlined,
   ArrowLeftOutlined,
@@ -11,6 +11,7 @@ import {
 } from '@ant-design/icons'
 import type { CapabilityCenterSnapshot, DesktopSnapshot, McpScope, McpServerInfo, McpTestResult, PermissionMode, SkillInfo } from '@shared/types'
 import { VISIBLE_PERMISSION_MODES } from '@shared/types'
+import { McpSetupWizard } from './McpSetupWizard'
 
 type McpEditorState = {
   existing: McpServerInfo | null
@@ -67,6 +68,7 @@ export function CapabilityCenter({
   const [error, setError] = useState('')
   const [busyKey, setBusyKey] = useState('')
   const [editor, setEditor] = useState<McpEditorState | null>(null)
+  const [wizard, setWizard] = useState<{ server: McpServerInfo | null } | null>(null)
   const [editorBusy, setEditorBusy] = useState(false)
   const [editorError, setEditorError] = useState('')
   const [permissionBusy, setPermissionBusy] = useState(false)
@@ -90,8 +92,10 @@ export function CapabilityCenter({
 
   const [testResults, setTestResults] = useState<Record<string, McpTestResult>>({})
   const mcpServers = capability?.mcpServers || []
+  const importedPlugins = capability?.importedPlugins || []
+  const importedAutomations = capability?.importedAutomations || []
   const enabledMcpCount = mcpServers.filter((server) => server.enabled).length
-  const failedCallCount = (capability?.callLogs || []).filter((log) => log.status === 'failed').length
+  const usablePluginCount = importedPlugins.filter((plugin) => plugin.status === 'builtin_equivalent' || plugin.status === 'ready').length
 
   const openEditor = useCallback((server?: McpServerInfo) => {
     setError('')
@@ -190,6 +194,7 @@ export function CapabilityCenter({
     capability?.mcpError ? `MCP：${capability.mcpError}` : '',
     capability?.skillError ? `Skill：${capability.skillError}` : '',
     capability?.auditError ? `权限日志：${capability.auditError}` : '',
+    capability?.resourceError ? `导入资源：${capability.resourceError}` : '',
   ].filter(Boolean), [capability])
 
   const mcpColumns = [
@@ -209,7 +214,9 @@ export function CapabilityCenter({
       dataIndex: 'credentialsConfigured',
       key: 'credentialsConfigured',
       width: 110,
-      render: (configured: boolean) => <Tag>{configured ? '已配置' : '未配置'}</Tag>,
+      render: (configured: boolean, server: McpServerInfo) => server.configurationRequired
+        ? <Tag color="warning">待配置</Tag>
+        : <Tag>{configured ? '已配置' : '未配置'}</Tag>,
     },
     {
       title: '加载',
@@ -217,22 +224,26 @@ export function CapabilityCenter({
       key: 'enabled',
       width: 110,
       render: (_value: boolean, server: McpServerInfo) => (
-        <Switch
-          checked={server.enabled}
-          loading={busyKey === serverKey(server)}
-          onChange={(checked) => void toggleServer(server, checked)}
-          aria-label={`${server.enabled ? '停用' : '启用'} ${server.name}`}
-        />
+        <Tooltip title={server.configurationRequired ? '请先编辑并补充有效配置' : server.enabled ? '停用连接器' : '启用连接器'}>
+          <Switch
+            checked={server.enabled}
+            disabled={server.configurationRequired}
+            loading={busyKey === serverKey(server)}
+            onChange={(checked) => void toggleServer(server, checked)}
+            aria-label={`${server.enabled ? '停用' : '启用'} ${server.name}`}
+          />
+        </Tooltip>
       ),
     },
     {
       title: '操作',
       key: 'actions',
-      width: 168,
+      width: 246,
       render: (_value: unknown, server: McpServerInfo) => (
         <div className="capability-row-actions">
           <Button type="text" size="small" loading={busyKey === serverKey(server)} onClick={() => void testServer(server)}>工具/测试</Button>
-          <Button type="text" size="small" icon={<EditOutlined />} aria-label={`编辑 ${server.name}`} onClick={() => openEditor(server)}>编辑</Button>
+          <Button type="text" size="small" icon={<EditOutlined />} aria-label={`配置 ${server.name}`} onClick={() => setWizard({ server })}>向导</Button>
+          <Button type="text" size="small" aria-label={`JSON 编辑 ${server.name}`} onClick={() => openEditor(server)}>JSON</Button>
           <Popconfirm
             title={`移除 ${server.name}？`}
             description="只移除 MCP 配置，不删除已安装的软件。"
@@ -258,6 +269,26 @@ export function CapabilityCenter({
     { title: '状态', dataIndex: 'status', key: 'status', width: 90, render: (status: string) => <Tag>{status}</Tag> },
     { title: '能力入口', key: 'surface', width: 110, render: () => <Tag>单入口指令</Tag> },
     { title: '描述', dataIndex: 'description', key: 'description', ellipsis: true },
+  ]
+
+  const pluginColumns = [
+    { title: '插件', dataIndex: 'id', key: 'id', ellipsis: true, render: (_value: unknown, plugin: typeof importedPlugins[number]) => (
+      <div className="capability-name-column"><strong>{plugin.id}</strong><span>{plugin.version || '版本未知'}</span></div>
+    ) },
+    { title: '来源状态', key: 'enabled', width: 100, render: (_value: unknown, plugin: typeof importedPlugins[number]) => <Tag>{plugin.enabled ? 'Codex 已启用' : 'Codex 已停用'}</Tag> },
+    { title: 'Astra 兼容性', key: 'status', width: 130, render: (_value: unknown, plugin: typeof importedPlugins[number]) => (
+      <Tag color={plugin.status === 'ready' || plugin.status === 'builtin_equivalent' ? 'success' : plugin.status === 'needs_setup' ? 'warning' : plugin.status === 'partial' ? 'processing' : 'default'}>
+        {plugin.status === 'ready' ? '可迁移' : plugin.status === 'needs_setup' ? '待配置' : plugin.status === 'partial' ? '部分可用' : plugin.status === 'builtin_equivalent' ? '内置能力覆盖' : '无法迁移'}
+      </Tag>
+    ) },
+    { title: '说明', dataIndex: 'detail', key: 'detail', ellipsis: true },
+  ]
+
+  const automationColumns = [
+    { title: '任务', dataIndex: 'name', key: 'name', ellipsis: true },
+    { title: '计划', dataIndex: 'schedule', key: 'schedule', width: 280, ellipsis: true },
+    { title: '状态', key: 'status', width: 110, render: () => <Tag color="warning">仅保留</Tag> },
+    { title: '说明', dataIndex: 'detail', key: 'detail', ellipsis: true },
   ]
 
   const operationColumns = [
@@ -291,16 +322,17 @@ export function CapabilityCenter({
         </div>
         <div className="header-actions">
           <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void refresh()}>刷新</Button>
-          <Button type="primary" icon={<ApiOutlined />} onClick={() => openEditor()}>添加 MCP</Button>
+          <Button icon={<ApiOutlined />} onClick={() => openEditor()}>JSON 添加</Button>
+          <Button type="primary" onClick={() => setWizard({ server: null })}>添加 MCP</Button>
         </div>
       </header>
       <div className="capability-scroll">
         <div className="capability-content">
           <section className="capability-summary" aria-label="能力概览">
             <div><span>MCP</span><strong>{enabledMcpCount}/{mcpServers.length} 已加载</strong></div>
-            <div><span>Skill</span><strong>{capability?.skills.length ?? 0} 个</strong></div>
-            <div><span>导入插件</span><strong>{snapshot.codexImport?.plugins ?? 0} 个</strong></div>
-            <div><span>失败调用</span><strong>{failedCallCount} 次</strong></div>
+            <div><span>Skill</span><strong>{capability?.skills.length ?? 0} 个可用</strong></div>
+            <div><span>Codex 插件</span><strong>{usablePluginCount}/{importedPlugins.length} 可用或覆盖</strong></div>
+            <div><span>定时任务</span><strong>{importedAutomations.length} 个已保留</strong></div>
           </section>
 
           {(error || loadErrors.length > 0) && (
@@ -310,6 +342,16 @@ export function CapabilityCenter({
               showIcon
               title="部分能力信息读取失败"
               description={[error, ...loadErrors].filter(Boolean).join('\n')}
+            />
+          )}
+
+          {Boolean(capability?.resourceActivation?.warnings.length) && (
+            <Alert
+              className="capability-alert"
+              type="warning"
+              showIcon
+              title="部分导入资源需要处理"
+              description={<ul className="capability-warning-list">{capability?.resourceActivation?.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>}
             />
           )}
 
@@ -365,7 +407,7 @@ export function CapabilityCenter({
                   <section className="capability-panel">
                     <div className="capability-panel-heading">
                       <h2>Skills</h2>
-                      <span>由 Astra CLI 声明</span>
+                      <span>全局 Skill 全局可用，工作区 Skill 仅在对应工作区可见</span>
                     </div>
                     <Table<SkillInfo>
                       rowKey="id"
@@ -375,6 +417,59 @@ export function CapabilityCenter({
                       size="small"
                       pagination={false}
                       locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无可见 Skill" /> }}
+                    />
+                  </section>
+                ),
+              },
+              {
+                key: 'plugins',
+                label: '插件',
+                children: (
+                  <section className="capability-panel">
+                    <div className="capability-panel-heading">
+                      <h2>Codex 插件兼容性</h2>
+                      <span>只展示可真实覆盖或明确不可迁移的资源</span>
+                    </div>
+                    <Table
+                      rowKey="id"
+                      columns={pluginColumns}
+                      dataSource={importedPlugins}
+                      loading={loading}
+                      size="small"
+                      scroll={{ x: 760 }}
+                      pagination={false}
+                      expandable={{
+                        expandedRowRender: (plugin) => (
+                          <ul className="capability-tool-list">
+                            {(plugin.checks || []).map((check, index) => (
+                              <li key={`${check.capability}:${index}`}><strong>{check.capability} · {check.status}</strong><span>{check.detail}</span></li>
+                            ))}
+                          </ul>
+                        ),
+                        rowExpandable: (plugin) => Boolean(plugin.checks?.length),
+                      }}
+                      locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无导入插件" /> }}
+                    />
+                  </section>
+                ),
+              },
+              {
+                key: 'automations',
+                label: '自动化',
+                children: (
+                  <section className="capability-panel">
+                    <div className="capability-panel-heading">
+                      <h2>Codex 定时任务</h2>
+                      <span>提示词与计划已保留，不自动执行</span>
+                    </div>
+                    <Table
+                      rowKey="id"
+                      columns={automationColumns}
+                      dataSource={importedAutomations}
+                      loading={loading}
+                      size="small"
+                      pagination={false}
+                      locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无导入定时任务" /> }}
                     />
                   </section>
                 ),
@@ -405,7 +500,7 @@ export function CapabilityCenter({
                       type="info"
                       showIcon
                       title="Skill、MCP 与内置工具共用全局审批策略"
-                      description="MCP 停用后不会被新建对话加载；已导入插件仅保存在本机快照中，不会自动启用。"
+                      description="Codex Skill 会自动注册到 Astra 自有目录；MCP 凭据不会导入，需在连接器中手动补充。Codex 内置插件与定时调度依赖专有运行时，不会伪装成已启用。"
                     />
                   </section>
                 ),
@@ -518,6 +613,15 @@ export function CapabilityCenter({
           </div>
         )}
       </Drawer>
+      <McpSetupWizard
+        server={wizard?.server || null}
+        open={Boolean(wizard)}
+        onClose={() => setWizard(null)}
+        onSaved={async (next) => {
+          setCapability(next)
+          await onRefreshSnapshot()
+        }}
+      />
     </div>
   )
 }

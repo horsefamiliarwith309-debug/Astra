@@ -17,6 +17,9 @@ const api: DesktopApi = {
   getCapabilityCenter: () => ipcRenderer.invoke('astra:getCapabilityCenter'),
   configureWechatMcp: (token) => ipcRenderer.invoke('astra:configureWechatMcp', token),
   saveMcpServer: (input) => ipcRenderer.invoke('astra:saveMcpServer', input),
+  configureMcpCredential: (input) => ipcRenderer.invoke('astra:configureMcpCredential', input),
+  startMcpOAuth: (input) => ipcRenderer.invoke('astra:startMcpOAuth', input),
+  cancelMcpOAuth: (name) => ipcRenderer.invoke('astra:cancelMcpOAuth', name),
   setMcpServerEnabled: (name, scope, enabled) => ipcRenderer.invoke('astra:setMcpServerEnabled', name, scope, enabled),
   testMcpServer: (name, scope) => ipcRenderer.invoke('astra:testMcpServer', name, scope),
   removeMcpServer: (name, scope) => ipcRenderer.invoke('astra:removeMcpServer', name, scope),
@@ -78,6 +81,7 @@ const api: DesktopApi = {
   exportConversation: (id, format) => ipcRenderer.invoke('astra:exportConversation', id, format),
   reviewConversationChanges: (conversationId, messageId) => ipcRenderer.invoke('astra:reviewConversationChanges', conversationId, messageId),
   undoConversationChanges: (conversationId, messageId) => ipcRenderer.invoke('astra:undoConversationChanges', conversationId, messageId),
+  restoreConversationCheckpoint: (conversationId, messageId) => ipcRenderer.invoke('astra:restoreConversationCheckpoint', conversationId, messageId),
   browser: {
     open: (url) => ipcRenderer.invoke('astra:browser.open', url),
     close: () => ipcRenderer.invoke('astra:browser.close'),

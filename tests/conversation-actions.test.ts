@@ -8,6 +8,7 @@ import {
   conversationToJson,
   conversationToMarkdown,
   planConversationBranch,
+  planConversationCheckpoint,
 } from '../src/main/conversation-actions'
 
 function message(id: string, role: 'user' | 'assistant' | 'system', text: string, createdAt: string): ChatMessage {
@@ -118,6 +119,24 @@ describe('conversation branches', () => {
       messages: [],
       titlePrefix: '分支',
     })).toMatch(/^分支 · .{1,30}…$/)
+  })
+
+  it('plans a checkpoint branch at the original task prompt without modifying the parent', () => {
+    const parent = conversation(messages)
+    parent.messages[2].attachments = [{ id: 'file', name: 'spec.pdf', mimeType: 'application/pdf', size: 10, path: '/tmp/spec.pdf', kind: 'document' }]
+    const plan = planConversationCheckpoint(parent, '4')
+
+    expect(plan.action).toBe('checkpoint')
+    expect(plan.titlePrefix).toBe('检查点')
+    expect(plan.messages.map((item) => item.id)).toEqual(['1', '2', '3'])
+    expect(plan.messages[2].attachments?.[0].name).toBe('spec.pdf')
+    expect(branchTitle(parent.title, plan)).toBe('检查点 · Payment bug')
+    expect(parent.messages.map((item) => item.id)).toEqual(['1', '2', '3', '4'])
+  })
+
+  it('rejects checkpoints without a completed task answer and prompt', () => {
+    expect(() => planConversationCheckpoint(conversation(messages), 'missing')).toThrow('检查点')
+    expect(() => planConversationCheckpoint(conversation([message('1', 'assistant', 'Orphan', '10:00')]), '1')).toThrow('原始任务消息')
   })
 })
 

@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { parseMcpServers, parseMcpTools, saveMcpServer, setMcpServerEnabled } from '../src/main/mcp'
+import { applyMcpCredential, configureMcpCredential, parseMcpServers, parseMcpTools, saveMcpServer, setMcpServerEnabled } from '../src/main/mcp'
 
 describe('MCP configuration parsing', () => {
   it('lists server names and transports without exposing connection settings', () => {
@@ -40,6 +40,15 @@ describe('MCP configuration parsing', () => {
       auth_token: '__ASTRA_SECRET__',
       disabled: true,
     })
+  })
+
+  it('marks redacted imported credentials as needing configuration', () => {
+    const servers = parseMcpServers({
+      mcpServers: {
+        imported: { command: '/usr/local/bin/imported-mcp', env: { API_TOKEN: '<redacted>' }, disabled: true },
+      },
+    }, 'user')
+    expect(servers[0]).toMatchObject({ enabled: false, credentialsConfigured: false, configurationRequired: true })
   })
 
   it('parses tools from MCP test output', () => {
@@ -91,5 +100,34 @@ describe('MCP configuration parsing', () => {
     expect(parseMcpServers(null, 'project')).toEqual([])
     expect(parseMcpServers({ mcpServers: [] }, 'project')).toEqual([])
     expect(parseMcpServers({ mcpServers: { broken: null } }, 'project')).toEqual([])
+  })
+
+  it('injects credentials by environment, header, or auth_token without mutating the base config', () => {
+    const base = { command: '/tmp/mcp', env: {}, headers: {} }
+    expect(applyMcpCredential(base, { kind: 'env', name: 'API_KEY', value: 'secret' })).toMatchObject({ env: { API_KEY: 'secret' } })
+    expect(applyMcpCredential(base, { kind: 'header', name: 'Authorization', value: 'secret', prefix: 'Bearer ' })).toMatchObject({ headers: { Authorization: 'Bearer secret' } })
+    expect(applyMcpCredential(base, { kind: 'auth_token', name: 'auth_token', value: 'secret' })).toMatchObject({ auth_token: 'secret' })
+    expect(base).toEqual({ command: '/tmp/mcp', env: {}, headers: {} })
+    expect(() => applyMcpCredential(base, { kind: 'env', name: '', value: 'secret' })).toThrow('字段名称')
+    expect(() => applyMcpCredential({ ...base, other: '<redacted>' }, { kind: 'env', name: 'API_KEY', value: 'secret' })).toThrow('其他脱敏字段')
+  })
+
+  it('saves guided credentials in a user-only configuration while redacting the reader', async () => {
+    const workspacePath = await mkdtemp(path.join(os.tmpdir(), 'astra-mcp-guided-'))
+    try {
+      await configureMcpCredential(workspacePath, {
+        name: 'guided',
+        scope: 'project',
+        enabled: true,
+        config: JSON.stringify({ command: '/tmp/mcp', args: [] }),
+        credential: { kind: 'env', name: 'API_TOKEN', value: 'dummy-secret' },
+      })
+      const configFile = path.join(workspacePath, '.astra', 'mcp.json')
+      const raw = JSON.parse(await readFile(configFile, 'utf8'))
+      expect(raw.mcpServers.guided.env.API_TOKEN).toBe('dummy-secret')
+      expect(JSON.stringify(parseMcpServers(raw, 'project'))).not.toContain('dummy-secret')
+    } finally {
+      await rm(workspacePath, { recursive: true, force: true })
+    }
   })
 })
