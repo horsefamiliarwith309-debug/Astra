@@ -121,6 +121,9 @@ await evaluate(`(() => {
   const close = [...document.querySelectorAll('.ant-modal-close')].find((item) => item.getBoundingClientRect().width > 0);
   close?.click();
 })()`)
+await waitFor('window.astraDesktop.getSnapshot().then((snapshot) => !snapshot.fileAccess.showGuide)', 15_000, 'file access guide dismissed')
+await send('Page.reload', { ignoreCache: true })
+await waitFor('Boolean(document.querySelector(".desktop-shell") && window.astraDesktop)', 30_000, 'desktop shell reloaded')
 await waitFor('![...document.querySelectorAll(".ant-modal")].some((item) => item.getBoundingClientRect().width > 0)', 15_000, 'onboarding modal closed')
 const initial = await snapshot()
 assert(initial.auth.signedIn, 'Astra is not signed in.')
