@@ -371,6 +371,92 @@ export interface WorkContinueInput {
   message: string
 }
 
+export type ScheduledTaskPermissionMode = 'plan' | 'deny' | 'prompt' | 'auto'
+
+export type ScheduledTaskSchedule =
+  | { kind: 'daily'; time: string }
+  | { kind: 'weekly'; dayOfWeek: number; time: string }
+  | { kind: 'interval'; everyMinutes: number; anchorAt: string }
+
+export type ScheduledTaskRunStatus =
+  | 'queued'
+  | 'running'
+  | 'waiting_approval'
+  | 'completed'
+  | 'failed'
+  | 'interrupted'
+  | 'skipped'
+
+export type ScheduledTaskRunTrigger = 'scheduled' | 'catch_up' | 'manual'
+
+export interface ScheduledTask {
+  id: string
+  name: string
+  prompt: string
+  workspaceId: string
+  model: string
+  reasoningEffort?: string
+  permissionMode: ScheduledTaskPermissionMode
+  schedule: ScheduledTaskSchedule
+  enabled: boolean
+  nextRunAt: string
+  createdAt: string
+  updatedAt: string
+  lastRunAt?: string
+  lastError?: string
+}
+
+export interface ScheduledTaskRun {
+  id: string
+  taskId: string
+  workspaceId: string
+  model: string
+  reasoningEffort?: string
+  permissionMode: ScheduledTaskPermissionMode
+  trigger: ScheduledTaskRunTrigger
+  scheduledFor?: string
+  status: ScheduledTaskRunStatus
+  createdAt: string
+  startedAt?: string
+  finishedAt?: string
+  conversationId?: string
+  summary?: string
+  error?: string
+  missedCount?: number
+  approvalOutcome?: 'allowed_once' | 'denied' | 'timed_out'
+}
+
+export interface ScheduledTaskInput {
+  name: string
+  prompt: string
+  workspaceId: string
+  model: string
+  reasoningEffort?: string
+  permissionMode: ScheduledTaskPermissionMode
+  schedule: ScheduledTaskSchedule
+  enabled?: boolean
+}
+
+export type ScheduledTaskPatch = Partial<Omit<ScheduledTaskInput, 'workspaceId'>> & {
+  workspaceId?: string
+}
+
+export type VoiceInputStatus = 'idle' | 'requesting' | 'recording' | 'transcribing' | 'error'
+export type VoiceInputLocale = 'zh-CN' | 'en-US'
+
+export interface VoiceInputState {
+  status: VoiceInputStatus
+  locale: VoiceInputLocale
+  elapsedMs: number
+  error?: string
+  code?: string
+}
+
+export interface VoiceInputResult {
+  text: string
+  durationMs: number
+}
+
 export interface ProjectKnowledge {
   checkedAt: string
   isGit: boolean
@@ -454,6 +540,8 @@ export interface Conversation {
   branchPointId?: string
   checkpoints?: TaskCheckpoint[]
   subagent?: SubagentMetadata
+  scheduledTaskId?: string
+  scheduledRunId?: string
 }
 
 export type ConversationMetadataPatch = {
@@ -661,6 +749,8 @@ export interface Approval {
   detail?: string
   reason: string
   args: unknown
+  scheduledTaskId?: string
+  scheduledRunId?: string
 }
 
 export type DesktopNotificationKind = 'completed' | 'failed' | 'approval' | 'collaboration'
@@ -669,6 +759,8 @@ export interface NotificationTarget {
   conversationId: string
   messageId?: string
   approvalId?: string
+  scheduledTaskId?: string
+  scheduledRunId?: string
 }
 
 export interface DesktopNotificationItem extends NotificationTarget {
@@ -713,6 +805,9 @@ export interface DesktopSnapshot {
   conversations: Conversation[]
   subagents: Conversation[]
   works?: WorkRecord[]
+  scheduledTasks?: ScheduledTask[]
+  scheduledRuns?: ScheduledTaskRun[]
+  voice?: VoiceInputState
   runningConversationIds: string[]
   approvals: Approval[]
   notifications: DesktopNotificationSnapshot
@@ -737,6 +832,11 @@ export type DesktopApi = {
   requestDocumentsAccess(): Promise<FileAccessSnapshot>
   openFileAccessSettings(): Promise<void>
   dismissFileAccessGuide(): Promise<FileAccessSnapshot>
+  startVoiceInput(locale?: VoiceInputLocale): Promise<VoiceInputState>
+  stopVoiceInput(): Promise<VoiceInputResult>
+  cancelVoiceInput(): Promise<void>
+  getVoiceInputState(): Promise<VoiceInputState>
+  openVoicePrivacySettings(section: 'microphone' | 'speech'): Promise<void>
   chooseWorkspace(): Promise<Workspace | null>
   addWorkspace(path: string): Promise<Workspace>
   createWorkspace(name: string): Promise<Workspace>
@@ -762,6 +862,12 @@ export type DesktopApi = {
   startWork(input: WorkStartInput): Promise<WorkRecord>
   refreshWork(id: string): Promise<WorkRecord>
   continueWork(input: WorkContinueInput): Promise<WorkRecord>
+  createScheduledTask(input: ScheduledTaskInput): Promise<ScheduledTask>
+  updateScheduledTask(id: string, patch: ScheduledTaskPatch): Promise<ScheduledTask>
+  setScheduledTaskEnabled(id: string, enabled: boolean): Promise<ScheduledTask>
+  deleteScheduledTask(id: string): Promise<void>
+  runScheduledTaskNow(id: string): Promise<ScheduledTaskRun>
+  cancelScheduledRun(runId: string): Promise<ScheduledTaskRun>
   listWorkspaceMemories(workspaceId?: string): Promise<WorkspaceMemory[]>
   createWorkspaceMemory(workspaceId: string, kind: WorkspaceMemoryKind, content: string): Promise<WorkspaceMemory>
   updateWorkspaceMemory(id: string, patch: WorkspaceMemoryPatch): Promise<WorkspaceMemory>
@@ -835,4 +941,5 @@ export type DesktopApi = {
   onSnapshot(listener: (snapshot: DesktopSnapshot) => void): () => void
   onBrowserState(listener: (state: BrowserSnapshot) => void): () => void
   onAutomationState(listener: (state: AutomationState) => void): () => void
+  onVoiceState(listener: (state: VoiceInputState) => void): () => void
 }

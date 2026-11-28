@@ -7,8 +7,8 @@
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
-    "predev": "node scripts/build-desktop-input.mjs",
-    "build": "electron-vite build && node scripts/build-desktop-input.mjs",
+    "predev": "node scripts/build-desktop-input.mjs && node scripts/build-speech-helper.mjs",
+    "build": "electron-vite build && node scripts/build-desktop-input.mjs && node scripts/build-speech-helper.mjs",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json",
     "test": "vitest run",
     "pack": "npm run build && electron-builder --dir",
@@ -51,7 +51,8 @@
       "package.json"
     ],
     "asarUnpack": [
-      "out/main/desktop-input"
+      "out/main/desktop-input",
+      "out/main/astra-speech"
     ],
     "afterSign": "scripts/adhoc-sign.cjs",
     "mac": {
@@ -70,7 +71,9 @@
       "entitlements": "entitlements.mac.plist",
       "entitlementsInherit": "entitlements.mac.plist",
       "extendInfo": {
-        "NSDocumentsFolderUsageDescription": "Astra Desktop needs access to your project folders in Documents so you can open and edit project files."
+        "NSDocumentsFolderUsageDescription": "Astra Desktop needs access to your project folders in Documents so you can open and edit project files.",
+        "NSMicrophoneUsageDescription": "Astra Desktop records your voice when you start voice input so it can be transcribed locally.",
+        "NSSpeechRecognitionUsageDescription": "Astra Desktop uses on-device speech recognition to transcribe voice input. Audio is not sent to a cloud speech service."
       }
     },
     "dmg": {

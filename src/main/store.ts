@@ -1,7 +1,7 @@
 import { app } from 'electron'
 import { access, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import type { CodexImportSummary, CollaborationTask, Conversation, DesktopSnapshot, PermissionMode, WorkRecord, Workspace } from '@shared/types'
+import type { CodexImportSummary, CollaborationTask, Conversation, DesktopSnapshot, PermissionMode, ScheduledTask, ScheduledTaskRun, WorkRecord, Workspace } from '@shared/types'
 import { VISIBLE_PERMISSION_MODES } from '@shared/types'
 import { DEFAULT_APPEARANCE, normalizeAppearance } from '@shared/appearance'
 import { DEFAULT_NOTIFICATION_PREFERENCES, normalizeNotificationPreferences } from '@shared/notifications'
@@ -13,6 +13,8 @@ interface Store {
   collaborationTasks: CollaborationTask[]
   subagents: Conversation[]
   works: WorkRecord[]
+  scheduledTasks: ScheduledTask[]
+  scheduledRuns: ScheduledTaskRun[]
   codexImport: CodexImportSummary | null
   fileAccessGuideCompleted: boolean
   settings: DesktopSnapshot['settings']
@@ -55,12 +57,14 @@ export class DesktopStore {
   async load(): Promise<Store> {
     if (this.data) return this.data
     try {
-      const stored = JSON.parse(await readFile(this.file, 'utf8')) as Omit<Store, 'restrictWorkspaces' | 'deletedConversationIds' | 'subagents' | 'collaborationTasks' | 'fileAccessGuideCompleted' | 'works'> & { restrictWorkspaces?: boolean; deletedConversationIds?: string[]; subagents?: Conversation[]; collaborationTasks?: CollaborationTask[]; fileAccessGuideCompleted?: boolean; works?: WorkRecord[] }
+      const stored = JSON.parse(await readFile(this.file, 'utf8')) as Omit<Store, 'restrictWorkspaces' | 'deletedConversationIds' | 'subagents' | 'collaborationTasks' | 'fileAccessGuideCompleted' | 'works' | 'scheduledTasks' | 'scheduledRuns'> & { restrictWorkspaces?: boolean; deletedConversationIds?: string[]; subagents?: Conversation[]; collaborationTasks?: CollaborationTask[]; fileAccessGuideCompleted?: boolean; works?: WorkRecord[]; scheduledTasks?: ScheduledTask[]; scheduledRuns?: ScheduledTaskRun[] }
       this.data = {
         ...stored,
         subagents: Array.isArray(stored.subagents) ? stored.subagents : [],
         collaborationTasks: Array.isArray(stored.collaborationTasks) ? stored.collaborationTasks : [],
         works: Array.isArray(stored.works) ? stored.works : [],
+        scheduledTasks: Array.isArray(stored.scheduledTasks) ? stored.scheduledTasks : [],
+        scheduledRuns: Array.isArray(stored.scheduledRuns) ? stored.scheduledRuns : [],
         fileAccessGuideCompleted: stored.fileAccessGuideCompleted !== false,
         restrictWorkspaces: stored.restrictWorkspaces === true,
         deletedConversationIds: Array.isArray(stored.deletedConversationIds) ? stored.deletedConversationIds : [],
@@ -73,6 +77,8 @@ export class DesktopStore {
         collaborationTasks: [],
         subagents: [],
         works: [],
+        scheduledTasks: [],
+        scheduledRuns: [],
         codexImport: null,
         fileAccessGuideCompleted: false,
         restrictWorkspaces: false,
@@ -103,6 +109,8 @@ export class DesktopStore {
           collaborationTasks: this.data.collaborationTasks,
           subagents: this.data.subagents.filter((conversation) => policy.workspaces.some((workspace) => workspace.id === conversation.workspaceId)),
           works: this.data.works.filter((work) => policy.workspaces.some((workspace) => workspace.id === work.workspaceId)),
+          scheduledTasks: this.data.scheduledTasks.filter((task) => policy.workspaces.some((workspace) => workspace.id === task.workspaceId)),
+          scheduledRuns: this.data.scheduledRuns.filter((run) => policy.workspaces.some((workspace) => workspace.id === run.workspaceId)),
           codexImport: this.data.codexImport,
           fileAccessGuideCompleted: this.data.fileAccessGuideCompleted,
           settings: policy.settings,

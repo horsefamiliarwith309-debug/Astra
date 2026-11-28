@@ -76,6 +76,8 @@ export class DesktopNotificationCenter {
       conversationId: item.conversationId,
       messageId: item.messageId,
       approvalId: item.approvalId,
+      scheduledTaskId: item.scheduledTaskId,
+      scheduledRunId: item.scheduledRunId,
     })
   }
 

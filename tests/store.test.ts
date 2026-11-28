@@ -36,6 +36,8 @@ describe('DesktopStore conversation metadata', () => {
     }))
     const store = new DesktopStore()
     expect((await store.load()).deletedConversationIds).toEqual([])
+    expect((await store.load()).scheduledTasks).toEqual([])
+    expect((await store.load()).scheduledRuns).toEqual([])
     expect((await store.load()).fileAccessGuideCompleted).toBe(true)
     expect((await store.load()).settings.themePreset).toBe('terracotta')
     expect((await store.load()).settings.themeMode).toBe('light')
@@ -200,6 +202,41 @@ describe('DesktopStore conversation metadata', () => {
     await store.save()
     const reloaded = new DesktopStore()
     expect((await reloaded.load()).works[0]).toMatchObject({ id: 'work-1', goal: '完成发布', status: 'ready_for_review' })
+  })
+
+  it('persists scheduled tasks and run history across restarts', async () => {
+    const store = new DesktopStore()
+    const data = await store.load()
+    const now = new Date().toISOString()
+    data.scheduledTasks = [{
+      id: 'task-1',
+      name: '每日检查',
+      prompt: '检查项目并生成日报',
+      workspaceId: data.workspaces[0].id,
+      model: 'test',
+      permissionMode: 'plan',
+      schedule: { kind: 'daily', time: '09:00' },
+      enabled: true,
+      nextRunAt: now,
+      createdAt: now,
+      updatedAt: now,
+    }]
+    data.scheduledRuns = [{
+      id: 'run-1',
+      taskId: 'task-1',
+      workspaceId: data.workspaces[0].id,
+      model: 'test',
+      permissionMode: 'plan',
+      trigger: 'manual',
+      status: 'completed',
+      createdAt: now,
+      finishedAt: now,
+      summary: '检查完成',
+    }]
+    await store.save()
+    const reloaded = new DesktopStore()
+    expect((await reloaded.load()).scheduledTasks[0]).toMatchObject({ id: 'task-1', name: '每日检查' })
+    expect((await reloaded.load()).scheduledRuns[0]).toMatchObject({ id: 'run-1', status: 'completed' })
   })
 
   it('persists tombstones while keeping message snapshots external', async () => {

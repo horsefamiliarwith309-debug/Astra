@@ -74,6 +74,7 @@ export function findEmptyConversation(
   return conversations.find((conversation) => (
     conversation.workspaceId === workspaceId
     && conversation.source !== 'codex'
+    && !conversation.scheduledTaskId
     && !conversation.archivedAt
     && conversation.messages.length === 0
     && !conversation.resumeUnavailable
@@ -82,6 +83,7 @@ export function findEmptyConversation(
   )) || conversations.find((conversation) => (
     conversation.workspaceId === workspaceId
     && conversation.source !== 'codex'
+    && !conversation.scheduledTaskId
     && !conversation.archivedAt
     && conversation.messages.length === 0
     && !conversation.resumeUnavailable
@@ -102,6 +104,7 @@ export function normalizeEmptyConversations(
   }
   const normalized = conversations.filter((conversation) => (
     conversation.messages.length > 0
+    || Boolean(conversation.scheduledRunId)
     || busyIds.has(conversation.id)
     || keepEmptyIds.has(conversation.id)
   ))
