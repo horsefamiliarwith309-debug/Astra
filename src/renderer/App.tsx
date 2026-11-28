@@ -58,7 +58,9 @@ import { MAX_FILE_ATTACHMENTS } from '@shared/constants'
 import { classifyFile, FILE_ACCEPT, formatFileSize, maxBytesForFile } from '@shared/files'
 import type { AutomationState, ChatMessage, CodexDetection, Conversation, ConversationMetadataPatch, DesktopApi, DesktopSnapshot, DocumentPreview, ExternalCapabilities, FileAttachmentInput, McpTestResult, PermissionMode, Workspace, WorkspaceMetadataPatch } from '@shared/types'
 import { VISIBLE_PERMISSION_MODES } from '@shared/types'
+import { DEFAULT_APPEARANCE, normalizeAppearance, resolveThemeMode, type AppearancePreferences, type ResolvedThemeMode } from '@shared/appearance'
 import { AstraMark } from './AstraMark'
+import { AppearanceSettings } from './AppearanceSettings'
 import { ApprovalCard } from './ApprovalCard'
 import { AutomationBar } from './AutomationBar'
 import { BrowserPanel } from './BrowserPanel'
@@ -79,7 +81,7 @@ import { FileAccessControl } from './FileAccessControl'
 import { BuildFossil, WycccMoment, WycccObservatory } from './WycccSecrets'
 import { isWycccQuery, nextClickTimes, useWycccSecrets } from './wyccc-secrets'
 import { MemoryCenter } from './MemoryCenter'
-import { theme } from './theme'
+import { createAntTheme } from './theme'
 import './styles.css'
 
 declare global {
@@ -633,7 +635,12 @@ function DataImportView({
   )
 }
 
-function WorkspaceApp() {
+interface WorkspaceAppProps {
+  resolvedMode: ResolvedThemeMode
+  onAppearanceChange: (value: AppearancePreferences) => void
+}
+
+function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   const { message, modal } = AntApp.useApp()
   const secrets = useWycccSecrets()
   const [snapshot, setSnapshot] = useState<DesktopSnapshot | null>(null)
@@ -716,6 +723,11 @@ function WorkspaceApp() {
     void refresh()
     return unsubscribe
   }, [refresh])
+
+  useEffect(() => {
+    if (!snapshot) return
+    onAppearanceChange(normalizeAppearance(snapshot.settings))
+  }, [onAppearanceChange, snapshot?.settings.themePreset, snapshot?.settings.themeMode])
 
   useEffect(() => {
     if (!snapshot) return
@@ -2135,8 +2147,16 @@ function WorkspaceApp() {
         </div>
       </Drawer>
 
-      <Drawer title="工作台设置" open={settingsOpen} onClose={() => setSettingsOpen(false)} size={420}>
+      <Drawer title="工作台设置" open={settingsOpen} onClose={() => setSettingsOpen(false)} size="min(420px, 100vw)">
         <div className="settings-content">
+          <section className="settings-section">
+            <h3>外观</h3>
+            <AppearanceSettings
+              value={normalizeAppearance(snapshot.settings)}
+              resolvedMode={resolvedMode}
+              onChange={(patch) => void execute(() => window.astraDesktop.updateSettings(patch))}
+            />
+          </section>
           <section className="settings-section">
             <h3>记忆与工作区接续</h3>
             <Button icon={<BookOutlined />} onClick={() => { setSettingsOpen(false); openMemoryView() }}>打开记忆中心</Button>
@@ -2288,17 +2308,33 @@ function WorkspaceApp() {
         </div>
       </Drawer>
 
-      <WycccObservatory open={secrets.observatoryOpen} discovered={secrets.discovered} onClose={secrets.closeObservatory} />
-      <WycccMoment ignition={secrets.ignition} handshake={secrets.handshake} note={secrets.note} />
+      <WycccObservatory open={secrets.observatoryOpen} discovered={secrets.discovered} onClose={secrets.closeObservatory} onAuthorEcho={secrets.showAuthorEcho} />
+      <WycccMoment moment={secrets.moment} />
       <BuildFossil open={secrets.fossilOpen} onClose={secrets.closeFossil} build={snapshot.build} cliVersion={snapshot.astraVersion} />
     </div>
   )
 }
 
 export default function App() {
+  const [appearance, setAppearance] = useState<AppearancePreferences>(DEFAULT_APPEARANCE)
+  const [systemDark, setSystemDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches)
+  const resolvedMode = resolveThemeMode(appearance.themeMode, systemDark)
+
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: dark)')
+    const update = () => setSystemDark(media.matches)
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [])
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = appearance.themePreset
+    document.documentElement.dataset.themeMode = resolvedMode
+  }, [appearance.themePreset, resolvedMode])
+
   return (
-    <ConfigProvider locale={zhCN} theme={theme}>
-      <AntApp><WorkspaceApp /></AntApp>
+    <ConfigProvider locale={zhCN} theme={createAntTheme(appearance.themePreset, resolvedMode)}>
+      <AntApp><WorkspaceApp resolvedMode={resolvedMode} onAppearanceChange={setAppearance} /></AntApp>
     </ConfigProvider>
   )
 }

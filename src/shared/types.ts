@@ -1,5 +1,6 @@
 import type { FileAttachmentKind } from '@shared/files'
 import type { AutomationState } from '@shared/automation'
+import type { ThemeMode, ThemePreset } from '@shared/appearance'
 
 export type {
   AutomationMode,
@@ -537,6 +538,8 @@ export interface DesktopSnapshot {
     model: string
     reasoningEffort?: string
     permissionMode: PermissionMode
+    themePreset?: ThemePreset
+    themeMode?: ThemeMode
     activeWorkspaceId: string
     activeConversationId: string | null
   }

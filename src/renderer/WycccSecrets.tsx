@@ -1,14 +1,14 @@
 import { MessageOutlined, StarFilled, StarOutlined } from '@ant-design/icons'
 import { Modal } from 'antd'
-import type { Workspace } from '@shared/types'
 import { AstraMark } from './AstraMark'
 import { WorkspaceIcon } from './WorkspaceIcon'
-import { DISCOVERY_DETAILS, DISCOVERY_IDS, type DiscoveryId } from './wyccc-secrets'
+import { AUTHOR_SIGNATURE, DISCOVERY_DETAILS, DISCOVERY_IDS, type DiscoveryId, type WycccMomentState } from './wyccc-secrets'
 
-export function WycccObservatory({ open, discovered, onClose }: {
+export function WycccObservatory({ open, discovered, onClose, onAuthorEcho }: {
   open: boolean
   discovered: ReadonlySet<DiscoveryId>
   onClose: () => void
+  onAuthorEcho: () => void
 }) {
   const complete = DISCOVERY_IDS.every((id) => discovered.has(id))
   return (
@@ -37,37 +37,46 @@ export function WycccObservatory({ open, discovered, onClose }: {
           )
         })}
       </div>
-      {complete && <div className="wyccc-complete">工作台观星完成。<br />谢谢你认真使用这些细节。— wyccc</div>}
+      {complete && (
+        <div className="wyccc-complete">
+          <span>星图完整了。<br />最后一颗星，是找到它们的你。</span>
+          <button type="button" className="wyccc-signature" aria-label="点亮作者签名" onClick={onAuthorEcho}>wyccc</button>
+        </div>
+      )}
       <div className="wyccc-author">Crafted by wyccc</div>
     </Modal>
   )
 }
 
-export function WycccMoment({ ignition, handshake, note }: {
-  ignition: Workspace | null
-  handshake: boolean
-  note: string
-}) {
-  if (!ignition && !handshake && !note) return null
+export function WycccMoment({ moment }: { moment: WycccMomentState | null }) {
+  if (!moment) return null
   return (
     <div className="wyccc-moment" role="status" aria-live="polite">
       <div className="wyccc-moment-content">
-        {ignition && (
+        {moment.type === 'ignition' && (
           <>
-            <div className="wyccc-ignition-icon"><WorkspaceIcon workspace={ignition} size="preview" /></div>
+            <div className="wyccc-ignition-icon"><WorkspaceIcon workspace={moment.workspace} size="preview" /></div>
             <span>✦ 已点火</span>
           </>
         )}
-        {handshake && (
+        {moment.type === 'handshake' && (
           <>
             <div className="wyccc-handshake-icons"><MessageOutlined /><StarFilled /><MessageOutlined /></div>
             <span>✦ 协作默契 +1</span>
           </>
         )}
-        {note && (
+        {moment.type === 'signature' && (
+          <>
+            <div className="wyccc-name-code" aria-hidden="true">
+              {AUTHOR_SIGNATURE.split('').map((letter, index) => <span key={`${letter}-${index}`}>{letter}</span>)}
+            </div>
+            <span>暗号收到，作者在此。</span>
+          </>
+        )}
+        {moment.type === 'note' && (
           <>
             <div className="wyccc-note-mark"><AstraMark size={30} /></div>
-            <span>{note}</span>
+            <span>{moment.text}</span>
           </>
         )}
       </div>
