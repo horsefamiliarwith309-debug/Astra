@@ -102,6 +102,7 @@ export type ChatMessage = {
   usage?: TokenUsage
   model?: string
   collaborationTaskId?: string
+  continuationOfTaskId?: string
   attachments?: FileAttachment[]
 }
 
@@ -218,6 +219,7 @@ export interface CollaborationTask {
   updatedAt: string
   result?: string
   error?: string
+  retryOf?: string
 }
 
 export interface ConversationSearchResult {
@@ -476,6 +478,7 @@ export interface AstraEvent {
 
 export interface DesktopSnapshot {
   auth: AuthInfo
+  collaborationTasks?: CollaborationTask[]
   build?: {
     commit: string
     time: string
@@ -531,6 +534,9 @@ export type DesktopApi = {
   referenceConversations(ids: string[]): Promise<Conversation>
   attachConversationReferences(conversationId: string, ids: string[]): Promise<Conversation>
   dispatchConversationInstruction(originConversationId: string, targetConversationId: string, instruction: string): Promise<CollaborationTask>
+  cancelCollaborationTask(taskId: string): Promise<CollaborationTask>
+  retryCollaborationTask(taskId: string): Promise<CollaborationTask>
+  continueCollaborationTask(taskId: string): Promise<Conversation>
   importHistory(): Promise<{ imported: number; updated: number }>
   importCodex(): Promise<CodexImportResult>
   detectCodex(): Promise<CodexDetection>
