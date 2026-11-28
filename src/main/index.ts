@@ -1,4 +1,5 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, protocol, shell } from 'electron'
+import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { constants } from 'node:fs'
 import { access, mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
@@ -54,6 +55,7 @@ import { buildInfo } from './build-info'
 import { DesktopNotificationCenter } from './notification-center'
 import { captureWorkspaceTree, createWorkspaceChangeSet, readWorkspaceChangeSetPatch, undoWorkspaceChangeSet, type WorkspaceTreeSnapshot } from './change-set'
 import { appendConversationCheckpoint, checkpointContinuationPrompt, checkpointHistory, isLatestConversationCheckpoint, readTaskCheckpointMessage, removeTaskCheckpointData, restoreWorkspaceCheckpoint, retainTaskCheckpointTrees, saveTaskCheckpointMessage } from './task-checkpoints'
+import { launchAstraWorkContinue, launchAstraWorkStart, showAstraWork } from './work'
 import { isThemeMode, isThemePreset } from '@shared/appearance'
 import type {
   Approval,
@@ -77,6 +79,9 @@ import type {
   NotificationTarget,
   TaskCheckpoint,
   ToolCall,
+  WorkContinueInput,
+  WorkRecord,
+  WorkStartInput,
   Workspace,
   WorkspaceChangeSet,
 } from '@shared/types'
@@ -116,6 +121,8 @@ interface ActiveTurn {
   checkpointId?: string
 }
 const activeTurns = new Map<string, ActiveTurn>()
+const workOperations = new Set<string>()
+const workProcesses = new Map<string, ChildProcessWithoutNullStreams>()
 const startingTurnBaselines = new Map<string, WorkspaceTreeSnapshot>()
 const interruptedTurns = new Set<string>()
 const startingTurns = new Set<string>()
@@ -316,6 +323,13 @@ async function snapshot(): Promise<DesktopSnapshot> {
     }
     await store.save()
   }
+  const recoveredWorks = data.works.some((work) => work.activity === 'working' && !workProcesses.has(work.id))
+  if (recoveredWorks) {
+    data.works = data.works.map((work) => work.activity === 'working' && !workProcesses.has(work.id)
+      ? { ...work, activity: 'idle', status: work.status === 'running' ? 'blocked' : work.status, updatedAt: new Date().toISOString() }
+      : work)
+    await store.save()
+  }
   return {
     auth,
     collaborationTasks: data.collaborationTasks,
@@ -326,6 +340,7 @@ async function snapshot(): Promise<DesktopSnapshot> {
     workspaces: orderWorkspaces(data.workspaces),
     conversations: data.conversations,
     subagents: data.subagents,
+    works: data.works,
     runningConversationIds: [...new Set([...activeTurns.keys(), ...startingTurns.keys()])],
     approvals: [...approvals.values()].map(({ approval }) => approval),
     notifications: notificationCenter.snapshot(),
@@ -2229,6 +2244,108 @@ async function toggleNotificationDoNotDisturb(): Promise<void> {
   await broadcast()
 }
 
+async function settleWorkProcess(record: WorkRecord, code: number | null, signal: NodeJS.Signals | null, stderr: string): Promise<WorkRecord | null> {
+  workProcesses.delete(record.id)
+  const data = await store.load()
+  const existing = data.works.find((item) => item.id === record.id)
+  if (!existing) return null
+  const failed = code !== 0
+  const work: WorkRecord = {
+    ...existing,
+    activity: 'idle',
+    status: failed ? 'failed' : existing.status === 'running' ? 'blocked' : existing.status,
+    error: failed ? stderr.trim() || `Astra Work 进程退出（${code ?? signal ?? 'unknown'}）。` : undefined,
+    updatedAt: new Date().toISOString(),
+  }
+  data.works = data.works.map((item) => item.id === record.id ? work : item)
+  await store.save()
+  await broadcast()
+  if (!failed) await refreshWork(record.id).catch(() => undefined)
+  return work
+}
+
+function trackWorkProcess(work: WorkRecord, process: ChildProcessWithoutNullStreams): void {
+  if (process.exitCode !== null || process.signalCode !== null) return
+  workProcesses.set(work.id, process)
+  process.once('exit', () => {
+    if (workProcesses.get(work.id) === process) workProcesses.delete(work.id)
+  })
+}
+
+async function startWork(input: WorkStartInput): Promise<WorkRecord> {
+  const data = await store.load()
+  const workspace = input.workspaceId
+    ? data.workspaces.find((item) => item.id === input.workspaceId)
+    : activeWorkspace()
+  if (!workspace) throw new Error('工作区不存在。')
+  const operationKey = `start:${workspace.id}`
+  if (workOperations.has(operationKey)) throw new Error('这个工作区正在创建 Work。')
+  workOperations.add(operationKey)
+  try {
+    const launched = await launchAstraWorkStart(executable, workspace.path, input, workspace.id, {
+      onExit: (record, code, signal, stderr) => { void settleWorkProcess(record, code, signal, stderr) },
+    })
+    trackWorkProcess(launched.record, launched.process)
+    data.works = [launched.record, ...data.works.filter((item) => item.id !== launched.record.id)]
+    await store.save()
+    const record = launched.process.exitCode !== null || launched.process.signalCode !== null
+      ? await settleWorkProcess(launched.record, launched.process.exitCode, launched.process.signalCode, launched.stderr()) || launched.record
+      : launched.record
+    await broadcast()
+    return record
+  } finally {
+    workOperations.delete(operationKey)
+  }
+}
+
+async function refreshWork(id: string): Promise<WorkRecord> {
+  const data = await store.load()
+  const existing = data.works.find((item) => item.id === id)
+  if (!existing) throw new Error('没有找到这个 Work。')
+  const workspace = data.workspaces.find((item) => item.id === existing.workspaceId)
+  if (!workspace) throw new Error('工作区不存在。')
+  const operationKey = `work:${id}`
+  if (workOperations.has(operationKey)) throw new Error('这个 Work 正在更新。')
+  workOperations.add(operationKey)
+  try {
+    const observed = { ...existing, activity: workProcesses.has(id) ? 'working' as const : 'idle' as const }
+    const work = await showAstraWork(executable, workspace.path, id, workspace.id, observed)
+    data.works = data.works.map((item) => item.id === id ? work : item)
+    await store.save()
+    await broadcast()
+    return work
+  } finally {
+    workOperations.delete(operationKey)
+  }
+}
+
+async function continueWork(input: WorkContinueInput): Promise<WorkRecord> {
+  const data = await store.load()
+  const existing = data.works.find((item) => item.id === input.id)
+  if (!existing) throw new Error('没有找到这个 Work。')
+  const workspace = data.workspaces.find((item) => item.id === existing.workspaceId)
+  if (!workspace) throw new Error('工作区不存在。')
+  if (workProcesses.has(input.id)) throw new Error('这个 Work 正在运行，请等待当前轮次结束。')
+  const operationKey = `work:${input.id}`
+  if (workOperations.has(operationKey)) throw new Error('这个 Work 正在更新。')
+  workOperations.add(operationKey)
+  try {
+    const launched = await launchAstraWorkContinue(executable, workspace.path, existing, input.message, {
+      onExit: (record, code, signal, stderr) => { void settleWorkProcess(record, code, signal, stderr) },
+    })
+    trackWorkProcess(launched.record, launched.process)
+    data.works = data.works.map((item) => item.id === input.id ? launched.record : item)
+    await store.save()
+    const record = launched.process.exitCode !== null || launched.process.signalCode !== null
+      ? await settleWorkProcess(launched.record, launched.process.exitCode, launched.process.signalCode, launched.stderr()) || launched.record
+      : launched.record
+    await broadcast()
+    return record
+  } finally {
+    workOperations.delete(operationKey)
+  }
+}
+
 function registerIpc(): void {
   const browser = () => {
     if (!browserManager) throw new Error('桌面窗口尚未就绪。')
@@ -2445,6 +2562,7 @@ function registerIpc(): void {
       data.workspaces = data.workspaces.filter((item) => item.id !== id)
       const removedConversationIds = data.conversations.filter((item) => item.workspaceId === id).map((item) => item.id)
       data.conversations = data.conversations.filter((item) => item.workspaceId !== id)
+      data.works = data.works.filter((item) => item.workspaceId !== id)
       for (const conversationId of removedConversationIds) workspaceMemories().deleteConversation(conversationId)
       workspaceMemories().clearMemories(id)
       if (data.settings.activeWorkspaceId === id) {
@@ -2493,6 +2611,9 @@ function registerIpc(): void {
     },
     newConversation: createConversation,
     getWorkspaceBriefing,
+    startWork,
+    refreshWork,
+    continueWork,
     listWorkspaceMemories: async (workspaceId) => {
       const data = await store.load()
       const id = workspaceId || activeWorkspace().id
@@ -2874,6 +2995,8 @@ if (!singleInstanceLock) {
     memoryStore = null
     for (const conversationId of subagentPollers.keys()) stopSubagentPolling(conversationId)
     for (const current of liveProcesses) void stopProcessInstance(current)
+    for (const current of workProcesses.values()) current.kill()
+    workProcesses.clear()
     void automationBridge?.stop()
     notificationCenter.destroy()
   })

@@ -1,7 +1,7 @@
 import { app } from 'electron'
 import { access, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import type { CodexImportSummary, CollaborationTask, Conversation, DesktopSnapshot, PermissionMode, Workspace } from '@shared/types'
+import type { CodexImportSummary, CollaborationTask, Conversation, DesktopSnapshot, PermissionMode, WorkRecord, Workspace } from '@shared/types'
 import { VISIBLE_PERMISSION_MODES } from '@shared/types'
 import { DEFAULT_APPEARANCE, normalizeAppearance } from '@shared/appearance'
 import { DEFAULT_NOTIFICATION_PREFERENCES, normalizeNotificationPreferences } from '@shared/notifications'
@@ -12,6 +12,7 @@ interface Store {
   conversations: Conversation[]
   collaborationTasks: CollaborationTask[]
   subagents: Conversation[]
+  works: WorkRecord[]
   codexImport: CodexImportSummary | null
   fileAccessGuideCompleted: boolean
   settings: DesktopSnapshot['settings']
@@ -54,13 +55,14 @@ export class DesktopStore {
   async load(): Promise<Store> {
     if (this.data) return this.data
     try {
-      const stored = JSON.parse(await readFile(this.file, 'utf8')) as Omit<Store, 'restrictWorkspaces' | 'deletedConversationIds' | 'subagents' | 'collaborationTasks' | 'fileAccessGuideCompleted'> & { restrictWorkspaces?: boolean; deletedConversationIds?: string[]; subagents?: Conversation[]; collaborationTasks?: CollaborationTask[]; fileAccessGuideCompleted?: boolean }
+      const stored = JSON.parse(await readFile(this.file, 'utf8')) as Omit<Store, 'restrictWorkspaces' | 'deletedConversationIds' | 'subagents' | 'collaborationTasks' | 'fileAccessGuideCompleted' | 'works'> & { restrictWorkspaces?: boolean; deletedConversationIds?: string[]; subagents?: Conversation[]; collaborationTasks?: CollaborationTask[]; fileAccessGuideCompleted?: boolean; works?: WorkRecord[] }
       this.data = {
         ...stored,
         subagents: Array.isArray(stored.subagents) ? stored.subagents : [],
         collaborationTasks: Array.isArray(stored.collaborationTasks) ? stored.collaborationTasks : [],
+        works: Array.isArray(stored.works) ? stored.works : [],
         fileAccessGuideCompleted: stored.fileAccessGuideCompleted !== false,
-        restrictWorkspaces: stored.restrictWorkspaces !== false,
+        restrictWorkspaces: stored.restrictWorkspaces === true,
         deletedConversationIds: Array.isArray(stored.deletedConversationIds) ? stored.deletedConversationIds : [],
       }
     } catch {
@@ -70,6 +72,7 @@ export class DesktopStore {
         conversations: [],
         collaborationTasks: [],
         subagents: [],
+        works: [],
         codexImport: null,
         fileAccessGuideCompleted: false,
         restrictWorkspaces: false,
@@ -99,6 +102,7 @@ export class DesktopStore {
           conversations: policy.conversations,
           collaborationTasks: this.data.collaborationTasks,
           subagents: this.data.subagents.filter((conversation) => policy.workspaces.some((workspace) => workspace.id === conversation.workspaceId)),
+          works: this.data.works.filter((work) => policy.workspaces.some((workspace) => workspace.id === work.workspaceId)),
           codexImport: this.data.codexImport,
           fileAccessGuideCompleted: this.data.fileAccessGuideCompleted,
           settings: policy.settings,
