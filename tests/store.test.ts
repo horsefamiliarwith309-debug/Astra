@@ -41,6 +41,54 @@ describe('DesktopStore conversation metadata', () => {
     expect((await store.load()).settings.themeMode).toBe('light')
   })
 
+  it('keeps all workspaces when the legacy restriction flag is missing', async () => {
+    const allowed = path.join(root, 'matirxflow')
+    const other = path.join(root, 'other-project')
+    await writeFile(path.join(root, 'workspace.json'), JSON.stringify({
+      workspaces: [
+        { id: 'allowed', path: allowed, name: 'matirxflow' },
+        { id: 'other', path: other, name: 'other-project' },
+      ],
+      conversations: [
+        { id: 'allowed-chat', workspaceId: 'allowed', title: 'Allowed', model: 'test', messages: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
+        { id: 'other-chat', workspaceId: 'other', title: 'Other', model: 'test', messages: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
+      ],
+      codexImport: null,
+      settings: { model: 'test', permissionMode: 'prompt', activeWorkspaceId: 'other', activeConversationId: 'other-chat' },
+    }))
+    const store = new DesktopStore()
+    const data = await store.load()
+    expect(data.restrictWorkspaces).toBe(false)
+    expect(data.workspaces.map((workspace) => workspace.id)).toEqual(['allowed', 'other'])
+    expect(data.conversations.map((conversation) => conversation.id)).toEqual(['allowed-chat', 'other-chat'])
+    expect(data.settings.activeWorkspaceId).toBe('other')
+    await expect(readFile(path.join(root, 'workspace-archive.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('still applies an explicitly enabled legacy workspace restriction', async () => {
+    const allowed = path.join(root, 'matirxflow')
+    const other = path.join(root, 'other-project')
+    await writeFile(path.join(root, 'workspace.json'), JSON.stringify({
+      workspaces: [
+        { id: 'allowed', path: allowed, name: 'matirxflow' },
+        { id: 'other', path: other, name: 'other-project' },
+      ],
+      conversations: [
+        { id: 'other-chat', workspaceId: 'other', title: 'Other', model: 'test', messages: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
+      ],
+      codexImport: null,
+      settings: { model: 'test', permissionMode: 'prompt', activeWorkspaceId: 'other', activeConversationId: 'other-chat' },
+      restrictWorkspaces: true,
+    }))
+    const store = new DesktopStore()
+    const data = await store.load()
+    expect(data.restrictWorkspaces).toBe(true)
+    expect(data.workspaces.map((workspace) => workspace.id)).toEqual(['allowed'])
+    expect(data.conversations).toEqual([])
+    const archived = JSON.parse(await readFile(path.join(root, 'workspace-archive.json'), 'utf8'))
+    expect(archived.workspaces.map((workspace: { id: string }) => workspace.id)).toEqual(['other'])
+  })
+
   it('persists appearance preferences across restarts', async () => {
     const store = new DesktopStore()
     const data = await store.load()
@@ -114,6 +162,30 @@ describe('DesktopStore conversation metadata', () => {
     const persisted = JSON.parse(await readFile(path.join(root, 'workspace.json'), 'utf8'))
     expect(persisted.subagents[0].subagent.status).toBe('completed')
     expect(persisted.subagents[0].messages).toEqual([])
+  })
+
+  it('persists durable Work records across restarts', async () => {
+    const store = new DesktopStore()
+    const data = await store.load()
+    data.works = [{
+      id: 'work-1',
+      workspaceId: data.workspaces[0].id,
+      goal: '完成发布',
+      doneWhen: ['测试通过'],
+      status: 'ready_for_review',
+      activity: 'idle',
+      deliveryStatus: 'ready_for_review',
+      branchId: 'release-1',
+      totalCriteria: 1,
+      satisfiedCriteria: 1,
+      tasks: [{ id: 'task-1', title: '构建', status: 'completed' }],
+      artifacts: [],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    }]
+    await store.save()
+    const reloaded = new DesktopStore()
+    expect((await reloaded.load()).works[0]).toMatchObject({ id: 'work-1', goal: '完成发布', status: 'ready_for_review' })
   })
 
   it('persists tombstones while keeping message snapshots external', async () => {

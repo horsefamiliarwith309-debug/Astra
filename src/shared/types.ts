@@ -319,6 +319,58 @@ export type TaskCheckpointResumeOptions = {
   confirmRestore?: boolean
 }
 
+export type WorkStatus = 'running' | 'waiting' | 'paused' | 'ready_for_review' | 'completed' | 'failed' | 'blocked' | 'unknown'
+export type WorkActivity = 'working' | 'waiting' | 'paused' | 'idle' | 'unknown'
+export type WorkTaskStatus = 'pending' | 'running' | 'paused' | 'completed' | 'failed' | 'blocked' | 'cancelled' | 'unknown'
+
+export interface WorkTask {
+  id: string
+  title: string
+  status: WorkTaskStatus
+  detail?: string
+  dependsOn?: string[]
+}
+
+export interface WorkArtifact {
+  id: string
+  name: string
+  path?: string
+  kind?: string
+  createdAt?: string
+}
+
+export interface WorkRecord {
+  id: string
+  workspaceId: string
+  goal: string
+  doneWhen: string[]
+  status: WorkStatus
+  activity?: WorkActivity
+  deliveryStatus?: string
+  summary?: string
+  branch?: string
+  branchId?: string
+  totalCriteria?: number
+  satisfiedCriteria?: number
+  tasks: WorkTask[]
+  artifacts: WorkArtifact[]
+  error?: string
+  createdAt: string
+  updatedAt: string
+  lastSyncedAt?: string
+}
+
+export interface WorkStartInput {
+  workspaceId?: string
+  goal: string
+  doneWhen: string[]
+}
+
+export interface WorkContinueInput {
+  id: string
+  message: string
+}
+
 export interface ProjectKnowledge {
   checkedAt: string
   isGit: boolean
@@ -639,6 +691,7 @@ export interface DesktopSnapshot {
   workspaces: Workspace[]
   conversations: Conversation[]
   subagents: Conversation[]
+  works?: WorkRecord[]
   runningConversationIds: string[]
   approvals: Approval[]
   automation: AutomationState
@@ -682,6 +735,9 @@ export type DesktopApi = {
   updateSettings(input: Partial<DesktopSnapshot['settings']>): Promise<void>
   newConversation(): Promise<Conversation>
   getWorkspaceBriefing(workspaceId?: string): Promise<WorkspaceBriefing>
+  startWork(input: WorkStartInput): Promise<WorkRecord>
+  refreshWork(id: string): Promise<WorkRecord>
+  continueWork(input: WorkContinueInput): Promise<WorkRecord>
   listWorkspaceMemories(workspaceId?: string): Promise<WorkspaceMemory[]>
   createWorkspaceMemory(workspaceId: string, kind: WorkspaceMemoryKind, content: string): Promise<WorkspaceMemory>
   updateWorkspaceMemory(id: string, patch: WorkspaceMemoryPatch): Promise<WorkspaceMemory>

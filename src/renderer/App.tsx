@@ -21,6 +21,7 @@ import {
   EditOutlined,
   ExportOutlined,
   FileTextOutlined,
+  FlagOutlined,
   FolderOpenOutlined,
   FolderOutlined,
   GlobalOutlined,
@@ -83,6 +84,7 @@ import { FileAccessControl } from './FileAccessControl'
 import { BuildFossil, WycccMoment, WycccObservatory } from './WycccSecrets'
 import { isWycccQuery, nextClickTimes, useWycccSecrets } from './wyccc-secrets'
 import { MemoryCenter } from './MemoryCenter'
+import { WorkCenter } from './WorkCenter'
 import { createAntTheme } from './theme'
 import './styles.css'
 
@@ -171,6 +173,7 @@ function WorkspaceRail({
   onOpenCollaboration,
   onOpenUsage,
   onOpenMemory,
+  onOpenWork,
   onSettings,
   onAction,
 }: {
@@ -185,6 +188,7 @@ function WorkspaceRail({
   onOpenCollaboration: () => void
   onOpenUsage: () => void
   onOpenMemory: () => void
+  onOpenWork: () => void
   onSettings: () => void
   onAction: (workspace: Workspace, action: WorkspaceAction) => void
 }) {
@@ -265,6 +269,9 @@ function WorkspaceRail({
         <Button type="text" shape="circle" icon={<PlusOutlined />} aria-label="添加或新建工作区" onClick={onAdd} className="rail-button rail-add-workspace" />
       </Tooltip>
       <div className="rail-footer">
+        <Tooltip title="目标与任务" placement="right">
+          <Button type="text" shape="circle" icon={<FlagOutlined />} aria-label="打开目标与任务" onClick={onOpenWork} className="rail-button" />
+        </Tooltip>
         <Tooltip title="记忆中心" placement="right">
           <Button type="text" shape="circle" icon={<BookOutlined />} aria-label="打开记忆中心" onClick={onOpenMemory} className="rail-button" />
         </Tooltip>
@@ -691,7 +698,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   const [documentPreview, setDocumentPreview] = useState<DocumentPreview | null>(null)
   const [documentLoading, setDocumentLoading] = useState(false)
   const [documentError, setDocumentError] = useState('')
-  const [view, setView] = useState<'chat' | 'imports' | 'capabilities' | 'collaboration' | 'usage' | 'memory'>('chat')
+  const [view, setView] = useState<'chat' | 'imports' | 'capabilities' | 'collaboration' | 'usage' | 'memory' | 'work'>('chat')
   const [referenceOpen, setReferenceOpen] = useState(false)
   const [astraImportOpen, setAstraImportOpen] = useState(false)
   const [dispatchTarget, setDispatchTarget] = useState<Conversation | null>(null)
@@ -1142,6 +1149,11 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
     setView('memory')
   }, [])
 
+  const openWorkView = useCallback(() => {
+    setNavigationOpen(false)
+    setView('work')
+  }, [])
+
   const openCapabilityView = useCallback(() => {
     setNavigationOpen(false)
     setView('capabilities')
@@ -1205,6 +1217,14 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
         label: '新建会话',
         detail: '当前工作区',
         run: newConversation,
+      },
+      {
+        id: 'work',
+        section: '命令',
+        icon: <FlagOutlined />,
+        label: '打开目标与任务',
+        detail: '持久目标、Task Graph 与产物',
+        run: openWorkView,
       },
       {
         id: 'usage',
@@ -1308,6 +1328,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
     newConversation,
     openImportView,
     openUsageView,
+    openWorkView,
     openCollaborationView,
     paletteQuery,
     selectConversationById,
@@ -1507,6 +1528,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
     onOpenCollaboration: openCollaborationView,
     onOpenUsage: openUsageView,
     onOpenMemory: openMemoryView,
+    onOpenWork: openWorkView,
     onSettings: () => setSettingsOpen(true),
     onAction: workspaceAction,
   }
@@ -1518,7 +1540,9 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
         <div className="desktop-sidebar"><Sidebar {...sidebarProps} /></div>
       </div>
       <main className="main-panel">
-        {view === 'memory' ? (
+        {view === 'work' ? (
+          <WorkCenter snapshot={snapshot} onBack={() => setView('chat')} onRefreshSnapshot={refresh} />
+        ) : view === 'memory' ? (
           <MemoryCenter snapshot={snapshot} onBack={() => setView('chat')} />
         ) : view === 'imports' ? (
           <DataImportView
