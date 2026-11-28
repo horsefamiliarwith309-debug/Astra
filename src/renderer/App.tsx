@@ -2224,8 +2224,8 @@ function WorkspaceApp() {
         </div>
       </Drawer>
 
-      <WycccObservatory open={secrets.observatoryOpen} discovered={secrets.discovered} onClose={secrets.closeObservatory} />
-      <WycccMoment ignition={secrets.ignition} handshake={secrets.handshake} note={secrets.note} />
+      <WycccObservatory open={secrets.observatoryOpen} discovered={secrets.discovered} onClose={secrets.closeObservatory} onAuthorEcho={secrets.showAuthorEcho} />
+      <WycccMoment moment={secrets.moment} />
       <BuildFossil open={secrets.fossilOpen} onClose={secrets.closeFossil} build={snapshot.build} cliVersion={snapshot.astraVersion} />
     </div>
   )

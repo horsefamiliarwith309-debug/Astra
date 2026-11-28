@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import {
+  authorNoteFor,
   authorNoteAt,
   AUTHOR_NOTES,
   DISCOVERY_DETAILS,
   DISCOVERY_IDS,
   isIgnitionWorkspace,
   isWycccQuery,
+  NIGHT_AUTHOR_NOTE,
   nextClickTimes,
+  nextSignatureSequence,
   parseDiscoveries,
 } from '../src/renderer/wyccc-secrets'
 
@@ -29,8 +32,8 @@ describe('wyccc easter eggs', () => {
     expect([...parseDiscoveries(null)]).toEqual([])
     expect([...parseDiscoveries('{broken')]).toEqual([])
     expect([...parseDiscoveries(JSON.stringify(['author-star', 'unknown', 'author-star', 'ignition']))].sort()).toEqual(['author-star', 'ignition'])
-    expect(DISCOVERY_IDS).toHaveLength(5)
-    expect(Object.keys(DISCOVERY_DETAILS)).toHaveLength(5)
+    expect(DISCOVERY_IDS).toHaveLength(6)
+    expect(Object.keys(DISCOVERY_DETAILS)).toHaveLength(6)
   })
 
   it('resets rapid-click sequences at the required threshold', () => {
@@ -44,5 +47,22 @@ describe('wyccc easter eggs', () => {
     expect(authorNoteAt(0)).toBe(AUTHOR_NOTES[0])
     expect(authorNoteAt(AUTHOR_NOTES.length)).toBe(AUTHOR_NOTES[0])
     expect(authorNoteAt(-1)).toBe(AUTHOR_NOTES.at(-1))
+  })
+
+  it('saves a different author note for the quiet hours', () => {
+    expect(authorNoteFor(0, 0)).toBe(NIGHT_AUTHOR_NOTE)
+    expect(authorNoteFor(2, 5)).toBe(NIGHT_AUTHOR_NOTE)
+    expect(authorNoteFor(0, 6)).toBe(AUTHOR_NOTES[0])
+    expect(authorNoteFor(0, 23)).toBe(AUTHOR_NOTES[0])
+  })
+
+  it('tracks the author signature without accepting near misses', () => {
+    let sequence = ''
+    for (const key of 'wyccc') sequence = nextSignatureSequence(sequence, key)
+    expect(sequence).toBe('wyccc')
+    expect(nextSignatureSequence('wy', 'C')).toBe('wyc')
+    expect(nextSignatureSequence('wy', 'x')).toBe('')
+    expect(nextSignatureSequence('w', 'w')).toBe('w')
+    expect(nextSignatureSequence('', 'Enter')).toBe('')
   })
 })
