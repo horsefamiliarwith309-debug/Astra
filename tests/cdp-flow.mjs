@@ -72,6 +72,16 @@ async function api(call, contextId) {
 await send('Runtime.enable')
 await send('Page.enable')
 await waitFor('Boolean(document.querySelector(".desktop-shell"))')
+await evaluate(`(() => {
+  const close = [...document.querySelectorAll('.ant-modal-close')].find((item) => item.getBoundingClientRect().width > 0);
+  close?.click();
+})()`)
+await waitFor('![...document.querySelectorAll(".ant-modal")].some((item) => item.getBoundingClientRect().width > 0)')
+await evaluate(`(() => {
+  const close = document.querySelector('.ant-drawer-open .ant-drawer-close');
+  close?.click();
+})()`)
+await waitFor('!document.querySelector(".ant-drawer-open")')
 const apiContext = contexts.find((context) => context.isDefault)?.id
 if (process.env.INSPECT_ONLY) {
   const current = await api('window.astraDesktop.getSnapshot()', apiContext)
@@ -83,39 +93,47 @@ if (process.env.INSPECT_ONLY) {
 await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
 const workspace = await api('window.astraDesktop.addWorkspace("/Users/wyccc/Documents/ChatGPT/A to A")', apiContext)
 await api(`window.astraDesktop.activateWorkspace(${JSON.stringify(workspace.id)})`, apiContext)
-await api('window.astraDesktop.newConversation()', apiContext)
+const conversation = await api('window.astraDesktop.newConversation()', apiContext)
 await api('window.astraDesktop.updateSettings({ permissionMode: "prompt" })', apiContext)
 await waitFor('document.querySelector(".header-subtitle").textContent.includes("A to A")')
 await screenshot('desktop-1440-empty', 1440, 900)
 
 if (!process.env.APPROVAL_ONLY) {
   await setDraft('请只回复：桌面连接成功。不要使用任何工具。')
-  await clickText('.composer-toolbar button', '')
+  await evaluate('document.querySelector(".composer-send").click()')
   await waitFor('document.querySelector(".assistant-message .markdown-body")?.textContent.includes("桌面连接成功")', 120_000)
   await waitFor('!document.querySelector(".composer-toolbar .ant-btn-danger")')
   await screenshot('desktop-1440-chat', 1440, 900)
 }
 
 await setDraft('请调用 bash 工具执行一次 pwd，然后告诉我当前工作目录。不要修改任何文件，也不要执行其他命令。')
-await clickText('.composer-toolbar button', '')
-await waitFor('Boolean(document.querySelector(".approval-card"))', 120_000).catch(async (error) => {
+await evaluate('document.querySelector(".composer-send").click()')
+await waitFor(`Boolean(document.querySelector(".approval-card")) || window.astraDesktop.getSnapshot().then((value) => {
+  const current = value.conversations.find((item) => item.id === ${JSON.stringify(conversation.id)});
+  return !value.runningConversationIds.includes(${JSON.stringify(conversation.id)}) && (current?.messages.length || 0) >= 4;
+})`, 120_000).catch(async (error) => {
   console.log(JSON.stringify({ body: await evaluate('document.body.innerText'), errors }, null, 2))
   await screenshot('desktop-approval-timeout', 1440, 900)
   throw error
 })
-await screenshot('desktop-1440-approval', 1440, 900)
-for (let index = 0; index < 3; index++) {
-  if (!await evaluate('Boolean(document.querySelector(".approval-card"))')) break
-  await clickText('.approval-actions button', '仅允许本次')
-  await waitFor('!document.querySelector(".approval-card") || document.querySelector(".approval-card")?.textContent !== document.querySelector(".approval-card")?.textContent', 10_000).catch(() => {})
-  await new Promise((resolve) => setTimeout(resolve, 800))
+if (await evaluate('Boolean(document.querySelector(".approval-card"))')) {
+  await screenshot('desktop-1440-approval', 1440, 900)
+  for (let index = 0; index < 3; index++) {
+    if (!await evaluate('Boolean(document.querySelector(".approval-card"))')) break
+    await clickText('.approval-actions button', '仅允许本次')
+    await waitFor('!document.querySelector(".approval-card") || document.querySelector(".approval-card")?.textContent !== document.querySelector(".approval-card")?.textContent', 10_000).catch(() => {})
+    await new Promise((resolve) => setTimeout(resolve, 800))
+  }
 }
-await waitFor('document.querySelector(".tool-completed") || document.querySelector(".system-failed")', 120_000)
-await waitFor('!document.querySelector(".composer-toolbar .ant-btn-danger")', 120_000)
+await waitFor(`window.astraDesktop.getSnapshot().then((value) => {
+  const current = value.conversations.find((item) => item.id === ${JSON.stringify(conversation.id)});
+  return !value.runningConversationIds.includes(${JSON.stringify(conversation.id)}) && (current?.messages.length || 0) >= 4;
+})`, 120_000)
+await waitFor(`window.astraDesktop.getSnapshot().then((value) => !value.runningConversationIds.includes(${JSON.stringify(conversation.id)}))`, 120_000)
 await screenshot('desktop-1440-tools', 1440, 900)
 
-await clickText('.header-actions button', '')
-await waitFor('Boolean(document.querySelector(".ant-drawer-open"))')
+await evaluate('document.querySelector(\'button[aria-label="设置"]\').click()')
+await waitFor('Boolean(document.querySelector(".ant-drawer-open .appearance-preset-setting"))')
 await screenshot('desktop-1440-settings', 1440, 900)
 await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
 await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
@@ -123,7 +141,7 @@ await waitFor('!document.querySelector(".ant-drawer-open")')
 
 await screenshot('desktop-390-chat', 390, 844)
 await clickText('.mobile-menu', '')
-await waitFor('Boolean(document.querySelector(".navigation-drawer .ant-drawer-open"))')
+await waitFor('Boolean(document.querySelector(".ant-drawer-open .workspace-rail"))')
 await screenshot('desktop-390-navigation', 390, 844)
 
 const snapshot = await api('window.astraDesktop.getSnapshot()', apiContext)

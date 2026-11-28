@@ -385,6 +385,7 @@ export interface McpServerInfo {
   transport: 'stdio' | 'http' | 'sse' | 'ws'
   enabled: boolean
   credentialsConfigured: boolean
+  configurationRequired?: boolean
   editableConfig: string
 }
 
@@ -421,6 +422,29 @@ export interface SkillInfo {
   description: string
 }
 
+export interface CodexResourceActivation {
+  skills: { total: number; activated: number; conflicts: string[] }
+  mcpServers: { total: number; activated: number; pending: string[]; conflicts: string[] }
+  plugins: { total: number; builtinEquivalent: number; unsupported: number }
+  automations: { total: number; schedulable: number }
+  warnings: string[]
+}
+
+export interface ImportedPluginInfo {
+  id: string
+  enabled: boolean
+  status: 'builtin_equivalent' | 'unsupported'
+  detail: string
+}
+
+export interface ImportedAutomationInfo {
+  id: string
+  name: string
+  schedule: string
+  sourceStatus: string
+  detail: string
+}
+
 export type CapabilityEventStatus = 'success' | 'failed' | 'running'
 
 export interface CapabilityOperationEvent {
@@ -455,12 +479,16 @@ export interface CapabilityCenterSnapshot {
   loadedAt: string
   mcpServers: McpServerInfo[]
   skills: SkillInfo[]
+  importedPlugins: ImportedPluginInfo[]
+  importedAutomations: ImportedAutomationInfo[]
+  resourceActivation?: CodexResourceActivation
   callLogs: CapabilityCallLog[]
   operationLogs: CapabilityOperationEvent[]
   permissionAudit: CapabilityAuditEvent[]
   mcpError?: string
   skillError?: string
   auditError?: string
+  resourceError?: string
 }
 
 export interface CodexDetection {
@@ -491,6 +519,7 @@ export interface CodexImportSummary {
   mcpServers: number
   plugins: number
   unavailableWorkspaces: number
+  resources?: CodexResourceActivation
 }
 
 export interface CodexImportResult extends CodexImportSummary {

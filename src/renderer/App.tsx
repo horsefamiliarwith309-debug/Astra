@@ -566,11 +566,11 @@ function DataImportView({
   const codexItems = detection ? [
     ['对话', `${detection.allowedConversations} 条属于保留工作区 · 源数据 ${detection.conversations} 条`],
     ['工作区', `${detection.allowedWorkspaces} 个保留工作区 · 源数据 ${detection.workspaces} 个`],
-    ['定时任务', `${detection.automations} 个任务定义`],
+    ['定时任务', `${detection.automations} 个任务定义 · 保留提示词与计划`],
     ['记忆', `${detection.memories} 条记忆`],
-    ['Skill', `${detection.skills} 个 Skill`],
-    ['MCP 连接器', `${detection.mcpServers} 个连接器`],
-    ['插件', `${detection.plugins} 个插件`],
+    ['Skill', `${detection.skills} 个 Skill · 导入后自动注册`],
+    ['MCP 连接器', `${detection.mcpServers} 个连接器 · 无凭据自动启用`],
+    ['插件', `${detection.plugins} 个插件 · 按兼容性展示`],
   ] as const : []
   return (
     <div className="import-view">
@@ -610,7 +610,7 @@ function DataImportView({
                   <div className="codex-import-item" key={label}><CheckCircleFilled /><span><strong>{label}</strong><small>{detail}</small></span></div>
                 ))}
               </div>
-              <div className="source-detail"><CheckCircleFilled /><span>仅导入左侧保留的 7 个工作区；已归档会话不统计，对话副本保存到 Astra Desktop 自有目录。</span></div>
+              <div className="source-detail"><CheckCircleFilled /><span>仅导入左侧保留的 7 个工作区；已归档会话不统计，对话副本保存到 Astra Desktop 自有目录。Skill 会自动注册，MCP 无凭据配置会自动启用。</span></div>
               {detection && detection.metadataOnlyConversations > 0 && (
                 <div className="source-detail warning"><span>源数据中有 {detection.metadataOnlyConversations} 条记录仅有 Codex 元数据；保留工作区内的此类记录只导入标题与摘要。</span></div>
               )}
@@ -624,10 +624,10 @@ function DataImportView({
           <div className="import-section-heading"><h3>从 SSH 实例导入</h3><span>当前版本暂未支持</span></div>
           <div className="ssh-empty"><strong>尚未添加 SSH 实例</strong><span>后续可在设置 → 连接中添加 SSH 实例并检测。</span></div>
         </section>
-        <div className="import-safety"><CheckCircleFilled /><span>Codex 对话导入后可在原会话中接续；Astra 线程与消息副本保存在桌面端，不回写 Codex。MCP 凭据不会导入，插件与定时任务不会自动启用。</span></div>
+        <div className="import-safety"><CheckCircleFilled /><span>Codex 对话导入后可在原会话中接续；Astra 线程与消息副本保存在桌面端，不回写 Codex。全局 Skill 保持全局，工作区 Skill 跟随对应工作区；MCP 凭据需手动补充；Codex 内置插件和定时调度不会直接启用。</span></div>
         {snapshot.codexImport && (
           <div className="import-last-summary">
-            <span>上次导入：{new Date(snapshot.codexImport.importedAt).toLocaleString('zh-CN')}</span>
+            <span>上次导入：{new Date(snapshot.codexImport.importedAt).toLocaleString('zh-CN')}{snapshot.codexImport.resources ? ` · 已激活 ${snapshot.codexImport.resources.skills.activated} 个 Skill、${snapshot.codexImport.resources.mcpServers.activated} 个 MCP` : ''}</span>
             <Button type="link" onClick={onOpenFolder}>打开快照目录</Button>
           </div>
         )}
@@ -1498,7 +1498,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
               setCodexImporting(true)
               void execute(async () => {
                 const result = await window.astraDesktop.importCodex()
-                message.success(`Codex 快照已导入：新增 ${result.imported}，更新 ${result.updated}，未变化 ${result.unchanged}${result.failed ? `，失败 ${result.failed}` : ''}`)
+                message.success(`Codex 快照已导入：新增 ${result.imported}，更新 ${result.updated}，未变化 ${result.unchanged}${result.failed ? `，失败 ${result.failed}` : ''}${result.resources ? `；激活 ${result.resources.skills.activated} 个 Skill、${result.resources.mcpServers.activated} 个 MCP` : ''}`)
                 await detectCodex()
               }).finally(() => setCodexImporting(false))
             }}

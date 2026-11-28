@@ -42,6 +42,15 @@ describe('MCP configuration parsing', () => {
     })
   })
 
+  it('marks redacted imported credentials as needing configuration', () => {
+    const servers = parseMcpServers({
+      mcpServers: {
+        imported: { command: '/usr/local/bin/imported-mcp', env: { API_TOKEN: '<redacted>' }, disabled: true },
+      },
+    }, 'user')
+    expect(servers[0]).toMatchObject({ enabled: false, credentialsConfigured: false, configurationRequired: true })
+  })
+
   it('parses tools from MCP test output', () => {
     expect(parseMcpTools([
       '  ● Connected successfully (2 tools, uptime 0s)',

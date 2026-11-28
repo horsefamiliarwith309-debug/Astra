@@ -1,6 +1,7 @@
 import type { CapabilityAuditEvent, CapabilityCallLog, CapabilityCenterSnapshot, Conversation, McpServerInfo, SkillInfo } from '@shared/types'
 import { cliError, runCli } from './cli'
 import { readMcpServers } from './mcp'
+import { readImportedResourceInventory } from './imported-resources'
 
 interface RawSkillList {
   skills?: Array<{
@@ -11,24 +12,34 @@ interface RawSkillList {
     status?: unknown
     description?: unknown
   }>
+  total?: unknown
+  next_cursor?: unknown
 }
 
 export async function readSkills(executable: string, workspacePath: string): Promise<SkillInfo[]> {
-  const { stdout } = await runCli(executable, ['skill', 'list'], workspacePath, 20_000)
-  const parsed = JSON.parse(stdout) as RawSkillList
-  return (parsed.skills || []).flatMap((skill) => {
-    const id = value(skill.skill_id) || value(skill.skill_name)
-    const name = value(skill.skill_name) || id
-    if (!id || !name) return []
-    return [{
-      id,
-      name,
-      version: value(skill.version) || '未知版本',
-      source: value(skill.source) || 'unknown',
-      status: value(skill.status) || 'unknown',
-      description: value(skill.description) || '',
-    }]
-  })
+  const skills: SkillInfo[] = []
+  const limit = 100
+  for (let offset = 0; offset < 10_000; offset += limit) {
+    const { stdout } = await runCli(executable, ['skill', 'list', '--limit', String(limit), '--offset', String(offset)], workspacePath, 20_000)
+    const parsed = JSON.parse(stdout) as RawSkillList
+    const page = (parsed.skills || []).flatMap((skill) => {
+      const id = value(skill.skill_id) || value(skill.skill_name)
+      const name = value(skill.skill_name) || id
+      if (!id || !name) return []
+      return [{
+        id,
+        name,
+        version: value(skill.version) || '未知版本',
+        source: value(skill.source) || 'unknown',
+        status: value(skill.status) || 'unknown',
+        description: value(skill.description) || '',
+      }]
+    })
+    skills.push(...page)
+    const total = typeof parsed.total === 'number' ? parsed.total : 0
+    if (page.length < limit || (total > 0 && skills.length >= total) || parsed.next_cursor === null) break
+  }
+  return skills
 }
 
 export async function readMcpServersForCapability(workspacePath: string): Promise<McpServerInfo[]> {
@@ -99,22 +110,29 @@ export async function readCapabilityCenter(
   workspacePath: string,
   conversations: Conversation[],
   operationLogs: CapabilityOperationLog[],
+  snapshotRoot: string,
 ): Promise<CapabilityCenterSnapshot> {
-  const [mcp, skills, audit] = await Promise.allSettled([
+  const [mcp, skills, audit, resources] = await Promise.allSettled([
     readMcpServersForCapability(workspacePath),
     readSkills(executable, workspacePath),
     readPermissionTrace(executable, workspacePath),
+    readImportedResourceInventory(snapshotRoot),
   ])
+  const inventory = settled(resources, { plugins: [], automations: [] })
   return {
     loadedAt: new Date().toISOString(),
     mcpServers: settled(mcp, []),
     skills: settled(skills, []),
+    importedPlugins: inventory.plugins,
+    importedAutomations: inventory.automations,
+    resourceActivation: inventory.activation,
     callLogs: buildCapabilityCallLogs(conversations),
     operationLogs,
     permissionAudit: settled(audit, []),
     mcpError: rejected(mcp),
     skillError: rejected(skills),
     auditError: rejected(audit),
+    resourceError: rejected(resources),
   }
 }
 

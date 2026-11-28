@@ -101,6 +101,13 @@ function hasCredentials(value: unknown): boolean {
   ))
 }
 
+function hasRedactedValue(value: unknown): boolean {
+  if (typeof value === 'string') return value.includes('<redacted>')
+  if (Array.isArray(value)) return value.some(hasRedactedValue)
+  if (isRecord(value)) return Object.values(value).some(hasRedactedValue)
+  return false
+}
+
 export function parseMcpServers(raw: unknown, scope: McpScope): McpServerInfo[] {
   if (!raw || typeof raw !== 'object') return []
   const servers = (raw as { mcpServers?: unknown }).mcpServers
@@ -112,7 +119,8 @@ export function parseMcpServers(raw: unknown, scope: McpScope): McpServerInfo[] 
       scope,
       transport: transportFor(value),
       enabled: value.disabled !== true,
-      credentialsConfigured: hasCredentials(value),
+      credentialsConfigured: !hasRedactedValue(value) && hasCredentials(value),
+      configurationRequired: hasRedactedValue(value),
       editableConfig: `${JSON.stringify(redactConfig(value), null, 2)}\n`,
     }]
   })
