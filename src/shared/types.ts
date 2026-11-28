@@ -105,6 +105,7 @@ export type ChatMessage = {
   collaborationTaskId?: string
   continuationOfTaskId?: string
   changes?: WorkspaceChangeSet
+  checkpointIds?: string[]
   attachments?: FileAttachment[]
 }
 
@@ -279,6 +280,45 @@ export interface WorkspaceChangeSet {
   undoneAt?: string
 }
 
+export type TaskCheckpointKind = 'turn_started' | 'step_completed' | 'turn_completed' | 'turn_failed' | 'turn_interrupted' | 'manual'
+export type TaskCheckpointStatus = 'running' | 'completed' | 'failed' | 'interrupted'
+
+export type TaskCheckpointWorkspaceTree = {
+  repoRoot: string
+  workspaceRelative: string
+  worktreeTree: string
+  indexTree: string | null
+  workspaceIndexTree: string | null
+}
+
+export interface TaskCheckpoint {
+  id: string
+  conversationId: string
+  messageId: string
+  stepId?: string
+  kind: TaskCheckpointKind
+  label: string
+  status: TaskCheckpointStatus
+  createdAt: string
+  updatedAt: string
+  messageCount: number
+  runtimeId?: string
+  messageSnapshotPath?: string
+  messageSnapshot?: ChatMessage
+  workspaceTree?: TaskCheckpointWorkspaceTree
+  fileCount?: number
+  additions?: number
+  deletions?: number
+  unavailableReason?: string
+  resumedAt?: string
+  branchConversationId?: string
+}
+
+export type TaskCheckpointResumeOptions = {
+  restoreFiles?: boolean
+  confirmRestore?: boolean
+}
+
 export interface ProjectKnowledge {
   checkedAt: string
   isGit: boolean
@@ -360,6 +400,7 @@ export interface Conversation {
   parentId?: string
   branchSeed?: boolean
   branchPointId?: string
+  checkpoints?: TaskCheckpoint[]
   subagent?: SubagentMetadata
 }
 
@@ -665,6 +706,9 @@ export type DesktopApi = {
   deleteConversation(id: string): Promise<void>
   startSideTask(id: string): Promise<Conversation>
   compactConversation(id: string): Promise<void>
+  createTaskCheckpoint(conversationId: string, label?: string): Promise<TaskCheckpoint>
+  resumeTaskCheckpoint(conversationId: string, checkpointId: string, options?: TaskCheckpointResumeOptions): Promise<Conversation>
+  branchFromTaskCheckpoint(conversationId: string, checkpointId: string): Promise<Conversation>
   branchFromMessage(conversationId: string, messageId: string): Promise<Conversation>
   resendMessage(conversationId: string, messageId: string, text: string): Promise<void>
   regenerateMessage(conversationId: string, messageId: string): Promise<void>

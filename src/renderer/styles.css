@@ -386,12 +386,37 @@ button:focus-visible, textarea:focus-visible { outline: 2px solid var(--color-ac
 .change-summary-footer { padding: 6px 16px; border-top: 1px solid var(--color-border); color: var(--color-faint); font-size: 10px; text-align: right; }
 .change-summary-warning { padding: 0 16px 12px 62px; color: var(--color-danger); font-size: 11px; line-height: 1.5; }
 .change-summary-card.is-undone .change-summary-icon { color: var(--color-success); background: color-mix(in srgb, var(--color-success) 10%, var(--color-surface)); }
+.task-checkpoint-card { margin: 0 0 16px; border: 1px solid var(--color-border); border-radius: var(--radius-panel); background: var(--color-surface); overflow: hidden; }
+.task-checkpoint-header { min-height: 38px; display: flex; align-items: center; gap: 7px; padding: 6px 10px 6px 14px; color: var(--color-muted); }
+.task-checkpoint-header > .anticon { color: var(--color-accent); }
+.task-checkpoint-header strong { color: var(--color-text); font-size: 11px; font-weight: 600; }
+.task-checkpoint-header > span { padding: 1px 6px; border-radius: 999px; background: var(--color-canvas); color: var(--color-faint); font-size: 10px; font-variant-numeric: tabular-nums; }
+.task-checkpoint-header .ant-btn { margin-left: auto; color: var(--color-faint) !important; }
+.task-checkpoint-timeline { padding: 2px 14px 4px; }
+.task-checkpoint-item { min-width: 0; display: flex; align-items: flex-start; gap: 12px; padding: 2px 0 4px 4px; }
+.task-checkpoint-copy { min-width: 0; flex: 1; }
+.task-checkpoint-heading { min-width: 0; display: flex; align-items: center; gap: 8px; }
+.task-checkpoint-heading strong { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text); font-size: 11px; font-weight: 550; }
+.task-checkpoint-heading .ant-tag { flex: 0 0 auto; margin-inline-end: 0; font-size: 10px; }
+.task-checkpoint-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 4px; color: var(--color-faint); font-size: 10px; font-variant-numeric: tabular-nums; }
+.task-checkpoint-additions { color: var(--color-success); }
+.task-checkpoint-deletions { color: var(--color-danger); }
+.task-checkpoint-warning { margin-top: 5px; color: var(--color-muted); font-size: 10px; line-height: 1.5; }
+.task-checkpoint-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 5px; }
+.task-checkpoint-actions .ant-btn { font-size: 10px; }
+.task-checkpoint-more { display: block; margin: 0 14px 10px 30px; padding: 3px 0; border: 0; color: var(--color-muted); background: transparent; cursor: pointer; font-size: 10px; }
+.task-checkpoint-more:hover { color: var(--color-accent); }
+.task-checkpoint-restore-confirm { width: min(300px, calc(100vw - 32px)); }
 .change-review-diff { margin: 0; padding: 16px; border: 1px solid var(--color-border); border-radius: var(--radius-panel); color: var(--color-text); background: var(--color-sidebar); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.6; white-space: pre; overflow: auto; }
 @media (max-width: 640px) {
   .change-summary-main { flex-wrap: wrap; padding: 12px; }
   .change-summary-actions { width: 100%; margin-left: 46px; justify-content: flex-end; }
   .change-summary-files { padding-inline: 12px; }
   .change-summary-warning { padding-left: 12px; }
+  .task-checkpoint-item { flex-direction: column; gap: 8px; }
+  .task-checkpoint-actions { width: 100%; }
+  .task-checkpoint-actions .ant-btn { min-height: 32px; flex: 1; }
+  .task-checkpoint-more { margin-left: 30px; }
 }
 .markdown-body { color: var(--color-text); font-size: 14px; line-height: 1.75; overflow-wrap: anywhere; }
 .markdown-body > :first-child { margin-top: 0; }

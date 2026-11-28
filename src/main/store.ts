@@ -111,6 +111,12 @@ export class DesktopStore {
           if (tool.status === 'running') tool.status = 'failed'
         }
       }
+      for (const checkpoint of conversation.checkpoints || []) {
+        if (checkpoint.status !== 'running') continue
+        const message = conversation.messages.find((item) => item.id === checkpoint.messageId)
+        checkpoint.status = message?.status === 'completed' ? 'completed' : message?.status === 'failed' ? 'failed' : 'interrupted'
+        checkpoint.updatedAt = new Date().toISOString()
+      }
       if (conversation.subagent?.status === 'running') {
         conversation.subagent.status = 'failed'
         conversation.subagent.error = 'Astra Desktop 已关闭，子智能体状态未完成。'

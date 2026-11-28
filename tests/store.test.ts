@@ -84,6 +84,10 @@ describe('DesktopStore conversation metadata', () => {
           { id: 'assistant', role: 'assistant', text: '', createdAt: new Date().toISOString(), status: 'streaming', tools: [] },
         ],
         createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), source: 'astra',
+        checkpoints: [{
+          id: 'checkpoint', conversationId: 'conversation', messageId: 'assistant', kind: 'turn_started',
+          label: '开始', status: 'running', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), messageCount: 2,
+        }],
       }],
       codexImport: null,
       settings: { model: 'test', permissionMode: 'accept_edits', activeWorkspaceId: 'workspace', activeConversationId: 'conversation' },
@@ -94,6 +98,7 @@ describe('DesktopStore conversation metadata', () => {
     expect(data.settings.permissionMode).toBe('auto')
     expect(data.conversations[0].messages[0].status).toBe('queued')
     expect(data.conversations[0].messages[1].status).toBe('interrupted')
+    expect(data.conversations[0].checkpoints?.[0].status).toBe('interrupted')
   })
 
   it('persists subagent metadata while keeping transcripts external', async () => {

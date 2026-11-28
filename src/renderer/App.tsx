@@ -42,6 +42,7 @@ import {
   PlayCircleOutlined,
   ReloadOutlined,
   RollbackOutlined,
+  SaveOutlined,
   SearchOutlined,
   SendOutlined,
   SettingOutlined,
@@ -56,7 +57,7 @@ import {
 import zhCN from 'antd/locale/zh_CN'
 import { MAX_FILE_ATTACHMENTS } from '@shared/constants'
 import { classifyFile, FILE_ACCEPT, formatFileSize, maxBytesForFile } from '@shared/files'
-import type { AutomationState, ChatMessage, CodexDetection, Conversation, ConversationMetadataPatch, DesktopApi, DesktopSnapshot, DocumentPreview, ExternalCapabilities, FileAttachmentInput, McpTestResult, PermissionMode, Workspace, WorkspaceMetadataPatch } from '@shared/types'
+import type { AutomationState, ChatMessage, CodexDetection, Conversation, ConversationMetadataPatch, DesktopApi, DesktopSnapshot, DocumentPreview, ExternalCapabilities, FileAttachmentInput, McpTestResult, PermissionMode, TaskCheckpoint, Workspace, WorkspaceMetadataPatch } from '@shared/types'
 import { VISIBLE_PERMISSION_MODES } from '@shared/types'
 import { DEFAULT_APPEARANCE, normalizeAppearance, resolveThemeMode, type AppearancePreferences, type ResolvedThemeMode } from '@shared/appearance'
 import { AstraMark } from './AstraMark'
@@ -680,6 +681,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   const [messageEditTarget, setMessageEditTarget] = useState<ChatMessage | null>(null)
   const [messageEditValue, setMessageEditValue] = useState('')
   const [messageActionBusy, setMessageActionBusy] = useState(false)
+  const [checkpointBusy, setCheckpointBusy] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [paletteQuery, setPaletteQuery] = useState('')
   const [paletteActiveIndex, setPaletteActiveIndex] = useState(0)
@@ -969,6 +971,39 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
     void execute(() => window.astraDesktop.branchFromMessage(conversationId, target.id), '已创建会话分支')
       .finally(() => setMessageActionBusy(false))
   }, [conversation, execute, messageActionBusy, message])
+
+  const saveManualCheckpoint = useCallback(() => {
+    if (!conversation || running || checkpointBusy) return
+    const conversationId = conversation.id
+    setCheckpointBusy(true)
+    void execute(() => window.astraDesktop.createTaskCheckpoint(conversationId), '检查点已保存')
+      .finally(() => setCheckpointBusy(false))
+  }, [checkpointBusy, conversation, execute, running])
+
+  const resumeCheckpoint = useCallback((checkpoint: TaskCheckpoint, restoreFiles = false) => {
+    if (!conversation || running || checkpointBusy) return
+    const conversationId = conversation.id
+    setCheckpointBusy(true)
+    void execute(async () => {
+      const target = await window.astraDesktop.resumeTaskCheckpoint(conversationId, checkpoint.id, {
+        restoreFiles,
+        confirmRestore: restoreFiles,
+      })
+      if (target.id !== conversationId) await window.astraDesktop.selectConversation(target.id)
+    }, restoreFiles ? '已恢复文件并从检查点继续' : '已从检查点继续')
+      .finally(() => setCheckpointBusy(false))
+  }, [checkpointBusy, conversation, execute, running])
+
+  const branchCheckpoint = useCallback((checkpoint: TaskCheckpoint) => {
+    if (!conversation || running || checkpointBusy) return
+    const conversationId = conversation.id
+    setCheckpointBusy(true)
+    void execute(async () => {
+      const target = await window.astraDesktop.branchFromTaskCheckpoint(conversationId, checkpoint.id)
+      await window.astraDesktop.selectConversation(target.id)
+    }, '已从检查点创建分支')
+      .finally(() => setCheckpointBusy(false))
+  }, [checkpointBusy, conversation, execute, running])
 
   const regenerateMessage = useCallback((target: ChatMessage) => {
     if (!conversation || messageActionBusy) return
@@ -1306,7 +1341,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
 
   async function submit() {
     const text = draft.trim()
-    if ((!text && pendingFiles.length === 0) || sending) return
+    if ((!text && pendingFiles.length === 0) || sending || checkpointBusy) return
     const files = pendingFiles
     setDraft('')
     setPendingFiles([])
@@ -1648,6 +1683,11 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
                   onLinkAction={handleLinkAction}
                   subagents={snapshot.subagents}
                   conversationId={conversation.id}
+                  checkpoints={conversation.checkpoints?.filter((checkpoint) => checkpoint.messageId === item.id)}
+                  checkpointBusy={checkpointBusy || running}
+                  onResumeCheckpoint={(checkpoint) => resumeCheckpoint(checkpoint)}
+                  onBranchCheckpoint={branchCheckpoint}
+                  onRestoreCheckpoint={(checkpoint) => resumeCheckpoint(checkpoint, true)}
                   onChanged={() => refresh()}
                   onEditMessage={openMessageEdit}
                   onRegenerateMessage={regenerateMessage}
@@ -1798,6 +1838,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
             />
             <div className="composer-toolbar">
               <div className="composer-tools">
+                <Tooltip title={running ? '任务进行中，停止后可保存检查点' : '保存当前对话与文件状态'}><Button type="text" size="small" icon={<SaveOutlined />} aria-label="保存检查点" loading={checkpointBusy} disabled={running || !conversation?.messages.length} onClick={saveManualCheckpoint} /></Tooltip>
                 <Tooltip title="引用旧对话摘要"><Button type="text" size="small" icon={<HistoryOutlined />} aria-label="引用旧对话" disabled={running} onClick={() => setReferenceOpen(true)} /></Tooltip>
                 <Tooltip title="添加文件（图片也可直接粘贴）"><Button type="text" size="small" icon={<UploadOutlined />} aria-label="添加文件" disabled={pendingFiles.length >= MAX_FILE_ATTACHMENTS} onClick={() => fileInputRef.current?.click()} /></Tooltip>
                 <div className="composer-context">{activeWorkspace ? <WorkspaceIcon workspace={activeWorkspace} size="composer" /> : <FolderOutlined />}<span>{activeWorkspace?.name || '选择项目'}</span></div>
@@ -1830,7 +1871,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
                   </Tooltip>
                 )}
                 <Tooltip title={running ? '发送插话' : '发送消息'}>
-                  <Button type="primary" icon={<ArrowUpOutlined />} loading={sending} disabled={!draft.trim() && pendingFiles.length === 0} onClick={() => void submit()} aria-label="发送消息" className={running ? 'composer-send is-interjection' : 'composer-send'} />
+                  <Button type="primary" icon={<ArrowUpOutlined />} loading={sending} disabled={checkpointBusy || (!draft.trim() && pendingFiles.length === 0)} onClick={() => void submit()} aria-label="发送消息" className={running ? 'composer-send is-interjection' : 'composer-send'} />
                 </Tooltip>
               </div>
             </div>
