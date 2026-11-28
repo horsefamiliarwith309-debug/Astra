@@ -237,13 +237,13 @@ try {
   await client.screenshot('update-downloaded-1440', 1440, 900)
 
   await client.clickButton('安装并重启')
-  await client.waitFor('Boolean(document.querySelector(".ant-popconfirm"))', '安装确认框未出现。')
-  await client.evaluate(`(() => [...document.querySelectorAll('.ant-popconfirm button')].find((button) => button.textContent.trim() === '取消').click())()`)
-  await client.waitFor('!document.querySelector(".ant-popconfirm") && window.astraDesktop.getSnapshot().then((snapshot) => snapshot.update?.phase === "downloaded")', '取消安装后状态发生变化。')
+  await client.waitFor(`[...document.querySelectorAll('button')].some((button) => button.textContent.trim() === '取消')`, '安装确认框未出现。')
+  await client.evaluate(`(() => [...document.querySelectorAll('button')].find((button) => button.textContent.trim() === '取消').click())()`)
+  await client.waitFor(`![...document.querySelectorAll('button')].some((button) => button.textContent.trim() === '取消') && window.astraDesktop.getSnapshot().then((snapshot) => snapshot.update?.phase === "downloaded")`, '取消安装后状态发生变化。')
 
   await client.clickButton('安装并重启')
-  await client.waitFor('Boolean(document.querySelector(".ant-popconfirm"))', '安装确认框未再次出现。')
-  await client.evaluate(`(() => [...document.querySelectorAll('.ant-popconfirm button')].find((button) => button.textContent.trim() === '安装并重启').click())()`)
+  await client.waitFor(`[...document.querySelectorAll('button')].some((button) => button.textContent.trim() === '安装并重启')`, '安装确认框未再次出现。')
+  await client.evaluate(`(() => [...document.querySelectorAll('button')].filter((button) => button.textContent.trim() === '安装并重启').at(-1).click())()`)
   socket?.close()
   const restartedTarget = await waitForTarget(initialTarget.id)
   client = await connect(restartedTarget)
