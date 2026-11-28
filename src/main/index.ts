@@ -512,7 +512,7 @@ async function syncConversationSubagents(conversationId: string): Promise<void> 
     if (candidates.length === 0) return
     const workspace = workspaceForConversation(parent)
     const sessionId = parent.runtimeId || parent.id
-    const { stdout } = await runCli(executable, ['session', 'show', sessionId, '--execution', '--transcript'], workspace.path, 20_000)
+    const { stdout } = await runCli(executable, ['session', 'show', sessionId, '--execution', '--transcript', '--run-events'], workspace.path, 20_000)
     const inspection = parseAstraSessionInspection(JSON.parse(stdout))
     const parentRunId = activeTurns.get(conversationId)?.runId
     if (!parentRunId && candidates.some((item) => !item.subagent?.runId)) return

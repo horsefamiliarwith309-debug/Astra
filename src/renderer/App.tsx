@@ -66,7 +66,6 @@ import { ContextDrawer } from './ContextDrawer'
 import { CapabilityCenter } from './CapabilityCenter'
 import { DocumentPanel } from './DocumentPanel'
 import { MessageView } from './ChatContent'
-import { SubagentPanel } from './SubagentPanel'
 import { isExternalLink, resolveDocumentPath, type LinkAction, type LinkActionContext } from './links'
 import { buildConversationGroups } from './conversation-groups'
 import { UsageDashboard } from './UsageDashboard'
@@ -682,7 +681,6 @@ function WorkspaceApp() {
   const [documentPreview, setDocumentPreview] = useState<DocumentPreview | null>(null)
   const [documentLoading, setDocumentLoading] = useState(false)
   const [documentError, setDocumentError] = useState('')
-  const [selectedSubagentId, setSelectedSubagentId] = useState<string | null>(null)
   const [view, setView] = useState<'chat' | 'imports' | 'capabilities' | 'collaboration' | 'usage' | 'memory'>('chat')
   const [referenceOpen, setReferenceOpen] = useState(false)
   const [dispatchTarget, setDispatchTarget] = useState<Conversation | null>(null)
@@ -747,7 +745,6 @@ function WorkspaceApp() {
         ? conversationContext.usedTokens / conversationContext.effectiveInputLimit * 100
         : undefined),
   )
-  const selectedSubagent = snapshot?.subagents.find((item) => item.id === selectedSubagentId) || null
   const conversations = snapshot?.conversations || []
   const existingGroups = useMemo(() => [...new Set(conversations.map((conversation) => conversation.groupName).filter((name): name is string => Boolean(name)))].sort((a, b) => a.localeCompare(b, 'zh-CN')), [conversations])
   const slashOptions = useMemo(() => {
@@ -767,10 +764,6 @@ function WorkspaceApp() {
   useEffect(() => {
     setSelectedIds((current) => current.filter((id) => conversations.some((conversation) => conversation.id === id)))
   }, [conversations])
-
-  useEffect(() => {
-    if (selectedSubagentId && !selectedSubagent) setSelectedSubagentId(null)
-  }, [selectedSubagentId, selectedSubagent])
 
   useEffect(() => setPendingFiles([]), [conversation?.id])
 
@@ -836,7 +829,6 @@ function WorkspaceApp() {
     const unsubscribeBrowser = window.astraDesktop.onBrowserOpenRequested(() => {
       setView('chat')
       closeDocument()
-      setSelectedSubagentId(null)
       setBrowserOpen(true)
     })
     void window.astraDesktop.getAutomationState().then(setAutomation).catch((cause: unknown) => {
@@ -846,12 +838,6 @@ function WorkspaceApp() {
       unsubscribeState()
       unsubscribeBrowser()
     }
-  }, [closeDocument])
-
-  const openSubagent = useCallback((conversationId: string) => {
-    closeDocument()
-    setBrowserOpen(false)
-    setSelectedSubagentId(conversationId)
   }, [closeDocument])
 
   const openLink = useCallback((href: string, baseDirectory = '') => {
@@ -1568,7 +1554,6 @@ function WorkspaceApp() {
                 onClick={() => {
                   closeDocument()
                   setBrowserOpen(false)
-                  setSelectedSubagentId(null)
                   setContextOpen(true)
                 }}
               >
@@ -1603,7 +1588,7 @@ function WorkspaceApp() {
                 />
               </Tooltip>
             )}
-            <Tooltip title="内置浏览器"><Button type="text" icon={<GlobalOutlined />} aria-label="打开内置浏览器" aria-pressed={browserOpen} className={browserOpen ? 'active' : ''} onClick={() => { closeDocument(); setSelectedSubagentId(null); setBrowserOpen(true) }} /></Tooltip>
+            <Tooltip title="内置浏览器"><Button type="text" icon={<GlobalOutlined />} aria-label="打开内置浏览器" aria-pressed={browserOpen} className={browserOpen ? 'active' : ''} onClick={() => { closeDocument(); setBrowserOpen(true) }} /></Tooltip>
             <Tooltip title="设置（⌘,）"><Button type="text" icon={<SettingOutlined />} aria-label="设置" onClick={() => setSettingsOpen(true)} /></Tooltip>
           </div>
         </header>
@@ -1659,7 +1644,7 @@ function WorkspaceApp() {
                   onOpenLink={(href) => openLink(href, activeWorkspace?.path || '')}
                   baseDirectory={activeWorkspace?.path || ''}
                   onLinkAction={handleLinkAction}
-                  onOpenSubagent={openSubagent}
+                  subagents={snapshot.subagents}
                   onEditMessage={openMessageEdit}
                   onRegenerateMessage={regenerateMessage}
                   onBranchMessage={branchFromMessage}
@@ -1851,22 +1836,13 @@ function WorkspaceApp() {
           </>
         )}
         {browserOpen && view === 'chat' && <BrowserPanel onClose={() => setBrowserOpen(false)} />}
-        {view === 'chat' && !selectedSubagent && (documentPreview || documentLoading || documentError) && (
+        {view === 'chat' && (documentPreview || documentLoading || documentError) && (
           <DocumentPanel
             document={documentPreview}
             loading={documentLoading}
             error={documentError}
             onClose={closeDocument}
             onOpenLink={(href) => openLink(href, documentPreview?.path.replace(/[^/]+$/, '') || activeWorkspace?.path || '')}
-            onLinkAction={handleLinkAction}
-          />
-        )}
-        {view === 'chat' && selectedSubagent && (
-          <SubagentPanel
-            subagent={selectedSubagent}
-            onClose={() => setSelectedSubagentId(null)}
-            onOpenLink={(href) => openLink(href, activeWorkspace?.path || '')}
-            baseDirectory={activeWorkspace?.path || ''}
             onLinkAction={handleLinkAction}
           />
         )}

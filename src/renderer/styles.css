@@ -177,23 +177,40 @@ button:focus-visible, textarea:focus-visible { outline: 2px solid var(--color-ac
 .document-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--color-text); font: 12px/1.7 ui-monospace, SFMono-Regular, Menlo, monospace; }
 .document-status { flex: 1; display: grid; place-items: center; padding: 24px; color: var(--color-muted); font-size: 12px; }
 .document-caption { flex: 0 0 auto; padding: 7px 12px; border-top: 1px solid var(--color-border); color: var(--color-faint); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.subagent-step { width: 100%; border: 0; background: transparent; text-align: left; cursor: pointer; }
-.subagent-step:hover:not(:disabled), .subagent-step:focus-visible:not(:disabled) { background: var(--color-canvas); }
+.subagent-step-container { margin: 3px 0 5px; border-left: 2px solid color-mix(in srgb, var(--subagent-tone) 55%, var(--color-border)); border-radius: 0 6px 6px 0; background: color-mix(in srgb, var(--subagent-soft) 32%, transparent); }
+.subagent-tone-0 { --subagent-tone: var(--workspace-blue); --subagent-soft: var(--workspace-blue-soft); }
+.subagent-tone-1 { --subagent-tone: var(--workspace-green); --subagent-soft: var(--workspace-green-soft); }
+.subagent-tone-2 { --subagent-tone: var(--workspace-purple); --subagent-soft: var(--workspace-purple-soft); }
+.subagent-tone-3 { --subagent-tone: var(--workspace-cyan); --subagent-soft: var(--workspace-cyan-soft); }
+.subagent-tone-4 { --subagent-tone: var(--workspace-pink); --subagent-soft: var(--workspace-pink-soft); }
+.subagent-tone-5 { --subagent-tone: var(--workspace-gold); --subagent-soft: var(--workspace-gold-soft); }
+.subagent-tone-6 { --subagent-tone: var(--workspace-terracotta); --subagent-soft: var(--workspace-terracotta-soft); }
+.subagent-tone-7 { --subagent-tone: var(--workspace-slate); --subagent-soft: var(--workspace-slate-soft); }
+.subagent-step { width: 100%; min-height: 42px; padding: 7px 8px; gap: 7px; border: 0; background: transparent; text-align: left; cursor: pointer; }
+.subagent-step:hover:not(:disabled), .subagent-step:focus-visible:not(:disabled) { background: color-mix(in srgb, var(--subagent-soft) 55%, transparent); }
 .subagent-step:disabled { cursor: default; }
+.subagent-step-chevron { flex: 0 0 auto; color: var(--color-faint); font-size: 9px; }
+.subagent-avatar { width: 24px; height: 24px; flex: 0 0 24px; display: grid; place-items: center; border-radius: 6px; background: var(--subagent-soft); color: var(--subagent-tone); font-size: 13px; }
 .subagent-step .run-step-copy { display: flex; flex-direction: column; gap: 2px; }
-.subagent-step-state { flex: 0 0 auto; color: var(--color-muted); font-size: 10px; }
-.subagent-step-open { flex: 0 0 auto; color: var(--color-faint); font-size: 9px; }
-.subagent-failed .subagent-step-state { color: var(--color-danger); }
-.subagent-completed .subagent-step-state { color: var(--color-success); }
-.subagent-panel { width: min(620px, 68vw); }
-.subagent-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-.subagent-messages { width: min(100%, 760px); margin: 0 auto; padding: 24px; }
-.subagent-messages .assistant-message:last-child { margin-bottom: 0; }
-.subagent-status { margin: 0 4px; font-size: 10px; }
-.subagent-status-running { color: var(--color-accent); }
-.subagent-status-completed { color: var(--color-success); }
-.subagent-status-failed { color: var(--color-danger); }
-.subagent-status-stopped { color: var(--color-muted); }
+.subagent-step .run-step-title { min-width: 0; overflow-wrap: anywhere; }
+.subagent-step-state { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px; color: var(--color-muted); font-size: 10px; white-space: nowrap; }
+.subagent-state-running { color: var(--subagent-tone); }
+.subagent-state-failed { color: var(--color-danger); }
+.subagent-state-completed { color: var(--color-success); }
+.subagent-inline-content { margin: 0 8px 8px 39px; border-left: 1px solid color-mix(in srgb, var(--subagent-tone) 28%, var(--color-border)); background: color-mix(in srgb, var(--color-surface) 82%, transparent); }
+.subagent-inline-scroll { max-height: 320px; overflow-y: auto; overscroll-behavior: contain; padding: 4px 10px 10px 12px; scrollbar-width: thin; }
+.subagent-inline-message + .subagent-inline-message { margin-top: 12px; padding-top: 10px; border-top: 1px solid color-mix(in srgb, var(--color-border) 65%, transparent); }
+.subagent-inline-task { padding: 8px 10px; border-radius: 6px; background: var(--subagent-soft); color: var(--color-muted); font-size: 11px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.subagent-work-step { display: flex; align-items: flex-start; gap: 7px; padding: 4px 0; color: var(--color-muted); font-size: 10px; line-height: 1.55; }
+.subagent-work-copy { min-width: 0; flex: 1; display: flex; align-items: baseline; gap: 8px; }
+.subagent-work-copy strong { flex: 0 0 auto; color: var(--color-text); font-size: 10px; font-weight: 550; }
+.subagent-work-copy span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.subagent-inline-content .markdown-body { margin-top: 8px; font-size: 12px; line-height: 1.65; }
+.subagent-inline-content .markdown-body h1 { font-size: 16px; }
+.subagent-inline-content .markdown-body h2 { font-size: 14px; }
+.subagent-inline-content .markdown-body h3 { font-size: 13px; }
+.subagent-inline-empty { display: flex; align-items: center; gap: 8px; padding: 16px 4px 12px; color: var(--color-muted); font-size: 11px; }
+.subagent-inline-error { padding: 8px 0; color: var(--color-danger); font-size: 11px; line-height: 1.55; overflow-wrap: anywhere; }
 .model-select { width: 186px; }
 .permission-select { width: 126px; }
 .connection-alert, .error-alert { flex: 0 0 auto; margin: 12px var(--space-page) 0; }
@@ -825,7 +842,11 @@ button:focus-visible, textarea:focus-visible { outline: 2px solid var(--color-ac
   .context-drawer-content { gap: 18px; }
   .context-section { padding-bottom: 16px; }
   .message-list { padding: 20px 16px 28px; }
-  .subagent-messages { padding: 20px 16px 28px; }
+  .subagent-inline-content { margin-left: 31px; }
+  .subagent-inline-scroll { max-height: 280px; padding-right: 8px; }
+  .subagent-work-copy { align-items: flex-start; flex-direction: column; gap: 1px; }
+  .subagent-work-copy span { width: 100%; }
+  .subagent-step .run-step-title > span { display: none; }
   .user-message { margin-left: 28px; }
   .assistant-message { gap: 9px; }
   .assistant-avatar { width: 25px; height: 25px; flex-basis: 25px; }
