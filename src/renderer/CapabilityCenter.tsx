@@ -11,6 +11,7 @@ import {
 } from '@ant-design/icons'
 import type { CapabilityCenterSnapshot, DesktopSnapshot, McpScope, McpServerInfo, McpTestResult, PermissionMode, SkillInfo } from '@shared/types'
 import { VISIBLE_PERMISSION_MODES } from '@shared/types'
+import { McpSetupWizard } from './McpSetupWizard'
 
 type McpEditorState = {
   existing: McpServerInfo | null
@@ -67,6 +68,7 @@ export function CapabilityCenter({
   const [error, setError] = useState('')
   const [busyKey, setBusyKey] = useState('')
   const [editor, setEditor] = useState<McpEditorState | null>(null)
+  const [wizard, setWizard] = useState<{ server: McpServerInfo | null } | null>(null)
   const [editorBusy, setEditorBusy] = useState(false)
   const [editorError, setEditorError] = useState('')
   const [permissionBusy, setPermissionBusy] = useState(false)
@@ -93,7 +95,7 @@ export function CapabilityCenter({
   const importedPlugins = capability?.importedPlugins || []
   const importedAutomations = capability?.importedAutomations || []
   const enabledMcpCount = mcpServers.filter((server) => server.enabled).length
-  const builtinPluginCount = importedPlugins.filter((plugin) => plugin.status === 'builtin_equivalent').length
+  const usablePluginCount = importedPlugins.filter((plugin) => plugin.status === 'builtin_equivalent' || plugin.status === 'ready').length
 
   const openEditor = useCallback((server?: McpServerInfo) => {
     setError('')
@@ -236,11 +238,12 @@ export function CapabilityCenter({
     {
       title: '操作',
       key: 'actions',
-      width: 168,
+      width: 246,
       render: (_value: unknown, server: McpServerInfo) => (
         <div className="capability-row-actions">
           <Button type="text" size="small" loading={busyKey === serverKey(server)} onClick={() => void testServer(server)}>工具/测试</Button>
-          <Button type="text" size="small" icon={<EditOutlined />} aria-label={`编辑 ${server.name}`} onClick={() => openEditor(server)}>编辑</Button>
+          <Button type="text" size="small" icon={<EditOutlined />} aria-label={`配置 ${server.name}`} onClick={() => setWizard({ server })}>向导</Button>
+          <Button type="text" size="small" aria-label={`JSON 编辑 ${server.name}`} onClick={() => openEditor(server)}>JSON</Button>
           <Popconfirm
             title={`移除 ${server.name}？`}
             description="只移除 MCP 配置，不删除已安装的软件。"
@@ -269,10 +272,14 @@ export function CapabilityCenter({
   ]
 
   const pluginColumns = [
-    { title: '插件', dataIndex: 'id', key: 'id', ellipsis: true },
+    { title: '插件', dataIndex: 'id', key: 'id', ellipsis: true, render: (_value: unknown, plugin: typeof importedPlugins[number]) => (
+      <div className="capability-name-column"><strong>{plugin.id}</strong><span>{plugin.version || '版本未知'}</span></div>
+    ) },
     { title: '来源状态', key: 'enabled', width: 100, render: (_value: unknown, plugin: typeof importedPlugins[number]) => <Tag>{plugin.enabled ? 'Codex 已启用' : 'Codex 已停用'}</Tag> },
     { title: 'Astra 兼容性', key: 'status', width: 130, render: (_value: unknown, plugin: typeof importedPlugins[number]) => (
-      <Tag color={plugin.status === 'builtin_equivalent' ? 'success' : 'default'}>{plugin.status === 'builtin_equivalent' ? '内置能力覆盖' : '无法迁移'}</Tag>
+      <Tag color={plugin.status === 'ready' || plugin.status === 'builtin_equivalent' ? 'success' : plugin.status === 'needs_setup' ? 'warning' : plugin.status === 'partial' ? 'processing' : 'default'}>
+        {plugin.status === 'ready' ? '可迁移' : plugin.status === 'needs_setup' ? '待配置' : plugin.status === 'partial' ? '部分可用' : plugin.status === 'builtin_equivalent' ? '内置能力覆盖' : '无法迁移'}
+      </Tag>
     ) },
     { title: '说明', dataIndex: 'detail', key: 'detail', ellipsis: true },
   ]
@@ -315,7 +322,8 @@ export function CapabilityCenter({
         </div>
         <div className="header-actions">
           <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void refresh()}>刷新</Button>
-          <Button type="primary" icon={<ApiOutlined />} onClick={() => openEditor()}>添加 MCP</Button>
+          <Button icon={<ApiOutlined />} onClick={() => openEditor()}>JSON 添加</Button>
+          <Button type="primary" onClick={() => setWizard({ server: null })}>添加 MCP</Button>
         </div>
       </header>
       <div className="capability-scroll">
@@ -323,7 +331,7 @@ export function CapabilityCenter({
           <section className="capability-summary" aria-label="能力概览">
             <div><span>MCP</span><strong>{enabledMcpCount}/{mcpServers.length} 已加载</strong></div>
             <div><span>Skill</span><strong>{capability?.skills.length ?? 0} 个可用</strong></div>
-            <div><span>Codex 插件</span><strong>{builtinPluginCount}/{importedPlugins.length} 能力覆盖</strong></div>
+            <div><span>Codex 插件</span><strong>{usablePluginCount}/{importedPlugins.length} 可用或覆盖</strong></div>
             <div><span>定时任务</span><strong>{importedAutomations.length} 个已保留</strong></div>
           </section>
 
@@ -428,7 +436,18 @@ export function CapabilityCenter({
                       dataSource={importedPlugins}
                       loading={loading}
                       size="small"
+                      scroll={{ x: 760 }}
                       pagination={false}
+                      expandable={{
+                        expandedRowRender: (plugin) => (
+                          <ul className="capability-tool-list">
+                            {(plugin.checks || []).map((check, index) => (
+                              <li key={`${check.capability}:${index}`}><strong>{check.capability} · {check.status}</strong><span>{check.detail}</span></li>
+                            ))}
+                          </ul>
+                        ),
+                        rowExpandable: (plugin) => Boolean(plugin.checks?.length),
+                      }}
                       locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无导入插件" /> }}
                     />
                   </section>
@@ -594,6 +613,15 @@ export function CapabilityCenter({
           </div>
         )}
       </Drawer>
+      <McpSetupWizard
+        server={wizard?.server || null}
+        open={Boolean(wizard)}
+        onClose={() => setWizard(null)}
+        onSaved={async (next) => {
+          setCapability(next)
+          await onRefreshSnapshot()
+        }}
+      />
     </div>
   )
 }

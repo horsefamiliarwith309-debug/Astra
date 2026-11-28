@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { App as AntApp, Button, Drawer, Popconfirm } from 'antd'
-import { CheckCircleFilled, CodeOutlined, DownOutlined, RightOutlined, UndoOutlined } from '@ant-design/icons'
+import { CheckCircleFilled, CodeOutlined, DownOutlined, HistoryOutlined, RightOutlined, UndoOutlined } from '@ant-design/icons'
 import type { WorkspaceChangeSet } from '@shared/types'
 
 function actionErrorMessage(error: unknown): string {
@@ -58,6 +58,20 @@ export function ChangeSummaryCard({
     }
   }
 
+  const restoreCheckpoint = async () => {
+    setBusy(true)
+    setActionError('')
+    try {
+      await window.astraDesktop.restoreConversationCheckpoint(conversationId, changeSet.messageId)
+      message.success('已恢复代码并创建检查点会话')
+      await onChanged()
+    } catch (error) {
+      setActionError(actionErrorMessage(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <section className={`change-summary-card${changeSet.undoneAt ? ' is-undone' : ''}`} aria-label="任务文件改动摘要">
       <div className="change-summary-main">
@@ -71,16 +85,27 @@ export function ChangeSummaryCard({
         </div>
         <div className="change-summary-actions">
           {!changeSet.undoneAt && !unavailable && !undoUnavailable && (
-            <Popconfirm
-              title="撤销本次任务改动？"
-              description="只会恢复这次任务修改的文件；如果任务完成后又有新改动，将拒绝撤销。"
-              okText="撤销"
-              cancelText="取消"
-              okButtonProps={{ danger: true }}
-              onConfirm={undo}
-            >
-              <Button size="small" icon={<UndoOutlined />} loading={busy}>撤销</Button>
-            </Popconfirm>
+            <>
+              <Popconfirm
+                title="恢复此检查点？"
+                description="恢复任务开始前的代码，并创建回到原任务提问的新会话分支；如果后续又有改动，将拒绝恢复。"
+                okText="恢复检查点"
+                cancelText="取消"
+                onConfirm={restoreCheckpoint}
+              >
+                <Button size="small" icon={<HistoryOutlined />} loading={busy}>检查点</Button>
+              </Popconfirm>
+              <Popconfirm
+                title="撤销本次任务改动？"
+                description="只会恢复这次任务修改的文件；如果任务完成后又有新改动，将拒绝撤销。"
+                okText="撤销"
+                cancelText="取消"
+                okButtonProps={{ danger: true }}
+                onConfirm={undo}
+              >
+                <Button size="small" icon={<UndoOutlined />} loading={busy}>撤销</Button>
+              </Popconfirm>
+            </>
           )}
           <Button type="primary" size="small" loading={busy} disabled={unavailable} onClick={() => void review()}>审阅</Button>
         </div>
