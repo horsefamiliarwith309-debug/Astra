@@ -92,7 +92,7 @@ export function UpdateSettings({ value, feedUrl, onSaveFeedUrl, onCheck, onDownl
         <span className="update-phase" aria-live="polite">{phaseLabels[value.phase]}</span>
       </div>
 
-      {value.phase === 'unconfigured' && <Alert type="info" showIcon title="配置更新源后可检查新版本" description="更新源应托管 latest-mac.yml 和对应 DMG，并使用 HTTPS。" />}
+      {value.phase === 'unconfigured' && <Alert type="info" showIcon title="配置更新源后可检查新版本" description="更新源应托管 latest-mac.yml 和对应 ZIP 更新包，并使用 HTTPS。" />}
       {value.phase === 'unsupported' && <Alert type="warning" showIcon title="仅安装版支持自动更新" description="请使用已安装的 Astra Desktop 应用检查和安装更新。" />}
       {value.phase === 'error' && <Alert type="error" showIcon title="更新未完成" description={value.error || '请稍后重试。'} />}
       {value.phase === 'available' && <Alert type="info" showIcon title={`发现版本 ${value.availableVersion || ''}`} description="更新包会在下载时校验完整性，安装前不会改动当前应用。" />}

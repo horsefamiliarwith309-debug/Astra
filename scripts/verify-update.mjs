@@ -50,7 +50,7 @@ async function appPids() {
   }
 }
 
-let corruptDmg = true
+let corruptUpdate = true
 const requests = []
 const server = createServer(async (request, response) => {
   try {
@@ -76,7 +76,7 @@ const server = createServer(async (request, response) => {
       return
     }
     let stream = createReadStream(filePath)
-    if (corruptDmg && filePath.endsWith('.dmg')) {
+    if (corruptUpdate && filePath.endsWith('.zip')) {
       let changed = false
       stream = stream.pipe(new Transform({
         transform(chunk, _encoding, callback) {
@@ -200,7 +200,7 @@ try {
   if (initial.build.appVersion === expectedVersion) throw new Error('验收基线版本不能与目标版本相同。')
   await client.waitFor(`window.astraDesktop.getSnapshot().then((snapshot) => snapshot.update?.phase === 'available' && snapshot.update?.availableVersion === ${JSON.stringify(expectedVersion)})`, '启动时自动检查未发现目标版本。')
   const afterAutoCheck = await client.evaluate('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.update)')
-  if (requests.some((request) => request.file.endsWith('.dmg'))) throw new Error('启动检查阶段发生了自动下载。')
+  if (requests.some((request) => request.file.endsWith('.zip'))) throw new Error('启动检查阶段发生了自动下载。')
 
   await client.evaluate(`(() => {
     const button = document.querySelector('button[aria-label="设置"]')
@@ -224,14 +224,14 @@ try {
   if (!checksumFailure.availableVersion || checksumFailure.canInstall) throw new Error('校验失败后仍进入可安装状态。')
   await client.screenshot('update-checksum-error', 1440, 900)
 
-  corruptDmg = false
+  corruptUpdate = false
   await client.evaluate('window.__updateAcceptancePhases = []')
   await client.clickButton('重试下载')
   await client.waitFor('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.update?.phase === "downloaded")', '修复更新源后重试下载未完成。')
   const update = await client.evaluate('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.update)')
   const phases = await client.evaluate('window.__updateAcceptancePhases')
   if (!update.canInstall || !phases.some((state) => state.phase === 'downloading' && state.progress?.percent > 0)) throw new Error('未观察到下载进度或可安装状态。')
-  if (!requests.some((request) => request.file.endsWith('.dmg'))) throw new Error('更新服务器未收到 DMG 请求。')
+  if (!requests.some((request) => request.file.endsWith('.zip'))) throw new Error('更新服务器未收到 ZIP 请求。')
   await client.screenshot('update-downloaded-1440', 1440, 900)
 
   await client.clickButton('安装并重启')

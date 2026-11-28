@@ -24,6 +24,7 @@ const args = new Set(process.argv.slice(2))
 const allowDirty = args.has('--allow-dirty')
 const skipChecks = args.has('--skip-checks')
 const noInstall = args.has('--no-install')
+const allArchs = args.has('--all-archs')
 const verifyOnly = args.has('--verify')
 const manifestPath = path.join(releaseDir, 'release-manifest.json')
 
@@ -153,10 +154,13 @@ try {
 
   await run('pnpm', ['build'])
   await run('pnpm', ['exec', 'electron', '--version'])
-  console.log(`使用本机 Electron 构建 ${process.arch} DMG…`)
+  console.log(`使用本机 Electron 构建 ${allArchs ? 'Intel 与 Apple Silicon' : process.arch} DMG 与更新 ZIP…`)
   const packageJson = JSON.parse(await readFile(path.join(repoRoot, 'package.json'), 'utf8'))
+  const targets = allArchs
+    ? Platform.MAC.createTarget(['dmg', 'zip'], Arch.x64, Arch.arm64)
+    : Platform.MAC.createTarget(['dmg', 'zip'], Arch[process.arch])
   const artifactPaths = await build({
-    targets: Platform.MAC.createTarget(['dmg'], Arch[process.arch]),
+    targets,
     projectDir: repoRoot,
     config: {
       ...packageJson.build,
@@ -164,13 +168,22 @@ try {
       electronDist: path.join(repoRoot, 'node_modules', 'electron', 'dist'),
     },
   })
-  const releaseArtifacts = artifactPaths.filter((artifact) => artifact.endsWith('.dmg') || artifact.endsWith('latest-mac.yml'))
+  const releaseArtifacts = artifactPaths.filter((artifact) => artifact.endsWith('.dmg') || artifact.endsWith('.zip') || artifact.endsWith('latest-mac.yml'))
+  const updateMetadataPath = path.join(releaseDir, 'latest-mac.yml')
+  await access(updateMetadataPath)
+  if (!releaseArtifacts.includes(updateMetadataPath)) releaseArtifacts.push(updateMetadataPath)
   const appOutDir = process.arch === 'arm64' ? 'mac-arm64' : 'mac'
+  const appEntries = allArchs
+    ? [
+      { arch: 'arm64', appPath: path.join(releaseDir, 'mac-arm64', 'Astra Desktop.app') },
+      { arch: 'x64', appPath: path.join(releaseDir, 'mac', 'Astra Desktop.app') },
+    ]
+    : [{ arch: process.arch, appPath: path.join(releaseDir, appOutDir, 'Astra Desktop.app') }]
   const { manifest } = await createReleaseManifest({
     repoRoot,
     releaseDir,
     artifactPaths: releaseArtifacts,
-    appEntries: [{ arch: process.arch, appPath: path.join(releaseDir, appOutDir, 'Astra Desktop.app') }],
+    appEntries,
     commit,
   })
   console.log(`发布清单：${manifestPath}`)

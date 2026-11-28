@@ -10,7 +10,7 @@ const manifestPath = path.join(releaseDir, 'release-manifest.json')
 const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
 const packageJson = JSON.parse(await readFile(path.join(repoRoot, 'package.json'), 'utf8'))
 if (manifest.version !== packageJson.version) throw new Error('发布清单版本与 package.json 不一致，请重新生成清单。')
-const files = ['latest-mac.yml', 'release-manifest.json', ...manifest.artifacts.map((artifact) => artifact.file).filter((file) => file.endsWith('.dmg'))]
+const files = ['latest-mac.yml', 'release-manifest.json', ...manifest.artifacts.map((artifact) => artifact.file).filter((file) => file.endsWith('.dmg') || file.endsWith('.zip'))]
 
 for (const file of files) {
   try {

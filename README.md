@@ -63,7 +63,7 @@ Astra Desktop 是一个运行在 macOS 上的本地 Agent 工作台。它通过 
 ### 桌面体验与发布
 
 - 陶土、森林、薄荷、海洋四套主题，支持浅色、深色和跟随系统。
-- 本地发布清单记录提交、构建时间、DMG 与 `app.asar` 的 SHA-256。
+- 本地发布清单记录提交、构建时间、DMG、更新 ZIP 与 `app.asar` 的 SHA-256。
 - 一键构建、备份、安装、运行版本核验和失败回滚。
 - 设置页直接显示应用版本和构建提交，便于识别旧安装包。
 
@@ -146,9 +146,9 @@ pnpm release:sync
 1. 要求 Git 工作区干净并记录发布提交。
 2. 执行类型检查和全部测试。
 3. 构建应用并只打包当前 Mac 架构的 DMG。
-4. 生成 `release/release-manifest.json`。
+4. 生成当前架构 DMG、更新 ZIP 和 `release/release-manifest.json`。
 5. 正常退出旧应用，备份后安装到 `/Applications/Astra Desktop.app`。
-6. 校验 DMG、安装文件、签名、运行提交和设置页。
+6. 校验 DMG、更新 ZIP、安装文件、签名、运行提交和设置页。
 7. 失败时恢复旧版本；成功后正常重新打开应用。
 
 只打包、不替换正式应用：
