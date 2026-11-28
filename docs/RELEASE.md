@@ -51,7 +51,7 @@ pnpm release:verify
 
 - 地址按版本保存，例如 `/astra/0.1.1/`，不要用同一个 `latest` 目录覆盖历史版本。
 - 双架构分享包使用 `pnpm dist` 生成；`release:sync` 只适合当前 Mac 架构的本地安装。
-- 用户可在设置页保存地址；发布者也可通过 `ASTRA_DESKTOP_UPDATE_FEED_URL` 将其写入构建。
+- 用户可在设置页保存地址；发布者也可通过 `ASTRA_DESKTOP_UPDATE_FEED_URL` 将其写入构建。包内 `app-update.yml` 只提供不可路由的占位地址，运行时必须由上述配置覆盖。
 - 应用启动时只检查更新。下载与安装均由用户明确触发，安装前再次确认。
 - `latest-mac.yml` 的 SHA-512 由 electron-updater 校验；发布清单的 SHA-256 用于发布审计。
 - 私有仓库不是匿名更新源。不要将 GitHub token 写入更新地址、构建变量或安装包。

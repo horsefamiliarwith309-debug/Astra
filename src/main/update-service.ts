@@ -127,6 +127,9 @@ export class UpdateService {
 
   async check(): Promise<UpdateSnapshot> {
     if (this.checkPromise) return this.checkPromise
+    if (this.state.phase === 'downloading' || this.state.phase === 'downloaded' || this.state.phase === 'installing') {
+      throw new Error('请等待当前更新操作完成。')
+    }
     if (!this.options.packaged || (this.options.platform ?? process.platform) !== 'darwin') {
       this.state = { ...this.baseState(), phase: 'unsupported', error: '自动更新仅支持已安装的 macOS 版本。' }
       this.emit()

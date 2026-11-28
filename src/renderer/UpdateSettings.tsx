@@ -58,6 +58,8 @@ export function UpdateSettings({ value, feedUrl, onSaveFeedUrl, onCheck, onDownl
   let primaryAction: ReactNode
   if (value.phase === 'available' || value.canDownload) {
     primaryAction = <Button className="update-primary-action" type="primary" icon={<CloudDownloadOutlined />} loading={busy === 'download'} disabled={Boolean(busy)} onClick={startDownload}>{value.canDownload && value.phase === 'error' ? '重试下载' : '下载更新'}</Button>
+  } else if (value.phase === 'downloading') {
+    primaryAction = <Button className="update-primary-action" type="primary" icon={<CloudDownloadOutlined />} loading disabled>下载中</Button>
   } else if (value.phase === 'downloaded') {
     primaryAction = (
       <Popconfirm

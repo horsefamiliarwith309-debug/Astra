@@ -48,6 +48,12 @@
     "directories": {
       "output": "release"
     },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://updates.example.invalid/astra"
+      }
+    ],
     "files": [
       "out/**/*",
       "package.json"

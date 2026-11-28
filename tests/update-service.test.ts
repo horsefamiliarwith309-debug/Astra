@@ -123,6 +123,15 @@ describe('UpdateService', () => {
     expect(instance.snapshot().phase).toBe('installing')
   })
 
+  it('does not start another check while an update is ready to install', async () => {
+    const { instance, updater } = service({ defaultFeedUrl: 'https://updates.example.com' })
+    updater.checkResult = result()
+    await instance.check()
+    await instance.download()
+    await expect(instance.check()).rejects.toThrow('等待当前更新操作')
+    expect(updater.checkCalls).toBe(1)
+  })
+
   it('keeps a failed download retryable', async () => {
     const { instance, updater } = service({ defaultFeedUrl: 'https://updates.example.com' })
     updater.checkResult = result()

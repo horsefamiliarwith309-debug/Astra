@@ -223,6 +223,7 @@ try {
   await client.waitFor('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.update?.phase === "error")', '损坏更新包未被拒绝。')
   const checksumFailure = await client.evaluate('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.update)')
   if (!checksumFailure.availableVersion || checksumFailure.canInstall) throw new Error('校验失败后仍进入可安装状态。')
+  if (!requests.some((request) => request.file.endsWith('.zip'))) throw new Error('更新包尚未下载，不能视为完整性校验失败。')
   await client.screenshot('update-checksum-error', 1440, 900)
 
   corruptUpdate = false
