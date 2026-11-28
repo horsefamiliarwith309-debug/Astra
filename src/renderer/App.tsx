@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type TouchEvent, type WheelEvent } from 'react'
 import { App as AntApp, Alert, Button, Checkbox, ConfigProvider, Drawer, Dropdown, Empty, Input, Listy, Modal, Select, Skeleton, Tooltip, type InputRef, type MenuProps } from 'antd'
 import {
+  ArrowDownOutlined,
   ArrowUpOutlined,
   ArrowLeftOutlined,
   ArrowRightOutlined,
@@ -57,7 +58,7 @@ import {
 import zhCN from 'antd/locale/zh_CN'
 import { MAX_FILE_ATTACHMENTS } from '@shared/constants'
 import { classifyFile, FILE_ACCEPT, formatFileSize, maxBytesForFile } from '@shared/files'
-import type { AutomationState, ChatMessage, CodexDetection, Conversation, ConversationMetadataPatch, DesktopApi, DesktopSnapshot, DocumentPreview, ExternalCapabilities, FileAttachmentInput, McpTestResult, PermissionMode, TaskCheckpoint, Workspace, WorkspaceMetadataPatch } from '@shared/types'
+import type { AutomationState, ChatMessage, CodexDetection, Conversation, ConversationMetadataPatch, DesktopApi, DesktopSnapshot, DocumentPreview, ExternalCapabilities, FileAttachmentInput, McpTestResult, NotificationTarget, PermissionMode, TaskCheckpoint, Workspace, WorkspaceMetadataPatch } from '@shared/types'
 import { VISIBLE_PERMISSION_MODES } from '@shared/types'
 import { DEFAULT_APPEARANCE, normalizeAppearance, resolveThemeMode, type AppearancePreferences, type ResolvedThemeMode } from '@shared/appearance'
 import { AstraMark } from './AstraMark'
@@ -83,6 +84,7 @@ import { FileAccessControl } from './FileAccessControl'
 import { BuildFossil, WycccMoment, WycccObservatory } from './WycccSecrets'
 import { isWycccQuery, nextClickTimes, useWycccSecrets } from './wyccc-secrets'
 import { MemoryCenter } from './MemoryCenter'
+import { NotificationButton, NotificationSettings } from './NotificationCenter'
 import { createAntTheme } from './theme'
 import './styles.css'
 
@@ -701,6 +703,8 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   const [contextOpen, setContextOpen] = useState(false)
   const [compacting, setCompacting] = useState(false)
   const [approvalBusy, setApprovalBusy] = useState(false)
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false)
+  const [notificationTarget, setNotificationTarget] = useState<NotificationTarget | null>(null)
   const [automation, setAutomation] = useState<AutomationState>({ mode: 'idle', activeApp: '', lastAction: '', error: '' })
   const [automationBusy, setAutomationBusy] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -727,6 +731,14 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
     void refresh()
     return unsubscribe
   }, [refresh])
+
+  useEffect(() => window.astraDesktop.onNotificationNavigate((target) => {
+    setView('chat')
+    setNavigationOpen(false)
+    setBrowserOpen(false)
+    setDocumentPreview(null)
+    setNotificationTarget(target)
+  }), [])
 
   useEffect(() => {
     if (!snapshot) return
@@ -786,11 +798,17 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   const handleChatScroll = useCallback(() => {
     const element = scrollRef.current
     if (!element) return
-    followLatestRef.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 72
+    const atLatest = element.scrollHeight - element.scrollTop - element.clientHeight <= 72
+    followLatestRef.current = atLatest
+    setShowJumpToLatest(!atLatest && element.scrollHeight > element.clientHeight)
   }, [])
 
   const handleChatWheel = useCallback((event: WheelEvent<HTMLDivElement>) => {
-    if (event.deltaY < 0) followLatestRef.current = false
+    const element = scrollRef.current
+    if (event.deltaY < 0 && element && element.scrollHeight > element.clientHeight) {
+      followLatestRef.current = false
+      setShowJumpToLatest(true)
+    }
   }, [])
 
   const handleChatTouchMove = useCallback((_event: TouchEvent<HTMLDivElement>) => {
@@ -799,6 +817,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
 
   useEffect(() => {
     followLatestRef.current = true
+    setShowJumpToLatest(false)
     const element = scrollRef.current
     if (element) element.scrollTo({ top: element.scrollHeight, behavior: 'auto' })
   }, [conversation?.id])
@@ -809,6 +828,31 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
       element.scrollTo({ top: element.scrollHeight, behavior: running ? 'auto' : 'smooth' })
     }
   }, [conversation?.messages, conversation?.messages.length, conversation?.updatedAt, running, approval])
+
+  useEffect(() => {
+    if (!notificationTarget || notificationTarget.conversationId !== conversation?.id) return
+    const frame = requestAnimationFrame(() => {
+      const element = notificationTarget.approvalId
+        ? document.getElementById(`approval-${notificationTarget.approvalId}`)
+        : notificationTarget.messageId
+          ? document.getElementById(`message-${notificationTarget.messageId}`)
+          : null
+      if (!element) return
+      followLatestRef.current = false
+      setShowJumpToLatest(true)
+      element.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      element.classList.add('notification-focus')
+      window.setTimeout(() => element.classList.remove('notification-focus'), 1800)
+      setNotificationTarget(null)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [notificationTarget, conversation?.id, conversation?.messages.length, approval?.id])
+
+  const jumpToLatest = useCallback(() => {
+    followLatestRef.current = true
+    setShowJumpToLatest(false)
+    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })
+  }, [])
 
   const execute = useCallback(async (action: () => Promise<unknown>, success?: string) => {
     setError('')
@@ -1599,7 +1643,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
                 </span>
               </Button>
             </Tooltip>
-            <Tooltip title="命令面板（⌘K）"><Button type="text" icon={<MacCommandOutlined />} aria-label="打开命令面板" onClick={() => { setPaletteOpen(true); setPaletteQuery(''); setPaletteActiveIndex(0) }} /></Tooltip>
+            <Tooltip title="命令面板（⌘K）"><Button type="text" className="header-command-button" icon={<MacCommandOutlined />} aria-label="打开命令面板" onClick={() => { setPaletteOpen(true); setPaletteQuery(''); setPaletteActiveIndex(0) }} /></Tooltip>
             <Dropdown
               menu={{
                 items: [
@@ -1626,6 +1670,11 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
               </Tooltip>
             )}
             <Tooltip title="内置浏览器"><Button type="text" icon={<GlobalOutlined />} aria-label="打开内置浏览器" aria-pressed={browserOpen} className={browserOpen ? 'active' : ''} onClick={() => { closeDocument(); setBrowserOpen(true) }} /></Tooltip>
+            <NotificationButton
+              snapshot={snapshot}
+              onOpen={(id) => void execute(() => window.astraDesktop.openNotification(id))}
+              onClear={() => void execute(() => window.astraDesktop.markAllNotificationsRead())}
+            />
             <Tooltip title="设置（⌘,）"><Button type="text" icon={<SettingOutlined />} aria-label="设置" onClick={() => setSettingsOpen(true)} /></Tooltip>
           </div>
         </header>
@@ -1659,6 +1708,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
           />
         )}
 
+        <div className="chat-scroll-region">
         <div className="chat-scroll" ref={scrollRef} onScroll={handleChatScroll} onWheel={handleChatWheel} onTouchMove={handleChatTouchMove}>
           {conversation && conversation.messages.length > 0 ? (
             <div className="message-list">
@@ -1725,6 +1775,10 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
             {activeWorkspace && <WorkspaceBriefingPanel workspaceId={activeWorkspace.id} compact />}
             </div>
           )}
+        </div>
+        {showJumpToLatest && conversation && conversation.messages.length > 0 && (
+          <Button className="jump-to-latest" icon={<ArrowDownOutlined />} onClick={jumpToLatest}>回到最新</Button>
+        )}
         </div>
 
         <div className="composer-area">
@@ -2194,6 +2248,13 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
             <AppearanceSettings
               value={normalizeAppearance(snapshot.settings)}
               resolvedMode={resolvedMode}
+              onChange={(patch) => void execute(() => window.astraDesktop.updateSettings(patch))}
+            />
+          </section>
+          <section className="settings-section">
+            <h3>通知</h3>
+            <NotificationSettings
+              value={snapshot.settings}
               onChange={(patch) => void execute(() => window.astraDesktop.updateSettings(patch))}
             />
           </section>

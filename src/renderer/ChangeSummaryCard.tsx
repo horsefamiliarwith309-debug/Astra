@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { App as AntApp, Button, Drawer, Popconfirm } from 'antd'
 import { CheckCircleFilled, CodeOutlined, DownOutlined, HistoryOutlined, RightOutlined, UndoOutlined } from '@ant-design/icons'
 import type { WorkspaceChangeSet } from '@shared/types'
+import { CodeBlock } from './CodeBlock'
 
 function actionErrorMessage(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error)
@@ -134,7 +135,7 @@ export function ChangeSummaryCard({
       )}
       <div className="change-summary-footer">由 AI 生成</div>
       <Drawer title="审阅改动" open={reviewOpen} onClose={() => setReviewOpen(false)} size="min(720px, 100vw)" className="change-review-drawer" styles={{ body: { padding: 16 } }}>
-        <pre className="change-review-diff">{patch || '没有可显示的 Diff。'}</pre>
+        <CodeBlock code={patch || '没有可显示的 Diff。'} language={patch ? 'diff' : ''} className="change-review-diff" />
       </Drawer>
     </section>
   )
