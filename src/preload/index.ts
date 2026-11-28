@@ -85,7 +85,6 @@ const api: DesktopApi = {
   onSnapshot: (listener) => subscribe('astra:snapshot', listener),
   onBrowserState: (listener) => subscribe('astra:browserState', listener),
   onAutomationState: (listener) => subscribe('astra:automationState', listener),
-  onBrowserOpenRequested: (listener) => subscribe('astra:browserOpenRequested', listener),
 }
 
 function subscribe<T>(channel: string, listener: (value: T) => void): () => void {

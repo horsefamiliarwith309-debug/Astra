@@ -11,6 +11,8 @@ const INITIAL_BOUNDS: BrowserBounds = { x: 0, y: 0, width: 800, height: 600 }
 const MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024
 const DOWNLOAD_TIMEOUT_MS = 30_000
 
+export type BrowserActionOptions = { visible?: boolean }
+
 function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw new Error('浏览器自动化已取消。')
 }
@@ -49,11 +51,11 @@ export class BrowserManager {
 
   constructor(private readonly owner: BrowserWindow) {}
 
-  async open(url = DEFAULT_BROWSER_URL, signal?: AbortSignal): Promise<BrowserSnapshot> {
+  async open(url = DEFAULT_BROWSER_URL, signal?: AbortSignal, options: BrowserActionOptions = {}): Promise<BrowserSnapshot> {
     return this.exclusive(async () => {
       throwIfAborted(signal)
       this.ensureView()
-      this.attach()
+      if (options.visible !== false) this.attach()
       const contents = this.view!.webContents
       if (!contents.getURL() || contents.getURL() === 'about:blank') {
         this.error = ''
@@ -78,13 +80,8 @@ export class BrowserManager {
     if (!this.owner.isDestroyed() && this.owner.contentView.children.includes(this.view)) {
       this.owner.contentView.removeChildView(this.view)
     }
+    this.view.setVisible(false)
     this.attached = false
-  }
-
-  focus(): void {
-    this.ensureView()
-    this.attach()
-    this.view!.webContents.focus()
   }
 
   async navigate(value: string): Promise<BrowserSnapshot> {
@@ -94,17 +91,17 @@ export class BrowserManager {
     return this.state()
   }
 
-  async navigateAndWait(value: string, signal?: AbortSignal): Promise<BrowserSnapshot> {
+  async navigateAndWait(value: string, signal?: AbortSignal, options: BrowserActionOptions = {}): Promise<BrowserSnapshot> {
     return this.exclusive(async () => {
       throwIfAborted(signal)
       const url = normalizeBrowserUrl(value)
-      const contents = this.activeContents()
+      const contents = this.activeContents(options.visible !== false)
       this.error = ''
       const onAbort = (): void => contents.stop()
       signal?.addEventListener('abort', onAbort, { once: true })
       try {
         await contents.loadURL(url)
-        await this.waitForLoad(15_000, signal)
+        await this.waitForLoad(15_000, signal, options.visible !== false)
         throwIfAborted(signal)
         return this.state()
       } catch (error) {
@@ -146,11 +143,11 @@ export class BrowserManager {
     if (this.view && this.attached) this.view.setBounds(this.bounds)
   }
 
-  async readPage(signal?: AbortSignal): Promise<BrowserPageContent> {
+  async readPage(signal?: AbortSignal, options: BrowserActionOptions = {}): Promise<BrowserPageContent> {
     return this.exclusive(async () => {
       throwIfAborted(signal)
-      const contents = this.activeContents()
-      await this.waitForLoad(15_000, signal)
+      const contents = this.activeContents(options.visible !== false)
+      await this.waitForLoad(15_000, signal, options.visible !== false)
       const page = await contents.executeJavaScript(`(() => {
         const text = document.body?.innerText || ''
         const links = [...document.querySelectorAll('a[href]')].slice(0, 100).map((link) => ({
@@ -169,11 +166,11 @@ export class BrowserManager {
     }, signal)
   }
 
-  async screenshot(signal?: AbortSignal): Promise<BrowserScreenshotResult> {
+  async screenshot(signal?: AbortSignal, options: BrowserActionOptions = {}): Promise<BrowserScreenshotResult> {
     return this.exclusive(async () => {
       throwIfAborted(signal)
-      const contents = this.activeContents()
-      await this.waitForLoad(15_000, signal)
+      const contents = this.activeContents(options.visible !== false)
+      await this.waitForLoad(15_000, signal, options.visible !== false)
       const image = await contents.capturePage()
       const root = automationScreenshotRoot()
       await mkdir(root, { recursive: true })
@@ -185,11 +182,13 @@ export class BrowserManager {
     }, signal)
   }
 
-  async click(input: { selector?: string; text?: string; x?: number; y?: number }, signal?: AbortSignal): Promise<{ x: number; y: number }> {
+  async click(input: { selector?: string; text?: string; x?: number; y?: number }, signal?: AbortSignal, options: BrowserActionOptions = {}): Promise<{ x: number; y: number }> {
     return this.exclusive(async () => {
       throwIfAborted(signal)
-      const contents = this.activeContents()
-      await this.waitForLoad(15_000, signal)
+      const contents = this.activeContents(options.visible !== false)
+      await this.waitForLoad(15_000, signal, options.visible !== false)
+      const background = options.visible === false
+      let clickedInPage = false
       let point: { x: number; y: number }
       if (typeof input.x === 'number' || typeof input.y === 'number') {
         const x = input.x
@@ -198,6 +197,16 @@ export class BrowserManager {
           throw new Error('浏览器点击坐标超出当前视口。')
         }
         point = { x, y }
+        if (background) {
+          clickedInPage = await contents.executeJavaScript(`(() => {
+            const element = document.elementFromPoint(${x}, ${y})
+            if (!element) return false
+            if (typeof element.click === 'function') element.click()
+            else element.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }))
+            return true
+          })()`) === true
+          if (!clickedInPage) throw new Error('没有找到要点击的页面元素。')
+        }
       } else {
         const selector = typeof input.selector === 'string' ? input.selector.trim() : ''
         const text = typeof input.text === 'string' ? input.text.trim() : ''
@@ -205,6 +214,7 @@ export class BrowserManager {
         const clickedPoint = await contents.executeJavaScript(`(() => {
           const selector = ${JSON.stringify(selector)}
           const text = ${JSON.stringify(text.toLowerCase())}
+          const background = ${background}
           const element = selector
             ? document.querySelector(selector)
             : [...document.querySelectorAll('a, button, input, textarea, select, [role="button"], [role="link"]')].find((item) => (
@@ -213,25 +223,32 @@ export class BrowserManager {
           if (!element) return null
           element.scrollIntoView({ block: 'center', inline: 'center' })
           const rect = element.getBoundingClientRect()
-          return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
-        })()`) as { x: number; y: number } | null
+          if (background) {
+            if (typeof element.click === 'function') element.click()
+            else element.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }))
+          }
+          return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, clicked: background }
+        })()`) as { x: number; y: number; clicked?: boolean } | null
         if (!clickedPoint) throw new Error('没有找到要点击的页面元素。')
-        point = clickedPoint
+        point = { x: clickedPoint.x, y: clickedPoint.y }
+        clickedInPage = clickedPoint.clicked === true
       }
       throwIfAborted(signal)
-      contents.sendInputEvent({ type: 'mouseDown', x: point.x, y: point.y, button: 'left', clickCount: 1 })
-      contents.sendInputEvent({ type: 'mouseUp', x: point.x, y: point.y, button: 'left', clickCount: 1 })
+      if (!background) {
+        contents.sendInputEvent({ type: 'mouseDown', x: point.x, y: point.y, button: 'left', clickCount: 1 })
+        contents.sendInputEvent({ type: 'mouseUp', x: point.x, y: point.y, button: 'left', clickCount: 1 })
+      }
       await waitForDelay(120, signal)
       throwIfAborted(signal)
       return point
     }, signal)
   }
 
-  async type(input: { selector: string; text: string; clear?: boolean }, signal?: AbortSignal): Promise<{ selector: string; length: number }> {
+  async type(input: { selector: string; text: string; clear?: boolean }, signal?: AbortSignal, options: BrowserActionOptions = {}): Promise<{ selector: string; length: number }> {
     return this.exclusive(async () => {
       throwIfAborted(signal)
-      const contents = this.activeContents()
-      await this.waitForLoad(15_000, signal)
+      const contents = this.activeContents(options.visible !== false)
+      await this.waitForLoad(15_000, signal, options.visible !== false)
       const selector = input.selector.trim()
       if (!selector) throw new Error('请输入框的 CSS 选择器。')
       const result = await contents.executeJavaScript(`(() => {
@@ -262,11 +279,11 @@ export class BrowserManager {
     }, signal)
   }
 
-  async download(input: { url?: string; selector?: string }, signal?: AbortSignal): Promise<BrowserDownloadResult> {
+  async download(input: { url?: string; selector?: string }, signal?: AbortSignal, options: BrowserActionOptions = {}): Promise<BrowserDownloadResult> {
     return this.exclusive(async () => {
       throwIfAborted(signal)
-      const contents = this.activeContents()
-      await this.waitForLoad(15_000, signal)
+      const contents = this.activeContents(options.visible !== false)
+      await this.waitForLoad(15_000, signal, options.visible !== false)
       const url = typeof input.url === 'string' ? normalizeBrowserUrl(input.url) : ''
       const selector = typeof input.selector === 'string' ? input.selector.trim() : ''
       if (Boolean(url) === Boolean(selector)) throw new Error('请提供下载网址或当前页面中的下载链接选择器。')
@@ -325,9 +342,9 @@ export class BrowserManager {
     }, signal)
   }
 
-  async waitForLoad(timeoutMs = 15_000, signal?: AbortSignal): Promise<void> {
+  async waitForLoad(timeoutMs = 15_000, signal?: AbortSignal, visible = true): Promise<void> {
     throwIfAborted(signal)
-    const contents = this.activeContents()
+    const contents = this.activeContents(visible)
     const deadline = Date.now() + timeoutMs
     while (contents.isLoading() && Date.now() < deadline) {
       await waitForDelay(Math.min(100, Math.max(0, deadline - Date.now())), signal)
@@ -370,9 +387,9 @@ export class BrowserManager {
     return result
   }
 
-  private activeContents(): Electron.WebContents {
+  private activeContents(visible = true): Electron.WebContents {
     this.ensureView()
-    this.attach()
+    if (visible) this.attach()
     return this.view!.webContents
   }
 
@@ -487,6 +504,7 @@ export class BrowserManager {
   private attach(): void {
     if (!this.view) return
     if (!this.owner.contentView.children.includes(this.view)) this.owner.contentView.addChildView(this.view)
+    this.view.setVisible(true)
     this.view.setBounds(this.bounds)
     this.attached = true
   }

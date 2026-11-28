@@ -43,7 +43,7 @@ const electronMock = vi.hoisted(() => {
     sendInputEvent: vi.fn(),
     downloadURL: vi.fn(),
     setWindowOpenHandler: vi.fn(),
-    navigationHistory: { canGoBack: false, canGoForward: false },
+    navigationHistory: { canGoBack: vi.fn(() => false), canGoForward: vi.fn(() => false) },
   }
   return { session, contents, viewInstances: 0 }
 })
@@ -60,6 +60,7 @@ vi.mock('electron', () => ({
   WebContentsView: class {
     webContents = electronMock.contents
     setBounds = vi.fn()
+    setVisible = vi.fn()
     constructor() {
       electronMock.viewInstances += 1
     }
@@ -97,8 +98,8 @@ function downloadItemMock() {
 
 const managers: BrowserManager[] = []
 
-function createManager(): BrowserManager {
-  const manager = new BrowserManager(ownerMock() as unknown as Electron.BrowserWindow)
+function createManager(owner = ownerMock()): BrowserManager {
+  const manager = new BrowserManager(owner as unknown as Electron.BrowserWindow)
   managers.push(manager)
   return manager
 }
@@ -123,6 +124,68 @@ describe('BrowserManager automation lifecycle', () => {
 
     await expect(createManager().readPage(controller.signal)).rejects.toThrow('已取消')
     expect(electronMock.viewInstances).toBe(0)
+  })
+
+  it('opens and reads the browser without attaching it in background mode', async () => {
+    const owner = ownerMock()
+    const manager = createManager(owner)
+    electronMock.contents.executeJavaScript.mockResolvedValue({
+      url: 'https://example.com',
+      title: 'Example',
+      text: 'page',
+      truncated: false,
+      links: [],
+      fields: [],
+    })
+
+    await manager.open('https://example.com', undefined, { visible: false })
+    await manager.readPage(undefined, { visible: false })
+
+    expect(electronMock.contents.loadURL).toHaveBeenCalledWith('https://example.com/')
+    expect(owner.contentView.children).toHaveLength(0)
+  })
+
+  it('keeps a closed panel detached until the user opens it again', async () => {
+    const owner = ownerMock()
+    const manager = createManager(owner)
+    electronMock.contents.executeJavaScript.mockResolvedValue({
+      url: 'https://example.com',
+      title: 'Example',
+      text: 'page',
+      truncated: false,
+      links: [],
+      fields: [],
+    })
+
+    await manager.open('https://example.com')
+    expect(owner.contentView.children).toHaveLength(1)
+    const view = owner.contentView.children[0] as { setVisible: ReturnType<typeof vi.fn> }
+    await manager.close()
+    expect(owner.contentView.children).toHaveLength(0)
+    expect(view.setVisible).toHaveBeenCalledWith(false)
+
+    await manager.readPage(undefined, { visible: false })
+    expect(owner.contentView.children).toHaveLength(0)
+
+    await manager.open()
+    expect(owner.contentView.children).toHaveLength(1)
+    expect(view.setVisible).toHaveBeenCalledWith(true)
+  })
+
+  it('uses in-page clicks for background selector actions', async () => {
+    const manager = createManager()
+    electronMock.contents.executeJavaScript.mockResolvedValue({ x: 10, y: 20, clicked: true })
+
+    await expect(manager.click({ selector: '#action' }, undefined, { visible: false })).resolves.toEqual({ x: 10, y: 20 })
+    expect(electronMock.contents.sendInputEvent).not.toHaveBeenCalled()
+  })
+
+  it('uses in-page clicks for background coordinate actions', async () => {
+    const manager = createManager()
+    electronMock.contents.executeJavaScript.mockResolvedValue(true)
+
+    await expect(manager.click({ x: 10, y: 20 }, undefined, { visible: false })).resolves.toEqual({ x: 10, y: 20 })
+    expect(electronMock.contents.sendInputEvent).not.toHaveBeenCalled()
   })
 
   it('cancels an active download when its automation call is aborted', async () => {

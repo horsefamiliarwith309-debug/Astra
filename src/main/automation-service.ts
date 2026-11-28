@@ -6,7 +6,6 @@ export class AutomationService {
   constructor(
     private readonly browser: BrowserManager,
     private readonly desktop: DesktopAutomationDriver,
-    private readonly onBrowserAction: () => Promise<void> = async () => undefined,
   ) {}
 
   async execute(action: string, input: Record<string, unknown>, signal?: AbortSignal, conversationId = ''): Promise<unknown> {
@@ -14,38 +13,31 @@ export class AutomationService {
     throwIfAborted(signal)
     switch (action) {
       case 'browser_open':
-        await this.showBrowser(signal)
-        return this.browser.open(optionalUrl(args.url), signal)
+        return this.browser.open(optionalUrl(args.url), signal, { visible: false })
       case 'browser_navigate':
-        await this.showBrowser(signal)
-        return this.browser.navigateAndWait(requiredString(args.url, '网址'), signal)
+        return this.browser.navigateAndWait(requiredString(args.url, '网址'), signal, { visible: false })
       case 'browser_read':
-        await this.showBrowser(signal)
-        return this.browser.readPage(signal)
+        return this.browser.readPage(signal, { visible: false })
       case 'browser_screenshot':
-        await this.showBrowser(signal)
-        return this.browser.screenshot(signal)
+        return this.browser.screenshot(signal, { visible: false })
       case 'browser_click':
-        await this.showBrowser(signal)
         return this.browser.click({
           selector: optionalString(args.selector),
           text: optionalString(args.text),
           x: optionalNumber(args.x),
           y: optionalNumber(args.y),
-        }, signal)
+        }, signal, { visible: false })
       case 'browser_type':
-        await this.showBrowser(signal)
         return this.browser.type({
           selector: requiredString(args.selector, '选择器'),
           text: requiredString(args.text, '文本', 20_000, false),
           clear: args.clear === true,
-        }, signal)
+        }, signal, { visible: false })
       case 'browser_download':
-        await this.showBrowser(signal)
         return this.browser.download({
           url: optionalUrl(args.url),
           selector: optionalString(args.selector),
-        }, signal)
+        }, signal, { visible: false })
       case 'desktop_list_apps':
         return this.desktop.listApps(signal)
       case 'desktop_activate':
@@ -71,13 +63,6 @@ export class AutomationService {
       default:
         throw new Error(`未知自动化动作：${action}`)
     }
-  }
-
-  private async showBrowser(signal?: AbortSignal): Promise<void> {
-    throwIfAborted(signal)
-    await this.onBrowserAction()
-    await new Promise((resolve) => setTimeout(resolve, 180))
-    throwIfAborted(signal)
   }
 }
 

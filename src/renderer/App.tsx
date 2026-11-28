@@ -831,18 +831,11 @@ function WorkspaceApp() {
 
   useEffect(() => {
     const unsubscribeState = window.astraDesktop.onAutomationState(setAutomation)
-    const unsubscribeBrowser = window.astraDesktop.onBrowserOpenRequested(() => {
-      setView('chat')
-      closeDocument()
-      setSelectedSubagentId(null)
-      setBrowserOpen(true)
-    })
     void window.astraDesktop.getAutomationState().then(setAutomation).catch((cause: unknown) => {
       setError(cause instanceof Error ? cause.message : String(cause))
     })
     return () => {
       unsubscribeState()
-      unsubscribeBrowser()
     }
   }, [closeDocument])
 
@@ -2198,7 +2191,7 @@ function WorkspaceApp() {
             <h3>外部应用与自动化</h3>
             <div className="capability-list">
               <div><span>Shell 与文件编辑</span><strong className="capability-yes">已支持</strong></div>
-              <div><span>内置浏览器</span><strong className="capability-yes">人工导航 · 模型读取/点击/输入/截图/下载</strong></div>
+              <div><span>内置浏览器</span><strong className="capability-yes">人工导航 · 模型后台读取/点击/输入/截图/下载</strong></div>
               <div><span>通用 macOS GUI 自动化</span><strong className={externalCapabilities?.guiAutomation ? 'capability-yes' : ''}>{externalCapabilities?.guiAutomation ? '独立驱动 · 支持人工接管' : '仅 macOS 可用'}</strong></div>
               <div><span>微信开发者工具 CLI</span><strong className={externalCapabilities?.wechatCli ? 'capability-yes' : ''}>{externalLoading ? '检测中…' : externalCapabilities?.wechatCli ? '已检测到' : '未检测到'}</strong></div>
               <div><span>微信开发者工具 MCP</span><strong className={externalCapabilities?.wechatMcp ? 'capability-yes' : ''}>{externalLoading ? '检测中…' : externalCapabilities?.wechatMcp ? '已配置' : '未配置'}</strong></div>

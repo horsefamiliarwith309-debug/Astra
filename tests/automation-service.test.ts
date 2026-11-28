@@ -29,18 +29,16 @@ function desktopMock() {
 }
 
 describe('AutomationService', () => {
-  it('opens the visible browser before model browser actions', async () => {
+  it('keeps model browser actions in the background', async () => {
     const browser = browserMock()
     const desktop = desktopMock()
-    const showBrowser = vi.fn().mockResolvedValue(undefined)
-    const service = new AutomationService(browser as unknown as BrowserManager, desktop as unknown as DesktopAutomationDriver, showBrowser)
+    const service = new AutomationService(browser as unknown as BrowserManager, desktop as unknown as DesktopAutomationDriver)
     const signal = new AbortController().signal
 
     await service.execute('browser_navigate', { url: 'https://example.com' }, signal, 'conversation-a')
     await service.execute('browser_click', { text: 'Continue' }, signal, 'conversation-a')
-    expect(showBrowser).toHaveBeenCalledTimes(2)
-    expect(browser.navigateAndWait).toHaveBeenCalledWith('https://example.com', signal)
-    expect(browser.click).toHaveBeenCalledWith({ selector: undefined, text: 'Continue', x: undefined, y: undefined }, signal)
+    expect(browser.navigateAndWait).toHaveBeenCalledWith('https://example.com', signal, { visible: false })
+    expect(browser.click).toHaveBeenCalledWith({ selector: undefined, text: 'Continue', x: undefined, y: undefined }, signal, { visible: false })
   })
 
   it('routes desktop input and takeover to the isolated conversation driver', async () => {
@@ -60,13 +58,11 @@ describe('AutomationService', () => {
   it('does not start browser actions after cancellation', async () => {
     const browser = browserMock()
     const desktop = desktopMock()
-    const showBrowser = vi.fn().mockResolvedValue(undefined)
-    const service = new AutomationService(browser as unknown as BrowserManager, desktop as unknown as DesktopAutomationDriver, showBrowser)
+    const service = new AutomationService(browser as unknown as BrowserManager, desktop as unknown as DesktopAutomationDriver)
     const controller = new AbortController()
     controller.abort()
 
     await expect(service.execute('browser_click', { text: 'Continue' }, controller.signal, 'conversation-a')).rejects.toThrow('已取消')
-    expect(showBrowser).not.toHaveBeenCalled()
     expect(browser.click).not.toHaveBeenCalled()
   })
 
