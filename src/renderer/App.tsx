@@ -1651,6 +1651,8 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
                   baseDirectory={activeWorkspace?.path || ''}
                   onLinkAction={handleLinkAction}
                   subagents={snapshot.subagents}
+                  conversationId={conversation.id}
+                  onChanged={() => refresh()}
                   onEditMessage={openMessageEdit}
                   onRegenerateMessage={regenerateMessage}
                   onBranchMessage={branchFromMessage}

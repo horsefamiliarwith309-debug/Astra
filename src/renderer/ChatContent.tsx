@@ -23,6 +23,7 @@ import {
   ToolOutlined,
 } from '@ant-design/icons'
 import { AstraMark } from './AstraMark'
+import { ChangeSummaryCard } from './ChangeSummaryCard'
 import { MarkdownContent } from './MarkdownContent'
 import type { ChatMessage, Conversation, RunStep, SubagentStatus } from '@shared/types'
 import { formatFileSize } from '@shared/files'
@@ -352,6 +353,8 @@ export function MessageView({
   onLinkAction,
   subagents,
   agentName,
+  conversationId,
+  onChanged,
   onEditMessage,
   onRegenerateMessage,
   onBranchMessage,
@@ -363,6 +366,8 @@ export function MessageView({
   onLinkAction?: (action: LinkAction, context: LinkActionContext) => void
   subagents?: Conversation[]
   agentName?: string
+  conversationId: string
+  onChanged: () => void | Promise<void>
   onEditMessage?: (message: ChatMessage) => void
   onRegenerateMessage?: (message: ChatMessage) => void
   onBranchMessage?: (message: ChatMessage) => void
@@ -413,6 +418,7 @@ export function MessageView({
             {message.tools.map((tool) => <ToolRow key={tool.id} {...tool} />)}
           </div>
         )}
+        {message.changes && <ChangeSummaryCard conversationId={conversationId} changeSet={message.changes} onChanged={onChanged} />}
         {message.text ? (
           <MarkdownContent content={message.text} onOpenLink={onOpenLink} baseDirectory={baseDirectory} onLinkAction={onLinkAction} />
         ) : message.status === 'streaming' ? (

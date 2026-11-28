@@ -46,6 +46,7 @@ import { WorkspaceMemoryStore } from './workspace-memory'
 import { buildWorkspaceBriefing, conversationReference, readProjectKnowledge, shouldSeedWorkspaceContext, workspaceContinuationPrompt } from './workspace-briefing'
 import { collaborationContinuationPrompt, collaborationInstructionPrompt, collaborationInstructions, conversationListItem, conversationReadout, ConversationCollaborationServer, ensureCollaborationCli, referencedConversationsPrompt, validateCollaborationDispatch, type CollaborationRequest } from './conversation-collaboration'
 import { buildInfo } from './build-info'
+import { captureWorkspaceTree, createWorkspaceChangeSet, readWorkspaceChangeSetPatch, undoWorkspaceChangeSet, type WorkspaceTreeSnapshot } from './change-set'
 import { isThemeMode, isThemePreset } from '@shared/appearance'
 import type {
   Approval,
@@ -67,6 +68,7 @@ import type {
   ModelInfo,
   ToolCall,
   Workspace,
+  WorkspaceChangeSet,
 } from '@shared/types'
 
 protocol.registerSchemesAsPrivileged([{
@@ -100,8 +102,10 @@ interface ActiveTurn {
   lastActivityAt: number
   runId?: string
   collaborationTaskId?: string
+  changeBaseline?: WorkspaceTreeSnapshot
 }
 const activeTurns = new Map<string, ActiveTurn>()
+const startingTurnBaselines = new Map<string, WorkspaceTreeSnapshot>()
 const interruptedTurns = new Set<string>()
 const startingTurns = new Set<string>()
 const queuedTurnDrains = new Set<string>()
@@ -395,6 +399,24 @@ async function persistConversationSnapshot(conversation: Conversation): Promise<
   const file = await saveAstraConversationSnapshot(conversation)
   if (conversation.source === 'codex') conversation.astraSnapshotPath = file
   else conversation.sourcePath = file
+}
+
+async function attachWorkspaceChangeSet(conversation: Conversation, message: ChatMessage | undefined, baseline: WorkspaceTreeSnapshot | undefined): Promise<void> {
+  if (!message || message.changes || !baseline) return
+  try {
+    const workspace = workspaceForConversation(conversation)
+    const changes = await createWorkspaceChangeSet(conversation.workspaceId, message.id, workspace.path, baseline)
+    if (changes) message.changes = changes
+  } catch {
+    return
+  }
+}
+
+function conversationChangeSet(conversationId: string, messageId: string): { conversation: Conversation; changes: WorkspaceChangeSet } {
+  const conversation = store.getCurrent().conversations.find((item) => item.id === conversationId)
+  const changes = conversation?.messages.find((item) => item.id === messageId)?.changes
+  if (!conversation || !changes) throw new Error('没有找到这次任务的改动记录。')
+  return { conversation, changes }
 }
 
 async function bindConversation(
@@ -720,6 +742,7 @@ async function handleNotification(conversationId: string, current: AstraProcess,
       }
     }
     stopSubagentPolling(conversationId)
+    await attachWorkspaceChangeSet(conversation, message, active?.changeBaseline || startingTurnBaselines.get(conversationId))
     activeTurns.delete(conversationId)
     interruptedTurns.delete(conversationId)
     recoveringTurns.delete(conversationId)
@@ -764,6 +787,7 @@ async function handleNotification(conversationId: string, current: AstraProcess,
 
 async function failTurn(conversationId: string, text: string, assistantMessageId?: string): Promise<void> {
   const active = activeTurns.get(conversationId)
+  const changeBaseline = active?.changeBaseline || startingTurnBaselines.get(conversationId)
   const interrupted = interruptedTurns.delete(conversationId)
   activeTurns.delete(conversationId)
   recoveringTurns.delete(conversationId)
@@ -792,6 +816,7 @@ async function failTurn(conversationId: string, text: string, assistantMessageId
       tools: [],
     })
     conversation.updatedAt = new Date().toISOString()
+    if (message?.status === 'streaming') await attachWorkspaceChangeSet(conversation, message, changeBaseline)
     await persistConversationSnapshot(conversation)
     await store.save()
   }
@@ -1267,6 +1292,8 @@ async function startTurn(
     const turnText = withFilePrompt(contextualPrompt, attachments)
     const now = new Date().toISOString()
     const workspace = workspaceForConversation(conversation)
+    const changeBaseline = await captureWorkspaceTree(workspace.path).catch(() => null)
+    if (changeBaseline) startingTurnBaselines.set(conversationId, changeBaseline)
     const instructions = workspace.instructionsEnabled === false ? null : await readWorkspaceInstructions(workspace)
     const turnInstructions = [instructions?.content, collaborationServer ? collaborationInstructions() : ''].filter(Boolean).join('\n\n')
     seedConversationContext(
@@ -1347,6 +1374,7 @@ async function startTurn(
       process: current!,
       lastActivityAt: Date.now(),
       collaborationTaskId: queuedMessage?.collaborationTaskId,
+      changeBaseline: changeBaseline || undefined,
     })
     if (codexSeed || branchSeed || sideTaskParent) {
       conversation.contextSeeded = true
@@ -1366,6 +1394,7 @@ async function startTurn(
     throw error
   } finally {
     startingTurns.delete(conversationId)
+    startingTurnBaselines.delete(conversationId)
   }
 }
 
@@ -2130,6 +2159,23 @@ function registerIpc(): void {
       clipboard.writeText(String(text))
     },
     exportConversation,
+    reviewConversationChanges: async (conversationId, messageId) => {
+      const { changes } = conversationChangeSet(conversationId, messageId)
+      return { patch: await readWorkspaceChangeSetPatch(changes) }
+    },
+    undoConversationChanges: async (conversationId, messageId) => {
+      const { conversation, changes } = conversationChangeSet(conversationId, messageId)
+      const data = store.getCurrent()
+      const workspaceBusy = [...activeTurns.values()].some((turn) => turn.workspaceId === conversation.workspaceId)
+        || [...startingTurns].some((id) => data.conversations.find((item) => item.id === id)?.workspaceId === conversation.workspaceId)
+      if (workspaceBusy) throw new Error('工作区中还有任务正在运行，请完成或停止后再撤销。')
+      await undoWorkspaceChangeSet(workspaceForConversation(conversation).path, changes)
+      changes.undoneAt = new Date().toISOString()
+      await persistConversationSnapshot(conversation)
+      await store.save()
+      await broadcast()
+      return changes
+    },
     browser: browserApi,
     onEvent: (listener) => subscribe('astra:event', listener),
     onRunningChange: (listener) => subscribe('astra:running', listener),
