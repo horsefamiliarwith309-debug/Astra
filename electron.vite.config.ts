@@ -11,6 +11,7 @@ export default defineConfig({
     define: {
       __ASTRA_BUILD_COMMIT__: JSON.stringify(buildCommit),
       __ASTRA_BUILD_TIME__: JSON.stringify(buildTime),
+      __ASTRA_UPDATE_FEED_URL__: JSON.stringify(process.env.ASTRA_DESKTOP_UPDATE_FEED_URL || ''),
     },
     plugins: [externalizeDepsPlugin()],
     resolve: {
@@ -23,9 +24,10 @@ export default defineConfig({
         input: {
           index: path.resolve(__dirname, 'src/main/index.ts'),
           'automation-cli': path.resolve(__dirname, 'src/main/automation-cli.ts'),
+          'update-restart': path.resolve(__dirname, 'src/main/update-restart.ts'),
         },
         output: {
-          entryFileNames: '[name].js',
+          entryFileNames: (chunk) => chunk.name === 'update-restart' ? 'update-restart.mjs' : '[name].js',
         },
       },
     },

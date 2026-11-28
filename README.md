@@ -70,7 +70,7 @@ Astra Desktop 是一个运行在 macOS 上的本地 Agent 工作台。它通过 
 ### 桌面体验与发布
 
 - 陶土、森林、薄荷、海洋四套主题，支持浅色、深色和跟随系统。
-- 本地发布清单记录提交、构建时间、DMG 与 `app.asar` 的 SHA-256。
+- 本地发布清单记录提交、构建时间、DMG、更新 ZIP 与 `app.asar` 的 SHA-256。
 - 一键构建、备份、安装、运行版本核验和失败回滚。
 - 设置页直接显示应用版本和构建提交，便于识别旧安装包。
 
@@ -153,9 +153,9 @@ pnpm release:sync
 1. 要求 Git 工作区干净并记录发布提交。
 2. 执行类型检查和全部测试。
 3. 构建应用并只打包当前 Mac 架构的 DMG。
-4. 生成 `release/release-manifest.json`。
+4. 生成当前架构 DMG、更新 ZIP 和 `release/release-manifest.json`。
 5. 正常退出旧应用，备份后安装到 `/Applications/Astra Desktop.app`。
-6. 校验 DMG、安装文件、签名、运行提交和设置页。
+6. 校验 DMG、更新 ZIP、安装文件、签名、运行提交和设置页。
 7. 失败时恢复旧版本；成功后正常重新打开应用。
 
 只打包、不替换正式应用：
@@ -170,9 +170,27 @@ pnpm release:sync -- --no-install
 pnpm release:verify
 ```
 
-标准 `pnpm dist` 也会生成发布清单。展开应用的清理、验收证据和发布检查清单见 [docs/RELEASE.md](docs/RELEASE.md)。
+标准 `pnpm dist` 会构建 Intel 与 Apple Silicon DMG，生成发布清单和 `release/update-feed/`。展开应用的清理、验收证据和发布检查清单见 [docs/RELEASE.md](docs/RELEASE.md)。
 
-当前发布自动化是**本地构建与安装**，不是依赖远程更新服务器的在线自动更新。GitHub Actions、GitHub Releases 和在线更新源可以在此基础上继续扩展。
+### 给其他用户提供更新
+
+1. 在发布机上运行 `pnpm dist`。
+2. 将 `release/update-feed/` 的**全部内容**上传到一个固定、可公开读取的 HTTPS 静态站点或对象存储目录。不同版本应使用不同的地址，例如按版本建立目录，避免旧版安装包覆盖后无法回退。
+3. 将目录地址写入构建环境变量后重新打包，或让用户在“工作台设置 → 应用更新 → 更新源”中保存地址：
+   ```sh
+   ASTRA_DESKTOP_UPDATE_FEED_URL=https://updates.example.com/astra/0.1.1 pnpm dist
+   ```
+4. 用户启动应用时会自动检查；只有点击“下载更新”后才下载，下载完成后由用户确认“安装并重启”。
+
+更新源地址优先级为：用户设置、运行时环境变量、打包时环境变量。除本机验收外只接受 HTTPS，地址不能携带账号、查询参数或片段。仓库和发布清单都不保存凭据。
+
+本地验收可使用回环地址，不会向外部服务发布内容：
+
+```sh
+python3 -m http.server 18765 --bind 127.0.0.1 --directory release/update-feed
+```
+
+随后在设置页填写 `http://127.0.0.1:18765`。
 
 ## 配置与数据安全
 

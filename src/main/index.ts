@@ -1,9 +1,11 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, powerMonitor, protocol, shell } from 'electron'
-import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import electronUpdater from 'electron-updater'
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { constants } from 'node:fs'
 import { access, mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { AstraProcess, turnParams } from './astra-process'
 import { AppCloseGuard } from './app-close-guard'
 import { describeTurnError, delay, isIntentionalInterruption, withActiveRunRetry } from './turn-recovery'
@@ -60,6 +62,7 @@ import { launchAstraWorkContinue, launchAstraWorkStart, showAstraWork } from './
 import { resolveTurnExecutionContext, scheduledTaskExecution, type TurnExecutionContext } from './turn-execution'
 import { ScheduledTaskService } from './scheduled-task-service'
 import { VoiceInputService, openVoicePrivacySettings } from './speech-recognition'
+import { normalizeUpdateFeedUrl, UpdateService } from './update-service'
 import { isThemeMode, isThemePreset } from '@shared/appearance'
 import type {
   Approval,
@@ -94,6 +97,8 @@ import type {
   WorkspaceChangeSet,
 } from '@shared/types'
 
+const { autoUpdater } = electronUpdater
+
 protocol.registerSchemesAsPrivileged([{
   scheme: 'astra-attachment',
   privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
@@ -118,6 +123,7 @@ let desktopDriver: DesktopAutomationDriver | null = null
 let automationService: AutomationService | null = null
 let automationBridge: AutomationBridge | null = null
 let voiceInputService: VoiceInputService | null = null
+let updateService: UpdateService | null = null
 let scheduledTaskService: ScheduledTaskService | null = null
 const scheduledRunWaiters = new Map<string, () => void>()
 let executable = ''
@@ -354,7 +360,7 @@ async function snapshot(): Promise<DesktopSnapshot> {
   return {
     auth,
     collaborationTasks: data.collaborationTasks,
-    build: { ...buildInfo, appVersion: app.getVersion() },
+    build: { commit: buildInfo.commit, time: buildInfo.time, appVersion: app.getVersion() },
     astraVersion: version,
     astraPath: executable,
     models,
@@ -365,6 +371,7 @@ async function snapshot(): Promise<DesktopSnapshot> {
     scheduledTasks: data.scheduledTasks || [],
     scheduledRuns: data.scheduledRuns || [],
     voice: voiceInputService?.snapshot() || { status: 'idle', locale: 'zh-CN', elapsedMs: 0 },
+    update: updateService?.snapshot(),
     runningConversationIds: [...new Set([...activeTurns.keys(), ...startingTurns.keys()])],
     approvals: [...approvals.values()].map(({ approval }) => approval),
     notifications: notificationCenter.snapshot(),
@@ -2626,6 +2633,40 @@ function registerIpc(): void {
     },
     getVoiceInputState: async () => voiceInputService?.snapshot() || { status: 'idle', locale: 'zh-CN', elapsedMs: 0 },
     openVoicePrivacySettings: (section) => openVoicePrivacySettings(section, (url) => shell.openExternal(url)),
+    checkForUpdates: () => requireUpdateService().check(),
+    downloadUpdate: () => requireUpdateService().download(),
+    installUpdate: async () => {
+      if (runningTaskCount() > 0) throw new Error('请等待当前任务完成后再安装更新。')
+      const service = requireUpdateService()
+      const installation = service.installation()
+      if (!installation) throw new Error('更新尚未下载完成。')
+      const mainDirectory = path.dirname(fileURLToPath(import.meta.url))
+      const helperPath = process.resourcesPath
+        ? path.join(process.resourcesPath, 'app.asar.unpacked', 'out', 'main', 'update-restart.mjs')
+        : path.join(mainDirectory, 'update-restart.mjs')
+      await access(helperPath)
+      const appPath = path.dirname(path.dirname(path.dirname(process.execPath)))
+      const restart = spawn(process.execPath, [
+        helperPath,
+        appPath,
+        String(process.pid),
+        installation.version,
+        installation.file,
+        installation.sha512,
+        ...process.argv.slice(1),
+      ], {
+        detached: true,
+        stdio: 'ignore',
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+      })
+      await new Promise<void>((resolve, reject) => {
+        restart.once('spawn', resolve)
+        restart.once('error', reject)
+      })
+      restart.unref()
+      service.markInstalling()
+      app.quit()
+    },
     chooseWorkspace: async () => {
       const result = await dialog.showOpenDialog(window!, {
         title: 'Choose an Astra project',
@@ -2856,6 +2897,10 @@ function registerIpc(): void {
       if (input.themeMode !== undefined && !isThemeMode(input.themeMode)) throw new Error('主题模式无效。')
       if (input.notificationsEnabled !== undefined && typeof input.notificationsEnabled !== 'boolean') throw new Error('通知设置无效。')
       if (input.notificationDoNotDisturb !== undefined && typeof input.notificationDoNotDisturb !== 'boolean') throw new Error('免打扰设置无效。')
+      if (input.updateFeedUrl !== undefined) {
+        if (typeof input.updateFeedUrl !== 'string') throw new Error('更新源地址无效。')
+        input = { ...input, updateFeedUrl: normalizeUpdateFeedUrl(input.updateFeedUrl) }
+      }
       const selectedModel = models.find((model) => model.name === (input.model || data.settings.model))
       if (input.reasoningEffort && !selectedModel?.reasoningEfforts.includes(input.reasoningEffort)) {
         throw new Error('当前模型未声明这个推理强度，已保持模型默认设置。')
@@ -2868,6 +2913,7 @@ function registerIpc(): void {
         applyModelContextChange(conversation, models.find((model) => model.name === input.model))
       }
       await store.save()
+      if (input.updateFeedUrl !== undefined) updateService?.reconfigure()
       await broadcast()
     },
     newConversation: createConversation,
@@ -3084,6 +3130,7 @@ function registerIpc(): void {
     onBrowserState: (listener) => subscribe('astra:browserState', listener),
     onAutomationState: (listener) => subscribe('astra:automationState', listener),
     onVoiceState: (listener) => subscribe('astra:voiceState', listener),
+    onUpdateState: (listener) => subscribe('astra:updateState', listener),
   }
   for (const [key, value] of Object.entries(api)) {
     if (key.startsWith('on') || key === 'browser') continue
@@ -3186,6 +3233,18 @@ async function setupFeatureServices(): Promise<void> {
   voiceInputService.subscribe((state) => {
     window?.webContents.send('astra:voiceState', state)
   })
+  updateService?.dispose()
+  updateService = new UpdateService({
+    packaged: app.isPackaged,
+    currentVersion: app.getVersion(),
+    defaultFeedUrl: buildInfo.updateFeedUrl,
+    runtimeFeedUrl: process.env.ASTRA_DESKTOP_UPDATE_FEED_URL,
+    getFeedUrl: () => store.getCurrent().settings.updateFeedUrl,
+    updater: autoUpdater,
+  })
+  updateService.subscribe((state) => {
+    window?.webContents.send('astra:updateState', state)
+  })
   scheduledTaskService = new ScheduledTaskService({
     store,
     launcher: launchScheduledTask,
@@ -3205,6 +3264,11 @@ async function setupFeatureServices(): Promise<void> {
       onError: (error) => console.error('Scheduled task error:', errorText(error)),
     },
   })
+}
+
+function requireUpdateService(): UpdateService {
+  if (!updateService) throw new Error('更新服务尚未就绪。')
+  return updateService
 }
 
 function requireScheduledTaskService(): ScheduledTaskService {
@@ -3282,6 +3346,7 @@ if (!singleInstanceLock) {
     registerIpc()
     await setupFeatureServices()
     await createWindow()
+    setTimeout(() => { void updateService?.check() }, 1_200)
     notificationCenter.setPreferences((await store.load()).settings)
     notificationCenter.start()
     await ensureImportedResourcesActivated(
@@ -3339,6 +3404,7 @@ if (!singleInstanceLock) {
     void automationBridge?.stop()
     void scheduledTaskService?.stop()
     voiceInputService?.dispose()
+    updateService?.dispose()
     notificationCenter.destroy()
   })
   app.on('activate', () => {

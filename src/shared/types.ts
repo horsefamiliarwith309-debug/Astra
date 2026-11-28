@@ -797,6 +797,28 @@ export interface FileAccessSnapshot {
   showGuide: boolean
 }
 
+export type UpdatePhase = 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'installing' | 'up-to-date' | 'unconfigured' | 'unsupported' | 'error'
+
+export interface UpdateProgressSnapshot {
+  percent: number
+  bytesPerSecond: number
+  transferred: number
+  total: number
+}
+
+export interface UpdateSnapshot {
+  phase: UpdatePhase
+  currentVersion: string
+  availableVersion?: string
+  releaseNotes?: string
+  progress?: UpdateProgressSnapshot
+  checkedAt?: string
+  error?: string
+  feedConfigured: boolean
+  canDownload: boolean
+  canInstall: boolean
+}
+
 export interface DesktopSnapshot {
   auth: AuthInfo
   collaborationTasks?: CollaborationTask[]
@@ -815,6 +837,7 @@ export interface DesktopSnapshot {
   scheduledTasks?: ScheduledTask[]
   scheduledRuns?: ScheduledTaskRun[]
   voice?: VoiceInputState
+  update?: UpdateSnapshot
   runningConversationIds: string[]
   approvals: Approval[]
   notifications: DesktopNotificationSnapshot
@@ -831,6 +854,7 @@ export interface DesktopSnapshot {
     activeConversationId: string | null
     notificationsEnabled?: boolean
     notificationDoNotDisturb?: boolean
+    updateFeedUrl?: string
   }
 }
 
@@ -844,6 +868,10 @@ export type DesktopApi = {
   cancelVoiceInput(): Promise<void>
   getVoiceInputState(): Promise<VoiceInputState>
   openVoicePrivacySettings(section: 'microphone' | 'speech'): Promise<void>
+  checkForUpdates(): Promise<UpdateSnapshot>
+  downloadUpdate(): Promise<UpdateSnapshot>
+  installUpdate(): Promise<void>
+  onUpdateState(listener: (state: UpdateSnapshot) => void): () => void
   chooseWorkspace(): Promise<Workspace | null>
   addWorkspace(path: string): Promise<Workspace>
   createWorkspace(name: string): Promise<Workspace>

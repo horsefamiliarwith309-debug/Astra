@@ -1,5 +1,5 @@
-import { execFile, spawn } from 'node:child_process'
-import { access, mkdir, readFile, rename, rm } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { access, mkdir, mkdtemp, readFile, rename, rm } from 'node:fs/promises'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -24,6 +24,7 @@ const args = new Set(process.argv.slice(2))
 const allowDirty = args.has('--allow-dirty')
 const skipChecks = args.has('--skip-checks')
 const noInstall = args.has('--no-install')
+const allArchs = args.has('--all-archs')
 const verifyOnly = args.has('--verify')
 const manifestPath = path.join(releaseDir, 'release-manifest.json')
 
@@ -69,14 +70,25 @@ async function freePort() {
 
 async function verifyRuntime(manifest) {
   const port = await freePort()
-  const executable = path.join(installedAppPath, 'Contents', 'MacOS', 'Astra Desktop')
-  const child = spawn(executable, [`--remote-debugging-port=${port}`], { stdio: 'ignore' })
+  const runtimeRoot = await mkdtemp(path.join(os.tmpdir(), 'astra-desktop-release-verification-'))
+  const stateRoot = path.join(runtimeRoot, 'state')
+  const userDataDir = path.join(runtimeRoot, 'electron')
+  const homeDir = path.join(runtimeRoot, 'home')
+  await mkdir(stateRoot)
+  await mkdir(userDataDir)
+  await mkdir(homeDir)
   try {
+    await execute('open', ['-n', '-a', installedAppPath,
+      '--env', `HOME=${homeDir}`,
+      '--env', `ASTRA_LOCAL_STATE_ROOT=${stateRoot}`,
+      '--args', `--remote-debugging-port=${port}`, `--user-data-dir=${userDataDir}`,
+    ])
     await run(process.execPath, [path.join(repoRoot, 'scripts', 'verify-installed.mjs')], {
       env: { ...process.env, ASTRA_VERIFY_PORT: port, ASTRA_VERIFY_MANIFEST: manifestPath },
     })
   } finally {
     await quitInstalledApp()
+    await rm(runtimeRoot, { recursive: true, force: true })
   }
   const evidence = JSON.parse(await readFile(path.join(releaseDir, 'verification', 'runtime.json'), 'utf8'))
   await recordInstallation(manifestPath, {
@@ -153,10 +165,13 @@ try {
 
   await run('pnpm', ['build'])
   await run('pnpm', ['exec', 'electron', '--version'])
-  console.log(`使用本机 Electron 构建 ${process.arch} DMG…`)
+  console.log(`使用本机 Electron 构建 ${allArchs ? 'Intel 与 Apple Silicon' : process.arch} DMG 与更新 ZIP…`)
   const packageJson = JSON.parse(await readFile(path.join(repoRoot, 'package.json'), 'utf8'))
+  const targets = allArchs
+    ? Platform.MAC.createTarget(['dmg', 'zip'], Arch.x64, Arch.arm64)
+    : Platform.MAC.createTarget(['dmg', 'zip'], Arch[process.arch])
   const artifactPaths = await build({
-    targets: Platform.MAC.createTarget(['dmg'], Arch[process.arch]),
+    targets,
     projectDir: repoRoot,
     config: {
       ...packageJson.build,
@@ -164,18 +179,28 @@ try {
       electronDist: path.join(repoRoot, 'node_modules', 'electron', 'dist'),
     },
   })
-  const dmgPaths = artifactPaths.filter((artifact) => artifact.endsWith('.dmg'))
+  const releaseArtifacts = artifactPaths.filter((artifact) => artifact.endsWith('.dmg') || artifact.endsWith('.zip') || artifact.endsWith('latest-mac.yml'))
   const appOutDir = process.arch === 'arm64' ? 'mac-arm64' : 'mac'
+  const appEntries = allArchs
+    ? [
+      { arch: 'arm64', appPath: path.join(releaseDir, 'mac-arm64', 'Astra Desktop.app') },
+      { arch: 'x64', appPath: path.join(releaseDir, 'mac', 'Astra Desktop.app') },
+    ]
+    : [{ arch: process.arch, appPath: path.join(releaseDir, appOutDir, 'Astra Desktop.app') }]
   const { manifest } = await createReleaseManifest({
     repoRoot,
     releaseDir,
-    artifactPaths: dmgPaths,
-    appEntries: [{ arch: process.arch, appPath: path.join(releaseDir, appOutDir, 'Astra Desktop.app') }],
+    artifactPaths: releaseArtifacts,
+    appEntries,
     commit,
   })
   console.log(`发布清单：${manifestPath}`)
+  await run(process.execPath, [path.join(repoRoot, 'scripts', 'build-update-feed.mjs')])
 
-  if (!noInstall) await installAndVerify(manifest)
+  if (!noInstall) {
+    await installAndVerify(manifest)
+    await run(process.execPath, [path.join(repoRoot, 'scripts', 'build-update-feed.mjs')])
+  }
   await verifyReleaseManifest(manifestPath)
   console.log(JSON.stringify({ verified: true, version: manifest.version, commit: manifest.commit.short, installed: !noInstall, manifestPath }, null, 2))
 } catch (error) {

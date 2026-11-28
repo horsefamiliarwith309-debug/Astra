@@ -82,6 +82,7 @@ import { AstraImportModal } from './AstraImportModal'
 import { ConversationDispatchModal } from './ConversationDispatchModal'
 import { CollaborationCenter } from './CollaborationCenter'
 import { FileAccessControl } from './FileAccessControl'
+import { UpdateSettings } from './UpdateSettings'
 import { BuildFossil, WycccMoment, WycccObservatory } from './WycccSecrets'
 import { isWycccQuery, nextClickTimes, useWycccSecrets } from './wyccc-secrets'
 import { MemoryCenter } from './MemoryCenter'
@@ -746,6 +747,10 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
     void refresh()
     return unsubscribe
   }, [refresh])
+
+  useEffect(() => window.astraDesktop.onUpdateState((update) => {
+    setSnapshot((current) => current ? { ...current, update } : current)
+  }), [])
 
   useEffect(() => window.astraDesktop.onNotificationNavigate((target) => {
     setView(target.scheduledTaskId ? 'scheduled' : 'chat')
@@ -2336,6 +2341,19 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
             <h3>用量统计</h3>
             <Button icon={<BarChartOutlined />} onClick={() => { setSettingsOpen(false); openUsageView() }}>打开 Token 用量</Button>
             <p className="settings-help">查看本地会话的输入、输出 Token、趋势和模型分布，不代表账户 Credits 额度。</p>
+          </section>
+          <section className="settings-section">
+            <h3>应用更新</h3>
+            {snapshot.update && (
+              <UpdateSettings
+                value={snapshot.update}
+                feedUrl={snapshot.settings.updateFeedUrl || ''}
+                onSaveFeedUrl={(updateFeedUrl) => window.astraDesktop.updateSettings({ updateFeedUrl })}
+                onCheck={() => window.astraDesktop.checkForUpdates()}
+                onDownload={() => window.astraDesktop.downloadUpdate()}
+                onInstall={() => window.astraDesktop.installUpdate()}
+              />
+            )}
           </section>
           <section className="settings-section">
             <h3>连接</h3>
