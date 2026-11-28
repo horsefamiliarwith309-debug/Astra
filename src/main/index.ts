@@ -11,6 +11,7 @@ import { readAuth, readModels, runCli } from './cli'
 import { DesktopStore } from './store'
 import { findAstraJournal, isAstraJournalPath, listAstraJournals, readAstraJournal, resolveAstraJournalSelection } from './journal'
 import { codexImportRoot, detectCodexResources, importCodexSnapshot, isCodexImportConversationPath, migrateCodexWorkspacePaths, readCodexConversationSnapshot, recoverCodexImportMetadata } from './codex-import'
+import { ensureImportedResourcesActivated, importCodexWorkspaceSkills } from './imported-resources'
 import { isCodexWorkspacePath } from './codex-workspace'
 import { isAstraConversationPath, readAstraConversationSnapshot, saveAstraConversationSnapshot } from './astra-conversations'
 import { canRestartUnrestorableThread, codexContinuationPrompt, findEmptyConversation, normalizeEmptyConversations, sideTaskContinuationPrompt } from './conversation-context'
@@ -1911,7 +1912,7 @@ async function openExternalUrl(value: string): Promise<void> {
 async function getCapabilityCenter(): Promise<CapabilityCenterSnapshot> {
   const data = await store.load()
   const operationLogs = await capabilityEventStore().list()
-  return readCapabilityCenter(executable, activeWorkspace().path, [...data.conversations, ...data.subagents], operationLogs)
+  return readCapabilityCenter(executable, activeWorkspace().path, [...data.conversations, ...data.subagents], operationLogs, codexImportRoot())
 }
 
 function registerIpc(): void {
@@ -2439,6 +2440,10 @@ if (!singleInstanceLock) {
     })
     registerIpc()
     await createWindow()
+    await ensureImportedResourcesActivated(
+      codexImportRoot(),
+      path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), '.codex')),
+    ).catch(() => undefined)
     try {
       executable = await findExecutable()
       const [authResult, modelResult, versionResult] = await Promise.all([
@@ -2450,6 +2455,10 @@ if (!singleInstanceLock) {
       models = modelResult
       version = versionResult
       const data = await store.load()
+      for (const workspace of data.workspaces) {
+        if (!workspace.codexSourcePath || !isCodexWorkspacePath(workspace.path)) continue
+        await importCodexWorkspaceSkills(workspace.codexSourcePath, workspace.path, codexImportRoot()).catch(() => undefined)
+      }
       if (models.length > 0 && !models.some((model) => model.name === data.settings.model)) {
         data.settings.model = models[0].name
         await store.save()

@@ -915,6 +915,8 @@ button:focus-visible, textarea:focus-visible { outline: 2px solid var(--color-ac
 .capability-summary span { display: block; color: var(--color-muted); font-size: 11px; }
 .capability-summary strong { display: block; margin-top: 5px; color: var(--color-text); font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .capability-alert { margin-bottom: 16px; }
+.capability-warning-list { margin: 0; padding-left: 18px; }
+.capability-warning-list li + li { margin-top: 4px; }
 .capability-panel, .capability-log-panel { min-width: 0; margin-top: 18px; padding: 16px; border: 1px solid var(--color-border); border-radius: var(--radius-panel); background: var(--color-surface); }
 .capability-panel > .ant-table-wrapper, .capability-log-panel > .ant-table-wrapper { margin-top: 12px; }
 .capability-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

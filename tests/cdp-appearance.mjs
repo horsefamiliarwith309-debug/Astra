@@ -156,8 +156,12 @@ await screenshot('appearance-main-1440-mint-dark')
 await openSettings()
 await selectPreset('ocean')
 await screenshot('appearance-390-ocean-dark', 390, 844)
+await waitFor(`(() => {
+  const drawer = document.querySelector('.ant-drawer-open .ant-drawer-content-wrapper')?.getBoundingClientRect()
+  return drawer?.width === 390 && drawer.right <= 390
+})()`, 'The appearance drawer did not settle at the narrow viewport.')
 const narrowLayout = await evaluate(`(() => {
-  const drawer = document.querySelector('.ant-drawer-content-wrapper').getBoundingClientRect()
+  const drawer = document.querySelector('.ant-drawer-open .ant-drawer-content-wrapper').getBoundingClientRect()
   const choices = Array.from(document.querySelectorAll('.theme-choice-content')).map((element) => {
     const rect = element.getBoundingClientRect()
     return { left: rect.left, right: rect.right, width: rect.width }

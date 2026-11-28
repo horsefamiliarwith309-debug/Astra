@@ -10,6 +10,7 @@ import type { ChatMessage, CodexDetection, CodexImportResult, CodexImportSummary
 import { parseCodexJournal } from './codex-journal'
 import { copyCodexWorkspace, isCodexWorkspacePath } from './codex-workspace'
 import { isAllowedWorkspacePath, selectDesktopWorkspaces, workspaceDefinition } from './workspace-policy'
+import { activateImportedResources, importCodexWorkspaceSkills } from './imported-resources'
 
 interface CodexThread {
   id: string
@@ -327,6 +328,7 @@ export async function importCodexSnapshot(
 
   const workspacePaths = new Map([...importedWorkspaces].map(([sourcePath, entry]) => [path.resolve(sourcePath), entry.workspace.path]))
   const resources = await importResources(codexHome, snapshotRoot, workspacePaths)
+  const resourceActivation = await activateImportedResources(snapshotRoot, codexHome).catch(() => undefined)
   if (restrictWorkspaces) data.workspaces = selectDesktopWorkspaces(data.workspaces)
   const summary: CodexImportSummary = {
     importedAt: nextManifest.importedAt,
@@ -340,6 +342,7 @@ export async function importCodexSnapshot(
     mcpServers: resources.mcpServers,
     plugins: resources.plugins,
     unavailableWorkspaces: [...importedWorkspaces.values()].filter((entry) => !entry.sourceAvailable).length,
+    ...(resourceActivation ? { resources: resourceActivation } : {}),
   }
   data.codexImport = summary
   data.conversations.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
@@ -590,6 +593,7 @@ async function importResources(codexHome: string, snapshotRoot: string, workspac
 
 async function ensureCodexWorkspace(data: CodexImportData, sourcePath: string): Promise<{ workspace: Workspace; migrated: boolean; sourceAvailable: boolean }> {
   const copy = await copyCodexWorkspace(sourcePath)
+  await importCodexWorkspaceSkills(copy.sourcePath, copy.path, codexImportRoot()).catch(() => undefined)
   const importedWorkspace = data.workspaces.find((workspace) => workspace.codexSourcePath === copy.sourcePath || workspace.path === copy.path)
   if (importedWorkspace) {
     const migrated = importedWorkspace.path !== copy.path
