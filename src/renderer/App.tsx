@@ -2186,6 +2186,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
                 }
               }}
             >
+              桌面版 {snapshot.build?.appVersion || '开发版'} · {snapshot.build?.commit || 'local'}<br />
               Astra CLI {snapshot.astraVersion || '未检测到'}<br /><span>{snapshot.astraPath}</span>
             </button>
           </section>
