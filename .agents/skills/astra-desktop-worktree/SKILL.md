@@ -77,7 +77,16 @@ pnpm build
 
 ## 6. 清理
 
-仅在分支已合入且 worktree 干净时执行：
+仍在测试设计、开发或验收中的任务可以保留自己的 worktree、测试实例、展开应用和独立运行目录，但必须与正式安装及其他任务隔离，并能明确对应到当前任务。
+
+测试设计结束、验收完成、任务合入或放弃时，必须及时清理本任务的测试资产：
+
+1. 先停止本任务启动的 Electron/Astra 测试实例，不得结束其他任务仍在使用的实例或正式应用。
+2. 在产生打包副本的对应 worktree 或主仓库执行 `node scripts/cleanup-release.mjs`，删除 `release/mac` 和 `release/mac-arm64` 中的展开应用。该脚本保留 DMG；需要长期使用的应用只保留 `/Applications/Astra Desktop.app` 这一正式入口，不依赖 `release` 中的测试副本。
+3. 清理本任务不再需要的临时 `--user-data-dir`、`ASTRA_LOCAL_STATE_ROOT` 和测试输出；仍需复核的证据先归档。只清理本任务创建且已停止使用的目录。
+4. 执行 `mdfind "kMDItemFSName == 'Astra Desktop.app'"` 核对同名入口。结果只能包含正式安装副本和明确仍在测试设计或验收中的副本；发现已结束测试的副本时先定位归属并清理，不得直接批量删除。
+
+完成上述测试资产清理，且分支已合入、worktree 干净时，再执行：
 
 ```sh
 ./scripts/remove-worktree.sh <type>/<short-name>
