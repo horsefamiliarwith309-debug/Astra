@@ -1,0 +1,177 @@
+# Astra Desktop
+
+Astra Desktop 是一个运行在 macOS 上的本地 Agent 工作台。它通过 Astra CLI 执行模型任务，把多工作区会话、文件修改、子智能体、浏览器与桌面自动化、资源导入和版本发布集中在一个 Electron 应用中。
+
+当前版本：`0.1.0`，仍在快速迭代。源码仓库为私有仓库，暂未选择开源许可证。
+
+## 核心能力
+
+### Agent 工作流
+
+- 多工作区、多会话、消息排队、编辑重发、重新生成和会话分支。
+- 子智能体活动展示、协作任务、工作区记忆和上下文压缩。
+- 实时展示命令、文件读取、工具调用和任务状态。
+- 支持 Astra CLI 提供的模型与推理强度，不把模型供应商写死在界面中。
+
+### 文件修改与检查点
+
+- 在任务开始时捕获 Git 工作区基线。
+- 任务结束后展示文件变更、增删行数、Diff 和统计。
+- 撤销任务修改前检查后续变更，避免覆盖新的用户内容。
+- 检查点可恢复任务前代码，并创建回到原任务提问的新会话分支；原会话保留。
+
+### 自动化与资源兼容
+
+- 内置浏览器支持后台读取、点击、输入、截图和下载。
+- macOS 桌面自动化支持人工接管。
+- 导入 Codex/Astra 会话、Skill、MCP 和插件资源，来源保持只读。
+- 插件兼容性按 Skills、MCP、Hooks、Apps 和内置替代能力逐项诊断。
+
+### MCP 配置
+
+- 支持项目级和用户级配置、连接测试、工具清单和启停。
+- 配置向导支持 API Key、Token、环境变量、请求头和 `auth_token`。
+- 支持 OAuth 2.0 授权码 + PKCE、随机 state、本地 loopback 回调和 Token 交换。
+- 高级 JSON 编辑保留脱敏字段，保存后不回显密钥。
+
+### 桌面体验与发布
+
+- 陶土、森林、薄荷、海洋四套主题，支持浅色、深色和跟随系统。
+- 本地发布清单记录提交、构建时间、DMG 与 `app.asar` 的 SHA-256。
+- 一键构建、备份、安装、运行版本核验和失败回滚。
+- 设置页直接显示应用版本和构建提交，便于识别旧安装包。
+
+## 运行要求
+
+- macOS。当前真实安装与验收环境为 Apple Silicon（arm64）。
+- Node.js 26 和 pnpm 11。
+- Git。
+- 可执行的 Astra CLI，以及可用的模型账号或供应商配置。
+
+应用会尝试自动发现 Astra CLI，也可以显式指定：
+
+```sh
+export ASTRA_DESKTOP_BIN=/absolute/path/to/astra
+```
+
+## 本地开发
+
+安装依赖并确认 Electron 运行时：
+
+```sh
+pnpm install --frozen-lockfile
+pnpm exec electron --version
+```
+
+启动开发版：
+
+```sh
+pnpm dev
+```
+
+Electron 使用 `electron-vite` 构建，React 渲染进程通过 preload 暴露受控 IPC API；主进程负责 Astra CLI、文件、Git、MCP、自动化和本地数据。
+
+## 检查与测试
+
+```sh
+pnpm typecheck
+pnpm test
+pnpm build
+```
+
+功能分支可以一次运行全部常规检查：
+
+```sh
+./scripts/check-worktree.sh
+```
+
+该脚本故意拒绝在 `main` 上运行。主仓库合入后分别执行 `pnpm typecheck`、`pnpm test` 和 `pnpm build`。
+
+真实 Electron/CDP 验收脚本位于 `tests/cdp-*.mjs`。并行验收必须为每个实例设置独立的 `--user-data-dir` 和 `ASTRA_LOCAL_STATE_ROOT`，不得共用正式应用的数据目录。
+
+## Worktree 开发流程
+
+所有源码、测试、文档和打包修改都在独立任务分支中完成：
+
+```sh
+./scripts/new-worktree.sh feat/my-feature --install
+cd /path/to/astra-desktop-worktrees/feat/my-feature
+./scripts/check-worktree.sh
+```
+
+提交后合入 `main`，在主仓库重新运行检查，再清理已合并且干净的 worktree：
+
+```sh
+./scripts/remove-worktree.sh feat/my-feature
+```
+
+不要直接删除 Codex 管理的 `$CODEX_HOME/worktrees`。这些目录只能通过 Codex Handoff 或归档机制处理。
+
+## 构建与更新安装版
+
+### 一键本地发布
+
+```sh
+pnpm release:sync
+```
+
+默认流程包括：
+
+1. 要求 Git 工作区干净并记录发布提交。
+2. 执行类型检查和全部测试。
+3. 构建应用并只打包当前 Mac 架构的 DMG。
+4. 生成 `release/release-manifest.json`。
+5. 正常退出旧应用，备份后安装到 `/Applications/Astra Desktop.app`。
+6. 校验 DMG、安装文件、签名、运行提交和设置页。
+7. 失败时恢复旧版本；成功后正常重新打开应用。
+
+只打包、不替换正式应用：
+
+```sh
+pnpm release:sync -- --no-install
+```
+
+独立校验已有发布：
+
+```sh
+pnpm release:verify
+```
+
+标准 `pnpm dist` 也会生成发布清单。展开应用的清理、验收证据和发布检查清单见 [docs/RELEASE.md](docs/RELEASE.md)。
+
+当前发布自动化是**本地构建与安装**，不是依赖远程更新服务器的在线自动更新。GitHub Actions、GitHub Releases 和在线更新源可以在此基础上继续扩展。
+
+## 配置与数据安全
+
+- 默认桌面数据：`~/Library/Application Support/astra-desktop/`。
+- 默认 Astra 状态：`~/.astra/`，可通过 `ASTRA_LOCAL_STATE_ROOT` 隔离。
+- MCP 配置写入当前用户可读的 `0600` 文件，敏感字段在读取和界面中脱敏。
+- OAuth 生产地址必须使用 HTTPS；HTTP 仅用于 `127.0.0.1`、`localhost` 或 `::1` 的本地测试。
+- 登录态、Token、私钥和用户会话不得提交到仓库、测试截图或日志。
+- Codex 导入保持来源只读，不回写原应用数据。
+
+## 仓库结构
+
+```text
+src/
+  main/        Electron 主进程、Astra CLI、Git、MCP、自动化与发布逻辑
+  preload/     受控 IPC API
+  renderer/    React/Ant Design 界面
+  shared/      主进程、preload 和 renderer 共享类型与协议
+scripts/       worktree、构建、发布、安装和验收脚本
+tests/         单元测试与真实 Electron/CDP 验收
+docs/          发布与维护文档
+```
+
+## 版本管理
+
+私有源码仓库：[horsefamiliarwith309-debug/astra-desktop](https://github.com/horsefamiliarwith309-debug/astra-desktop)
+
+推荐流程：
+
+1. 从最新 `main` 创建功能分支和独立 worktree。
+2. 完成实现、测试和真实界面验收。
+3. 推送分支并创建 PR，检查通过后合并。
+4. 基于合并提交生成发布清单和安装包。
+
+公开源码或安装包之前，应分别审查源码历史、个人化内容、私有路径、测试证据、签名和分发许可证，不要求为了分享应用而公开私有源码。
