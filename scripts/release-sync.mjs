@@ -1,5 +1,5 @@
-import { execFile, spawn } from 'node:child_process'
-import { access, mkdir, readFile, rename, rm } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { access, mkdir, mkdtemp, readFile, rename, rm } from 'node:fs/promises'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -70,14 +70,22 @@ async function freePort() {
 
 async function verifyRuntime(manifest) {
   const port = await freePort()
-  const executable = path.join(installedAppPath, 'Contents', 'MacOS', 'Astra Desktop')
-  const child = spawn(executable, [`--remote-debugging-port=${port}`], { stdio: 'ignore' })
+  const runtimeRoot = await mkdtemp(path.join(os.tmpdir(), 'astra-desktop-release-verification-'))
+  const stateRoot = path.join(runtimeRoot, 'state')
+  const userDataDir = path.join(runtimeRoot, 'electron')
+  await mkdir(stateRoot)
+  await mkdir(userDataDir)
   try {
+    await execute('open', ['-n', '-a', installedAppPath,
+      '--env', `ASTRA_LOCAL_STATE_ROOT=${stateRoot}`,
+      '--args', `--remote-debugging-port=${port}`, `--user-data-dir=${userDataDir}`,
+    ])
     await run(process.execPath, [path.join(repoRoot, 'scripts', 'verify-installed.mjs')], {
       env: { ...process.env, ASTRA_VERIFY_PORT: port, ASTRA_VERIFY_MANIFEST: manifestPath },
     })
   } finally {
     await quitInstalledApp()
+    await rm(runtimeRoot, { recursive: true, force: true })
   }
   const evidence = JSON.parse(await readFile(path.join(releaseDir, 'verification', 'runtime.json'), 'utf8'))
   await recordInstallation(manifestPath, {
@@ -169,9 +177,6 @@ try {
     },
   })
   const releaseArtifacts = artifactPaths.filter((artifact) => artifact.endsWith('.dmg') || artifact.endsWith('.zip') || artifact.endsWith('latest-mac.yml'))
-  const updateMetadataPath = path.join(releaseDir, 'latest-mac.yml')
-  await access(updateMetadataPath)
-  if (!releaseArtifacts.includes(updateMetadataPath)) releaseArtifacts.push(updateMetadataPath)
   const appOutDir = process.arch === 'arm64' ? 'mac-arm64' : 'mac'
   const appEntries = allArchs
     ? [

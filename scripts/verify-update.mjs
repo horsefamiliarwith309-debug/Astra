@@ -258,6 +258,19 @@ try {
   await client.evaluate('document.querySelector(".update-settings").scrollIntoView({ block: "center" })')
   await client.screenshot('update-restarted-1440', 1440, 900)
 
+  await quitAcceptanceApp()
+  await execute('open', ['-n', '-a', appPath,
+    '--env', `ASTRA_LOCAL_STATE_ROOT=${stateDir}`,
+    '--args', `--remote-debugging-port=${debuggingPort}`, `--user-data-dir=${electronDir}`,
+  ])
+  const unconfiguredTarget = await waitForTarget(restartedTarget.id)
+  client = await connect(unconfiguredTarget)
+  await client.waitFor('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.update?.phase === "unconfigured")', '无更新源时未显示未配置状态。')
+  await client.evaluate('document.querySelector(\'button[aria-label="设置"]\').click()')
+  await client.waitFor('Boolean(document.querySelector(".update-settings"))', '未配置状态的设置页未加载。')
+  await client.evaluate('document.querySelector(".update-settings").scrollIntoView({ block: "center" })')
+  await client.screenshot('update-unconfigured-1440', 1440, 900)
+
   const result = {
     verified: true,
     baselineVersion: initial.build.appVersion,
@@ -270,6 +283,7 @@ try {
     observedDownloadProgress: true,
     installConfirmationCanceled: true,
     restartPreservedLaunchArgs: true,
+    unconfiguredStateVerified: true,
     requests,
     narrow,
   }

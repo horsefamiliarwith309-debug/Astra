@@ -18,7 +18,7 @@ pnpm release:sync
 6. 生成 `release/update-feed/`，包含更新清单、当前架构 DMG、更新 ZIP 和校验元数据。
 7. 正常退出旧应用，将旧包移动到 `$TMPDIR/astra-desktop-release-backups/`。
 7. 安装到 `/Applications/Astra Desktop.app`，校验文件哈希和签名。
-8. 启动安装版，通过应用快照核对运行提交和版本，并检查设置页在 1440px 与 390px 视口下的构建信息。
+8. 通过 LaunchServices 启动安装版，在独立的 `ASTRA_LOCAL_STATE_ROOT` 与 `--user-data-dir` 中核对运行提交、版本，以及 1440px 与 390px 设置页。
 9. 关闭验收实例并正常重新打开安装版。任何安装或运行核验失败都会恢复旧包。
 
 只生成安装包、不替换正式应用：
