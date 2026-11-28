@@ -13,7 +13,10 @@ if (args[0] === 'auth' && args[1] === 'status') {
   process.exit(0)
 }
 if (args[0] === 'model' && args[1] === 'list') {
-  console.log(JSON.stringify({ items: [{ name: 'test-model', description: 'Deterministic acceptance model', context_window: 128000, is_active: true }] }))
+  console.log(JSON.stringify({ items: [
+    { name: 'test-model', description: 'Deterministic acceptance model', context_window: 128000, is_active: true },
+    { name: 'scheduled-model', description: 'Isolated scheduled task model', context_window: 128000, supported_reasoning_efforts: ['low', 'high'], is_active: true },
+  ] }))
   process.exit(0)
 }
 if (args[0] === 'work') {
@@ -82,6 +85,7 @@ if (args[0] === 'work') {
 }
 
 let turnSequence = 0
+const approvalsByTurn = new Map()
 const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
 function send(frame) {
   process.stdout.write(`${JSON.stringify(frame)}\n`)
@@ -89,7 +93,22 @@ function send(frame) {
 function recordTurn(params) {
   if (!process.env.ASTRA_FAKE_TURN_LOG) return
   const text = (params.input || []).map((item) => item.text || '').join('\n')
-  appendFileSync(process.env.ASTRA_FAKE_TURN_LOG, `${JSON.stringify({ threadId: params.threadId, text })}\n`)
+  appendFileSync(process.env.ASTRA_FAKE_TURN_LOG, `${JSON.stringify({
+    threadId: params.threadId,
+    text,
+    cwd: process.cwd(),
+    model: params.model,
+    permissionMode: params.permissionMode,
+    automationToken: process.env.ASTRA_DESKTOP_AUTOMATION_TOKEN || '',
+    collaborationSocket: process.env.ASTRA_DESKTOP_COLLABORATION_SOCKET || '',
+    args,
+  })}\n`)
+}
+function completeTurn(turnId, status = 'completed') {
+  const text = status === 'completed' ? '已完成测试任务。' : '定时任务审批被拒绝。'
+  send({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { delta: text } })
+  send({ jsonrpc: '2.0', method: 'item/completed', params: { item: { type: 'agentMessage', text } } })
+  send({ jsonrpc: '2.0', method: 'turn/completed', params: { status, turn: { id: turnId } } })
 }
 
 input.on('line', (line) => {
@@ -104,12 +123,31 @@ input.on('line', (line) => {
     const turnId = `fake-turn-${turnSequence}`
     recordTurn(frame.params || {})
     send({ jsonrpc: '2.0', id: frame.id, result: { turn: { id: turnId } } })
-    setTimeout(() => {
-      const text = '已完成测试任务。'
-      send({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { delta: text } })
-      send({ jsonrpc: '2.0', method: 'item/completed', params: { item: { type: 'agentMessage', text } } })
-      send({ jsonrpc: '2.0', method: 'turn/completed', params: { status: 'completed', turn: { id: turnId } } })
-    }, 40)
+    if (process.env.ASTRA_FAKE_APPROVAL === '1') {
+      const approvalId = `fake-approval-${turnSequence}`
+      approvalsByTurn.set(approvalId, turnId)
+      setTimeout(() => send({ jsonrpc: '2.0', method: 'approval/requested', params: { approval: {
+        id: approvalId,
+        threadId: frame.params?.threadId,
+        turnId,
+        tool: 'shell',
+        header: '运行项目检查',
+        detail: '定时任务请求执行只读检查命令。',
+        reason: '需要确认工具调用。',
+        args: { command: 'pnpm test' },
+      } } }), 25)
+      return
+    }
+    setTimeout(() => completeTurn(turnId), Number(process.env.ASTRA_FAKE_TURN_DELAY_MS || 40))
+    return
+  }
+  if (frame.method === 'approval/respond') {
+    const turnId = approvalsByTurn.get(frame.params?.approvalId)
+    if (turnId) {
+      approvalsByTurn.delete(frame.params.approvalId)
+      setTimeout(() => completeTurn(turnId, frame.params.decision === 'deny' ? 'failed' : 'completed'), 40)
+    }
+    send({ jsonrpc: '2.0', id: frame.id, result: {} })
     return
   }
   send({ jsonrpc: '2.0', id: frame.id, result: {} })

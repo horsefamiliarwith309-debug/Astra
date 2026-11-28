@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type TouchEvent, type WheelEvent } from 'react'
-import { App as AntApp, Alert, Button, Checkbox, ConfigProvider, Drawer, Dropdown, Empty, Input, Listy, Modal, Select, Skeleton, Tooltip, type InputRef, type MenuProps } from 'antd'
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode, type TouchEvent, type WheelEvent } from 'react'
+import { App as AntApp, Alert, Button, Checkbox, ConfigProvider, Drawer, Dropdown, Empty, Input, Listy, Modal, Select, Skeleton, Tooltip, type MenuProps } from 'antd'
 import {
   ArrowDownOutlined,
   ArrowUpOutlined,
@@ -87,6 +87,9 @@ import { isWycccQuery, nextClickTimes, useWycccSecrets } from './wyccc-secrets'
 import { MemoryCenter } from './MemoryCenter'
 import { NotificationButton, NotificationSettings } from './NotificationCenter'
 import { WorkCenter } from './WorkCenter'
+import { ScheduledTasksCenter } from './ScheduledTasksCenter'
+import { VoiceInput } from './VoiceInput'
+import { insertVoiceTranscript } from './voice-input'
 import { createAntTheme } from './theme'
 import './styles.css'
 
@@ -176,6 +179,7 @@ function WorkspaceRail({
   onOpenUsage,
   onOpenMemory,
   onOpenWork,
+  onOpenScheduled,
   onSettings,
   onAction,
 }: {
@@ -191,6 +195,7 @@ function WorkspaceRail({
   onOpenUsage: () => void
   onOpenMemory: () => void
   onOpenWork: () => void
+  onOpenScheduled: () => void
   onSettings: () => void
   onAction: (workspace: Workspace, action: WorkspaceAction) => void
 }) {
@@ -273,6 +278,9 @@ function WorkspaceRail({
       <div className="rail-footer">
         <Tooltip title="目标与任务" placement="right">
           <Button type="text" shape="circle" icon={<FlagOutlined />} aria-label="打开目标与任务" onClick={onOpenWork} className="rail-button" />
+        </Tooltip>
+        <Tooltip title="定时任务" placement="right">
+          <Button type="text" shape="circle" icon={<ClockCircleOutlined />} aria-label="打开定时任务" onClick={onOpenScheduled} className="rail-button" />
         </Tooltip>
         <Tooltip title="记忆中心" placement="right">
           <Button type="text" shape="circle" icon={<BookOutlined />} aria-label="打开记忆中心" onClick={onOpenMemory} className="rail-button" />
@@ -455,7 +463,7 @@ function Sidebar({
                     title={conversation.title}
                     aria-current={snapshot.settings.activeConversationId === conversation.id ? 'page' : undefined}
                   >
-                    {conversation.sideTask ? <BranchesOutlined /> : <MessageOutlined />}
+                    {conversation.scheduledTaskId ? <ClockCircleOutlined title="定时任务" /> : conversation.sideTask ? <BranchesOutlined /> : <MessageOutlined />}
                     <span>{conversation.title}</span>
                     {(conversation.pinnedGlobal || conversation.pinnedWorkspace) && <PushpinOutlined className="conversation-pin" />}
                     {conversation.source === 'codex' && <small className="conversation-source">Codex</small>}
@@ -700,7 +708,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   const [documentPreview, setDocumentPreview] = useState<DocumentPreview | null>(null)
   const [documentLoading, setDocumentLoading] = useState(false)
   const [documentError, setDocumentError] = useState('')
-  const [view, setView] = useState<'chat' | 'imports' | 'capabilities' | 'collaboration' | 'usage' | 'memory' | 'work'>('chat')
+  const [view, setView] = useState<'chat' | 'imports' | 'capabilities' | 'collaboration' | 'usage' | 'memory' | 'work' | 'scheduled'>('chat')
   const [referenceOpen, setReferenceOpen] = useState(false)
   const [astraImportOpen, setAstraImportOpen] = useState(false)
   const [dispatchTarget, setDispatchTarget] = useState<Conversation | null>(null)
@@ -717,7 +725,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const followLatestRef = useRef(true)
   const documentRequestRef = useRef(0)
-  const inputRef = useRef<InputRef>(null)
+  const inputRef = useRef<ComponentRef<typeof Input.TextArea>>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const logoClickTimes = useRef<number[]>([])
   const versionClickTimes = useRef<number[]>([])
@@ -740,7 +748,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   }, [refresh])
 
   useEffect(() => window.astraDesktop.onNotificationNavigate((target) => {
-    setView('chat')
+    setView(target.scheduledTaskId ? 'scheduled' : 'chat')
     setNavigationOpen(false)
     setBrowserOpen(false)
     setDocumentPreview(null)
@@ -771,6 +779,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   const queuedMessages = conversation?.messages.filter((message) => message.role === 'user' && message.status === 'queued') || []
   const running = snapshot?.runningConversationIds.includes(conversation?.id || '') || false
   const approval = snapshot?.approvals.find((item) => item.conversationId === conversation?.id) || null
+  const scheduledApproval = snapshot?.approvals.find((item) => item.scheduledRunId && (view !== 'chat' || item.conversationId !== conversation?.id)) || null
   const activeWorkspace = snapshot?.workspaces.find((item) => item.id === snapshot?.settings.activeWorkspaceId)
   const activeModel = snapshot?.models.find((item) => item.name === snapshot.settings.model)
   const conversationContext = conversation?.context
@@ -1198,6 +1207,11 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
     setView('work')
   }, [])
 
+  const openScheduledView = useCallback(() => {
+    setNavigationOpen(false)
+    setView('scheduled')
+  }, [])
+
   const openCapabilityView = useCallback(() => {
     setNavigationOpen(false)
     setView('capabilities')
@@ -1269,6 +1283,14 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
         label: '打开目标与任务',
         detail: '持久目标、Task Graph 与产物',
         run: openWorkView,
+      },
+      {
+        id: 'scheduled',
+        section: '命令',
+        icon: <ClockCircleOutlined />,
+        label: '打开定时任务',
+        detail: '每日检查、报告与运行记录',
+        run: openScheduledView,
       },
       {
         id: 'usage',
@@ -1373,6 +1395,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
     openImportView,
     openUsageView,
     openWorkView,
+    openScheduledView,
     openCollaborationView,
     paletteQuery,
     selectConversationById,
@@ -1573,6 +1596,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
     onOpenUsage: openUsageView,
     onOpenMemory: openMemoryView,
     onOpenWork: openWorkView,
+    onOpenScheduled: openScheduledView,
     onSettings: () => setSettingsOpen(true),
     onAction: workspaceAction,
   }
@@ -1584,7 +1608,9 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
         <div className="desktop-sidebar"><Sidebar {...sidebarProps} /></div>
       </div>
       <main className="main-panel">
-        {view === 'work' ? (
+        {view === 'scheduled' ? (
+          <ScheduledTasksCenter snapshot={snapshot} onBack={() => setView('chat')} onRefreshSnapshot={refresh} />
+        ) : view === 'work' ? (
           <WorkCenter snapshot={snapshot} onBack={() => setView('chat')} onRefreshSnapshot={refresh} />
         ) : view === 'memory' ? (
           <MemoryCenter snapshot={snapshot} onBack={() => setView('chat')} />
@@ -1919,6 +1945,16 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
                 <Tooltip title={running ? '任务进行中，停止后可保存检查点' : '保存当前对话与文件状态'}><Button type="text" size="small" icon={<SaveOutlined />} aria-label="保存检查点" loading={checkpointBusy} disabled={running || !conversation?.messages.length} onClick={saveManualCheckpoint} /></Tooltip>
                 <Tooltip title="引用旧对话摘要"><Button type="text" size="small" icon={<HistoryOutlined />} aria-label="引用旧对话" disabled={running} onClick={() => setReferenceOpen(true)} /></Tooltip>
                 <Tooltip title="添加文件（图片也可直接粘贴）"><Button type="text" size="small" icon={<UploadOutlined />} aria-label="添加文件" disabled={pendingFiles.length >= MAX_FILE_ATTACHMENTS} onClick={() => fileInputRef.current?.click()} /></Tooltip>
+                <VoiceInput
+                  disabled={sending}
+                  onTranscript={(text) => {
+                    const textarea = inputRef.current?.resizableTextArea?.textArea
+                    const start = textarea?.selectionStart ?? draft.length
+                    const end = textarea?.selectionEnd ?? start
+                    setDraft((current) => insertVoiceTranscript(current, text, start, end))
+                    window.requestAnimationFrame(() => inputRef.current?.focus())
+                  }}
+                />
                 <div className="composer-context">{activeWorkspace ? <WorkspaceIcon workspace={activeWorkspace} size="composer" /> : <FolderOutlined />}<span>{activeWorkspace?.name || '选择项目'}</span></div>
               </div>
               <div className="composer-controls">
@@ -2287,6 +2323,11 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
             <Button icon={<BookOutlined />} onClick={() => { setSettingsOpen(false); openMemoryView() }}>打开记忆中心</Button>
           </section>
           <section className="settings-section">
+            <h3>定时任务</h3>
+            <Button icon={<ClockCircleOutlined />} onClick={() => { setSettingsOpen(false); openScheduledView() }}>打开定时任务</Button>
+            <p className="settings-help">按每天、每周或固定间隔运行检查与报告；应用需保持开启，任务权限与普通对话隔离。</p>
+          </section>
+          <section className="settings-section">
             <h3>数据导入</h3>
             <Button icon={<ImportOutlined />} onClick={() => { setSettingsOpen(false); openImportView() }}>打开数据导入</Button>
             <p className="settings-help">从 Astra CLI 或 Codex 手动导入快照，不自动同步、不回写来源应用。</p>
@@ -2433,6 +2474,25 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
           </section>
         </div>
       </Drawer>
+
+      {scheduledApproval && (
+        <Modal
+          title="定时任务需要审批"
+          open
+          footer={null}
+          closable={false}
+          keyboard={false}
+          mask={{ closable: false }}
+          width={560}
+        >
+          <ApprovalCard approval={scheduledApproval} busy={approvalBusy} onRespond={(decision) => {
+            setApprovalBusy(true)
+            void execute(async () => {
+              await window.astraDesktop.respondApproval(scheduledApproval.id, decision)
+            }).finally(() => setApprovalBusy(false))
+          }} />
+        </Modal>
+      )}
 
       <WycccObservatory open={secrets.observatoryOpen} discovered={secrets.discovered} onClose={secrets.closeObservatory} onAuthorEcho={secrets.showAuthorEcho} />
       <WycccMoment moment={secrets.moment} />

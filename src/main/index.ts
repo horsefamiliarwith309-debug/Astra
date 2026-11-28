@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, protocol, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, powerMonitor, protocol, shell } from 'electron'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { constants } from 'node:fs'
 import { access, mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
@@ -56,6 +56,9 @@ import { DesktopNotificationCenter } from './notification-center'
 import { captureWorkspaceTree, createWorkspaceChangeSet, readWorkspaceChangeSetPatch, undoWorkspaceChangeSet, type WorkspaceTreeSnapshot } from './change-set'
 import { appendConversationCheckpoint, checkpointContinuationPrompt, checkpointHistory, isLatestConversationCheckpoint, readTaskCheckpointMessage, removeTaskCheckpointData, restoreWorkspaceCheckpoint, retainTaskCheckpointTrees, saveTaskCheckpointMessage } from './task-checkpoints'
 import { launchAstraWorkContinue, launchAstraWorkStart, showAstraWork } from './work'
+import { resolveTurnExecutionContext, scheduledTaskExecution, type TurnExecutionContext } from './turn-execution'
+import { ScheduledTaskService } from './scheduled-task-service'
+import { VoiceInputService, openVoicePrivacySettings } from './speech-recognition'
 import { isThemeMode, isThemePreset } from '@shared/appearance'
 import type {
   Approval,
@@ -77,6 +80,9 @@ import type {
   FileAccessSnapshot,
   ModelInfo,
   NotificationTarget,
+  ScheduledTask,
+  ScheduledTaskRun,
+  ScheduledTaskRunStatus,
   TaskCheckpoint,
   ToolCall,
   WorkContinueInput,
@@ -103,6 +109,9 @@ let browserManager: BrowserManager | null = null
 let desktopDriver: DesktopAutomationDriver | null = null
 let automationService: AutomationService | null = null
 let automationBridge: AutomationBridge | null = null
+let voiceInputService: VoiceInputService | null = null
+let scheduledTaskService: ScheduledTaskService | null = null
+const scheduledRunWaiters = new Map<string, () => void>()
 let executable = ''
 let version = ''
 let auth: AuthInfo = { signedIn: false, summary: 'Checking Astra…' }
@@ -119,6 +128,8 @@ interface ActiveTurn {
   collaborationTaskId?: string
   changeBaseline?: WorkspaceTreeSnapshot
   checkpointId?: string
+  scheduledTaskId?: string
+  scheduledRunId?: string
 }
 const activeTurns = new Map<string, ActiveTurn>()
 const workOperations = new Set<string>()
@@ -341,6 +352,9 @@ async function snapshot(): Promise<DesktopSnapshot> {
     conversations: data.conversations,
     subagents: data.subagents,
     works: data.works,
+    scheduledTasks: data.scheduledTasks || [],
+    scheduledRuns: data.scheduledRuns || [],
+    voice: voiceInputService?.snapshot() || { status: 'idle', locale: 'zh-CN', elapsedMs: 0 },
     runningConversationIds: [...new Set([...activeTurns.keys(), ...startingTurns.keys()])],
     approvals: [...approvals.values()].map(({ approval }) => approval),
     notifications: notificationCenter.snapshot(),
@@ -427,23 +441,25 @@ async function stopProcessInstance(current: AstraProcess): Promise<void> {
   await current.stop()
 }
 
-async function startProcess(workspace: Workspace, conversationId = ''): Promise<AstraProcess> {
+async function startProcess(workspace: Workspace, conversationId = '', execution?: TurnExecutionContext): Promise<AstraProcess> {
   if (workspace.codexSourcePath && !isCodexWorkspacePath(workspace.path)) {
     throw new Error('Codex 导入工作区尚未完成隔离，请重新打开 Astra Desktop。')
   }
   if (workspace.available === false) throw new Error(`项目目录不存在：${workspace.path}`)
   const data = await store.load()
-  await mkdir(attachmentRoot(), { recursive: true })
-  await mkdir(automationRoot(), { recursive: true })
+  const scheduled = Boolean(execution?.scheduledRunId)
+  const model = execution?.model || data.settings.model
+  const extraDirectories = scheduled ? [] : [attachmentRoot(), automationRoot()]
+  await Promise.all(extraDirectories.map((directory) => mkdir(directory, { recursive: true })))
   const binDirectory = path.dirname(automationWrapperPath())
-  const current = new AstraProcess(executable, workspace.path, data.settings.model, undefined, [attachmentRoot(), automationRoot()], {
+  const current = new AstraProcess(executable, workspace.path, model, undefined, extraDirectories, {
     instructionsEnabled: workspace.instructionsEnabled !== false,
-    environment: conversationId ? {
+    environment: !scheduled && conversationId ? {
       ASTRA_DESKTOP_CONVERSATION_ID: conversationId,
       ASTRA_DESKTOP_COLLABORATION_SOCKET: collaborationSocket,
       ASTRA_DESKTOP_COLLABORATION_CLI: collaborationCli,
     } : {},
-  }, {
+  }, scheduled ? {} : {
     PATH: [binDirectory, process.env.PATH || ''].filter(Boolean).join(path.delimiter),
     ASTRA_DESKTOP_AUTOMATION_CONVERSATION: conversationId,
     ASTRA_DESKTOP_AUTOMATION_TOKEN: automationBridge?.tokenFor(conversationId) || '',
@@ -451,7 +467,7 @@ async function startProcess(workspace: Workspace, conversationId = ''): Promise<
   try {
     await current.start()
     liveProcesses.add(current)
-    if (conversationId) automationProcesses.set(conversationId, current)
+    if (!scheduled && conversationId) automationProcesses.set(conversationId, current)
     return current
   } catch (error) {
     await stopProcessInstance(current)
@@ -459,8 +475,8 @@ async function startProcess(workspace: Workspace, conversationId = ''): Promise<
   }
 }
 
-async function startNativeThreadId(workspace: Workspace): Promise<string> {
-  const current = await startProcess(workspace)
+async function startNativeThreadId(workspace: Workspace, execution?: TurnExecutionContext): Promise<string> {
+  const current = await startProcess(workspace, '', execution)
   try {
     const result = await current.request('thread/start', {})
     const id = (result.thread as { id?: string })?.id || ''
@@ -469,6 +485,70 @@ async function startNativeThreadId(workspace: Workspace): Promise<string> {
   } finally {
     await stopProcessInstance(current)
   }
+}
+
+const TERMINAL_SCHEDULED_STATUSES = new Set<ScheduledTaskRunStatus>([
+  'completed',
+  'failed',
+  'interrupted',
+  'skipped',
+])
+
+async function assertScheduledRunActive(runId: string): Promise<void> {
+  const run = store.getCurrent().scheduledRuns.find((item) => item.id === runId)
+  if (!run || TERMINAL_SCHEDULED_STATUSES.has(run.status)) throw new Error('定时任务运行已取消或结束。')
+}
+
+function waitForScheduledRun(runId: string): Promise<void> {
+  const run = store.getCurrent().scheduledRuns.find((item) => item.id === runId)
+  if (!run || TERMINAL_SCHEDULED_STATUSES.has(run.status)) return Promise.resolve()
+  return new Promise((resolve) => scheduledRunWaiters.set(runId, resolve))
+}
+
+async function launchScheduledTask(task: ScheduledTask, run: ScheduledTaskRun): Promise<void> {
+  const data = await store.load()
+  const workspace = data.workspaces.find((item) => item.id === task.workspaceId)
+  if (!workspace) throw new Error('定时任务工作区不存在。')
+  if (workspace.available === false) throw new Error(`项目目录不存在：${workspace.path}`)
+  const execution = scheduledTaskExecution(task, run.id)
+  const threadId = await startNativeThreadId(workspace, execution)
+  await assertScheduledRunActive(run.id)
+  const now = new Date().toISOString()
+  const conversation: Conversation = {
+    id: threadId,
+    workspaceId: workspace.id,
+    title: `定时 · ${task.name}`,
+    model: task.model,
+    messages: [],
+    createdAt: now,
+    updatedAt: now,
+    source: 'astra',
+    resumeUnavailable: false,
+    scheduledTaskId: task.id,
+    scheduledRunId: run.id,
+  }
+  data.conversations.unshift(conversation)
+  const persistedRun = data.scheduledRuns.find((item) => item.id === run.id)
+  if (persistedRun) persistedRun.conversationId = conversation.id
+  await persistConversationSnapshot(conversation)
+  await store.save()
+  const completion = waitForScheduledRun(run.id)
+  try {
+    await startTurn(conversation, task.prompt, [], undefined, false, false, execution)
+    await completion
+  } finally {
+    scheduledRunWaiters.delete(run.id)
+  }
+}
+
+function scheduledWorkspaceBusy(workspaceId: string): boolean {
+  const data = store.getCurrent()
+  const workspace = data.workspaces.find((item) => item.id === workspaceId)
+  if (!workspace || workspace.available === false) return true
+  if (workspaceRestoreLocks.has(workspaceId)) return true
+  if ([...activeTurns.values()].some((turn) => turn.workspaceId === workspaceId)) return true
+  if ([...startingTurns].some((id) => data.conversations.find((item) => item.id === id)?.workspaceId === workspaceId)) return true
+  return data.works.some((work) => work.workspaceId === workspaceId && work.activity === 'working')
 }
 
 async function persistConversationSnapshot(conversation: Conversation): Promise<void> {
@@ -597,9 +677,10 @@ async function bindConversation(
   conversation: Conversation,
   pendingMessageIds: readonly string[] = [],
   freshRuntime = false,
+  execution?: TurnExecutionContext,
 ): Promise<{ current: AstraProcess; threadId: string }> {
   const workspace = workspaceForConversation(conversation)
-  const current = await startProcess(workspace, conversation.id)
+  const current = await startProcess(workspace, conversation.id, execution)
   current.events.on('notification', (method: string, params: Record<string, unknown>) => {
     const handling = handleNotification(conversation.id, current, method, params)
     if (method === 'turn/completed') trackTurnSettlement(handling)
@@ -662,9 +743,25 @@ function clearApprovals(conversationId: string): void {
   for (const [id, entry] of approvals) {
     if (entry.approval.conversationId === conversationId) {
       approvals.delete(id)
+      void scheduledTaskService?.clearApproval(id)
       notificationCenter.dismiss(`approval:${id}`)
     }
   }
+}
+
+async function denyScheduledApprovals(runId: string): Promise<void> {
+  for (const [id, entry] of approvals) {
+    if (entry.approval.scheduledRunId !== runId) continue
+    approvals.delete(id)
+    notificationCenter.dismiss(`approval:${id}`)
+    try {
+      await entry.process.request('approval/respond', { approvalId: id, decision: 'deny' })
+    } catch {
+      // The owning turn may already have exited after the run became terminal.
+    }
+  }
+  await scheduledTaskService?.clearApproval(runId, 'denied').catch(() => undefined)
+  void broadcast()
 }
 
 function notifyTurnResult(
@@ -681,7 +778,19 @@ function notifyTurnResult(
     body: status === 'completed' ? '任务已完成，点击查看回答。' : '任务失败，点击查看详情。',
     conversationId: conversation.id,
     messageId: message?.id,
+    scheduledTaskId: conversation.scheduledTaskId,
+    scheduledRunId: conversation.scheduledRunId,
   }, store.getCurrent().settings)
+}
+
+async function settleScheduledConversation(
+  conversation: Conversation,
+  status: 'completed' | 'failed' | 'interrupted',
+  message?: ChatMessage,
+  error?: string,
+): Promise<void> {
+  if (!conversation.scheduledRunId) return
+  await scheduledTaskService?.settleConversation(conversation.id, status, message?.text, error)
 }
 
 async function createSubagentConversation(
@@ -906,8 +1015,14 @@ async function handleNotification(conversationId: string, current: AstraProcess,
   } else if (method === 'approval/requested') {
     const request = params.approval as Omit<Approval, 'conversationId'> | undefined
     if (!request?.id) return
-    const approval: Approval = { ...request, conversationId }
+    const approval: Approval = {
+      ...request,
+      conversationId,
+      scheduledTaskId: active?.scheduledTaskId || conversation.scheduledTaskId,
+      scheduledRunId: active?.scheduledRunId || conversation.scheduledRunId,
+    }
     approvals.set(approval.id, { approval, process: current })
+    if (approval.scheduledRunId) void scheduledTaskService?.noteApproval(approval).catch(() => undefined)
     window?.webContents.send('astra:approval', approval)
     notificationCenter.notify({
       id: `approval:${approval.id}`,
@@ -916,6 +1031,8 @@ async function handleNotification(conversationId: string, current: AstraProcess,
       body: `需要审批：${approval.header || approval.tool}`.slice(0, 160),
       conversationId,
       approvalId: approval.id,
+      scheduledTaskId: approval.scheduledTaskId,
+      scheduledRunId: approval.scheduledRunId,
     }, store.getCurrent().settings)
   } else if (method === 'turn/completed') {
     const status = String(params.status || 'failed')
@@ -957,6 +1074,7 @@ async function handleNotification(conversationId: string, current: AstraProcess,
       collaborationError,
     )
     notifyTurnResult(conversation, outcomeMessage, status === 'completed' ? 'completed' : interrupted ? 'interrupted' : 'failed', active?.collaborationTaskId)
+    await settleScheduledConversation(conversation, status === 'completed' ? 'completed' : interrupted ? 'interrupted' : 'failed', message || outcomeMessage, collaborationError)
     if (store.getCurrent().settings.activeConversationId !== conversationId) conversation.unread = true
     if (store.getCurrent().subagents.some((item) => item.parentId === conversationId)) {
       await syncConversationSubagents(conversationId).catch(() => failRunningSubagents(conversationId, '无法读取子智能体最终状态。'))
@@ -1048,7 +1166,10 @@ async function failTurn(conversationId: string, text: string, assistantMessageId
     await store.save()
   }
   await finishCollaborationTask(active?.collaborationTaskId, interrupted ? 'interrupted' : 'failed', undefined, text)
-  if (conversation) notifyTurnResult(conversation, outcomeMessage, interrupted ? 'interrupted' : 'failed', active?.collaborationTaskId)
+  if (conversation) {
+    notifyTurnResult(conversation, outcomeMessage, interrupted ? 'interrupted' : 'failed', active?.collaborationTaskId)
+    await settleScheduledConversation(conversation, interrupted ? 'interrupted' : 'failed', outcomeMessage, text)
+  }
   setRunning()
   void broadcast()
 }
@@ -1534,6 +1655,7 @@ async function startTurn(
   queuedMessageId?: string,
   freshRuntime = false,
   allowWorkspaceRestore = false,
+  execution?: TurnExecutionContext,
 ): Promise<void> {
   const conversationId = conversation.id
   if (pausingForQuit) throw new Error('Astra Desktop 正在暂停任务并退出。')
@@ -1554,6 +1676,8 @@ async function startTurn(
   let turnCheckpointId: string | undefined
   try {
     const data = await store.load()
+    const effectiveExecution = resolveTurnExecutionContext(data.settings, execution)
+    if (effectiveExecution.scheduledRunId) await assertScheduledRunActive(effectiveExecution.scheduledRunId)
     const collaborationTask = queuedMessage?.collaborationTaskId
       ? data.collaborationTasks.find((task) => task.id === queuedMessage.collaborationTaskId)
       : undefined
@@ -1599,7 +1723,7 @@ async function startTurn(
     const turnInstructions = [instructions?.content, collaborationServer ? collaborationInstructions() : ''].filter(Boolean).join('\n\n')
     seedConversationContext(
       conversation,
-      models.find((model) => model.name === data.settings.model),
+      models.find((model) => model.name === effectiveExecution.model),
       [
         ...attachments.map((attachment) => attachment.name),
         ...(instructions?.content.trim() ? [instructions.path] : []),
@@ -1632,7 +1756,7 @@ async function startTurn(
       status: 'streaming',
       tools: [],
       steps: [],
-      model: data.settings.model,
+      model: effectiveExecution.model,
     }
     assistantMessageId = assistantMessage.id
     conversation.messages.push(assistantMessage)
@@ -1660,16 +1784,17 @@ async function startTurn(
         await stopProcessInstance(current)
         current = null
       }
-      const bound = await bindConversation(conversation, [pendingUserMessageId, assistantMessageId].filter((id): id is string => Boolean(id)), freshRuntime)
+      const bound = await bindConversation(conversation, [pendingUserMessageId, assistantMessageId].filter((id): id is string => Boolean(id)), freshRuntime, effectiveExecution)
       current = bound.current
+      if (effectiveExecution.scheduledRunId) await assertScheduledRunActive(effectiveExecution.scheduledRunId)
       const result = await current.request('turn/start', turnParams(bound.threadId, turnText, {
-        model: data.settings.model,
-        permissionMode: data.settings.permissionMode,
-        reasoningEffort: models.find((model) => model.name === data.settings.model)?.reasoningEfforts.includes(data.settings.reasoningEffort || '')
-          ? data.settings.reasoningEffort
+        model: effectiveExecution.model,
+        permissionMode: effectiveExecution.permissionMode,
+        reasoningEffort: models.find((model) => model.name === effectiveExecution.model)?.reasoningEfforts.includes(effectiveExecution.reasoningEffort || '')
+          ? effectiveExecution.reasoningEffort
           : undefined,
         workspaceInstructions: turnInstructions,
-        developerInstructions: automationInstructions(),
+        developerInstructions: effectiveExecution.scheduledRunId ? undefined : automationInstructions(),
       }))
       const id = (result.turn as { id?: string })?.id
       if (!id) throw new Error('Astra did not return a task ID.')
@@ -1686,6 +1811,8 @@ async function startTurn(
       collaborationTaskId: queuedMessage?.collaborationTaskId,
       changeBaseline: changeBaseline || undefined,
       checkpointId: turnCheckpointId,
+      scheduledTaskId: effectiveExecution.scheduledTaskId,
+      scheduledRunId: effectiveExecution.scheduledRunId,
     })
     const runningCheckpoint = conversation.checkpoints?.find((item) => item.id === turnCheckpointId)
     if (runningCheckpoint) runningCheckpoint.runtimeId = conversation.runtimeId
@@ -2226,11 +2353,13 @@ async function activateMainWindow(): Promise<void> {
 async function revealNotification(target: NotificationTarget): Promise<void> {
   const data = await store.load()
   const conversation = data.conversations.find((item) => item.id === target.conversationId)
-  if (!conversation) throw new Error('通知对应的会话已不存在。')
-  data.settings.activeWorkspaceId = conversation.workspaceId
-  data.settings.activeConversationId = conversation.id
-  conversation.unread = false
-  await store.save()
+  if (!conversation && !target.scheduledTaskId) throw new Error('通知对应的会话已不存在。')
+  if (conversation) {
+    data.settings.activeWorkspaceId = conversation.workspaceId
+    data.settings.activeConversationId = conversation.id
+    conversation.unread = false
+    await store.save()
+  }
   await activateMainWindow()
   await broadcast()
   window?.webContents.send('astra:notificationNavigate', target)
@@ -2368,6 +2497,19 @@ function registerIpc(): void {
       if (process.platform === 'darwin') await openFilesAndFoldersSettings((url) => shell.openExternal(url))
     },
     dismissFileAccessGuide,
+    startVoiceInput: (locale) => {
+      if (!voiceInputService) throw new Error('语音输入服务尚未就绪。')
+      return voiceInputService.start(locale)
+    },
+    stopVoiceInput: () => {
+      if (!voiceInputService) throw new Error('语音输入服务尚未就绪。')
+      return voiceInputService.stop()
+    },
+    cancelVoiceInput: async () => {
+      await voiceInputService?.cancel()
+    },
+    getVoiceInputState: async () => voiceInputService?.snapshot() || { status: 'idle', locale: 'zh-CN', elapsedMs: 0 },
+    openVoicePrivacySettings: (section) => openVoicePrivacySettings(section, (url) => shell.openExternal(url)),
     chooseWorkspace: async () => {
       const result = await dialog.showOpenDialog(window!, {
         title: 'Choose an Astra project',
@@ -2563,6 +2705,8 @@ function registerIpc(): void {
       const removedConversationIds = data.conversations.filter((item) => item.workspaceId === id).map((item) => item.id)
       data.conversations = data.conversations.filter((item) => item.workspaceId !== id)
       data.works = data.works.filter((item) => item.workspaceId !== id)
+      data.scheduledTasks = data.scheduledTasks.filter((item) => item.workspaceId !== id)
+      data.scheduledRuns = data.scheduledRuns.filter((item) => item.workspaceId !== id)
       for (const conversationId of removedConversationIds) workspaceMemories().deleteConversation(conversationId)
       workspaceMemories().clearMemories(id)
       if (data.settings.activeWorkspaceId === id) {
@@ -2614,6 +2758,31 @@ function registerIpc(): void {
     startWork,
     refreshWork,
     continueWork,
+    createScheduledTask: async (input) => {
+      const task = await requireScheduledTaskService().create(input)
+      await broadcast()
+      return task
+    },
+    updateScheduledTask: async (id, patch) => {
+      const task = await requireScheduledTaskService().update(id, patch)
+      await broadcast()
+      return task
+    },
+    setScheduledTaskEnabled: async (id, enabled) => {
+      const task = await requireScheduledTaskService().setEnabled(id, enabled)
+      await broadcast()
+      return task
+    },
+    deleteScheduledTask: async (id) => {
+      await requireScheduledTaskService().delete(id)
+      await broadcast()
+    },
+    runScheduledTaskNow: async (id) => {
+      const run = await requireScheduledTaskService().runNow(id)
+      await broadcast()
+      return run
+    },
+    cancelScheduledRun,
     listWorkspaceMemories: async (workspaceId) => {
       const data = await store.load()
       const id = workspaceId || activeWorkspace().id
@@ -2679,6 +2848,10 @@ function registerIpc(): void {
     respondApproval: async (id, decision) => {
       const entry = approvals.get(id)
       if (!entry) throw new Error('Approval not found.')
+      if (entry.approval.scheduledRunId && decision === 'always') throw new Error('定时任务只允许单次批准或拒绝。')
+      if (entry.approval.scheduledRunId) {
+        await scheduledTaskService?.clearApproval(id, decision === 'allow_once' ? 'allowed_once' : 'denied')
+      }
       await entry.process.request('approval/respond', { approvalId: id, decision })
       approvals.delete(id)
       notificationCenter.dismiss(`approval:${id}`)
@@ -2793,6 +2966,7 @@ function registerIpc(): void {
     onSnapshot: (listener) => subscribe('astra:snapshot', listener),
     onBrowserState: (listener) => subscribe('astra:browserState', listener),
     onAutomationState: (listener) => subscribe('astra:automationState', listener),
+    onVoiceState: (listener) => subscribe('astra:voiceState', listener),
   }
   for (const [key, value] of Object.entries(api)) {
     if (key.startsWith('on') || key === 'browser') continue
@@ -2888,6 +3062,51 @@ async function setupAutomation(): Promise<void> {
   }
 }
 
+async function setupFeatureServices(): Promise<void> {
+  await store.load()
+  voiceInputService?.dispose()
+  voiceInputService = new VoiceInputService({ packaged: app.isPackaged })
+  voiceInputService.subscribe((state) => {
+    window?.webContents.send('astra:voiceState', state)
+  })
+  scheduledTaskService = new ScheduledTaskService({
+    store,
+    launcher: launchScheduledTask,
+    busyChecker: scheduledWorkspaceBusy,
+    callbacks: {
+      onRunChange: (run) => {
+        if (TERMINAL_SCHEDULED_STATUSES.has(run.status)) {
+          scheduledRunWaiters.get(run.id)?.()
+          scheduledRunWaiters.delete(run.id)
+          if (run.status === 'failed' || run.status === 'interrupted') {
+            void denyScheduledApprovals(run.id)
+          }
+        }
+        void broadcast()
+      },
+      onApprovalRequired: () => void broadcast(),
+      onError: (error) => console.error('Scheduled task error:', errorText(error)),
+    },
+  })
+}
+
+function requireScheduledTaskService(): ScheduledTaskService {
+  if (!scheduledTaskService) throw new Error('定时任务服务尚未就绪。')
+  return scheduledTaskService
+}
+
+async function cancelScheduledRun(runId: string): Promise<ScheduledTaskRun> {
+  const service = requireScheduledTaskService()
+  const run = service.listRuns().find((item) => item.id === runId)
+  if (!run) throw new Error('定时任务运行不存在。')
+  if (TERMINAL_SCHEDULED_STATUSES.has(run.status)) return run
+  const cancelled = await service.cancelRun(runId)
+  if (run.conversationId && activeTurns.has(run.conversationId)) {
+    await interruptConversation(run.conversationId).catch(() => undefined)
+  }
+  return cancelled
+}
+
 async function createWindow(): Promise<void> {
   window = new BrowserWindow({
     width: 1440,
@@ -2948,6 +3167,7 @@ if (!singleInstanceLock) {
       collaborationCli = ''
     })
     registerIpc()
+    await setupFeatureServices()
     await createWindow()
     notificationCenter.setPreferences((await store.load()).settings)
     notificationCenter.start()
@@ -2977,14 +3197,19 @@ if (!singleInstanceLock) {
     } catch (error) {
       auth = { signedIn: false, summary: errorText(error) }
     }
+    await scheduledTaskService?.start()
     await broadcast()
   }).catch((error) => {
+    console.error('Astra Desktop failed to start:', error)
     dialog.showErrorBox('Astra Desktop could not start', errorText(error))
     app.quit()
   })
 
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit()
+  })
+  powerMonitor.on('resume', () => {
+    void scheduledTaskService?.tick().catch((error) => console.error('Scheduled task catch-up failed:', errorText(error)))
   })
   app.on('before-quit', (event) => {
     if (closeGuard.handleClose(event)) return
@@ -2998,6 +3223,8 @@ if (!singleInstanceLock) {
     for (const current of workProcesses.values()) current.kill()
     workProcesses.clear()
     void automationBridge?.stop()
+    void scheduledTaskService?.stop()
+    voiceInputService?.dispose()
     notificationCenter.destroy()
   })
   app.on('activate', () => {

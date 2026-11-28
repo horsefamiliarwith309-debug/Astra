@@ -6,6 +6,11 @@ const api: DesktopApi = {
   requestDocumentsAccess: () => ipcRenderer.invoke('astra:requestDocumentsAccess'),
   openFileAccessSettings: () => ipcRenderer.invoke('astra:openFileAccessSettings'),
   dismissFileAccessGuide: () => ipcRenderer.invoke('astra:dismissFileAccessGuide'),
+  startVoiceInput: (locale) => ipcRenderer.invoke('astra:startVoiceInput', locale),
+  stopVoiceInput: () => ipcRenderer.invoke('astra:stopVoiceInput'),
+  cancelVoiceInput: () => ipcRenderer.invoke('astra:cancelVoiceInput'),
+  getVoiceInputState: () => ipcRenderer.invoke('astra:getVoiceInputState'),
+  openVoicePrivacySettings: (section) => ipcRenderer.invoke('astra:openVoicePrivacySettings', section),
   chooseWorkspace: () => ipcRenderer.invoke('astra:chooseWorkspace'),
   addWorkspace: (path) => ipcRenderer.invoke('astra:addWorkspace', path),
   createWorkspace: (name) => ipcRenderer.invoke('astra:createWorkspace', name),
@@ -31,6 +36,12 @@ const api: DesktopApi = {
   startWork: (input) => ipcRenderer.invoke('astra:startWork', input),
   refreshWork: (id) => ipcRenderer.invoke('astra:refreshWork', id),
   continueWork: (input) => ipcRenderer.invoke('astra:continueWork', input),
+  createScheduledTask: (input) => ipcRenderer.invoke('astra:createScheduledTask', input),
+  updateScheduledTask: (id, patch) => ipcRenderer.invoke('astra:updateScheduledTask', id, patch),
+  setScheduledTaskEnabled: (id, enabled) => ipcRenderer.invoke('astra:setScheduledTaskEnabled', id, enabled),
+  deleteScheduledTask: (id) => ipcRenderer.invoke('astra:deleteScheduledTask', id),
+  runScheduledTaskNow: (id) => ipcRenderer.invoke('astra:runScheduledTaskNow', id),
+  cancelScheduledRun: (runId) => ipcRenderer.invoke('astra:cancelScheduledRun', runId),
   listWorkspaceMemories: (workspaceId) => ipcRenderer.invoke('astra:listWorkspaceMemories', workspaceId),
   createWorkspaceMemory: (workspaceId, kind, content) => ipcRenderer.invoke('astra:createWorkspaceMemory', workspaceId, kind, content),
   updateWorkspaceMemory: (id, patch) => ipcRenderer.invoke('astra:updateWorkspaceMemory', id, patch),
@@ -104,6 +115,7 @@ const api: DesktopApi = {
   onSnapshot: (listener) => subscribe('astra:snapshot', listener),
   onBrowserState: (listener) => subscribe('astra:browserState', listener),
   onAutomationState: (listener) => subscribe('astra:automationState', listener),
+  onVoiceState: (listener) => subscribe('astra:voiceState', listener),
 }
 
 function subscribe<T>(channel: string, listener: (value: T) => void): () => void {

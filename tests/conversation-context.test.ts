@@ -124,6 +124,22 @@ describe('empty conversation reuse', () => {
     expect(findEmptyConversation([archived], 'workspace', 'archived', new Set())).toBeUndefined()
   })
 
+  it('does not reuse or remove an empty scheduled conversation before its turn starts', () => {
+    const scheduled = {
+      ...conversation([]),
+      id: 'scheduled-run',
+      source: 'astra' as const,
+      scheduledTaskId: 'task',
+      scheduledRunId: 'scheduled-run',
+    }
+    expect(findEmptyConversation([scheduled], 'workspace', scheduled.id, new Set())).toBeUndefined()
+    const result = normalizeEmptyConversations([scheduled], {
+      model: 'test', permissionMode: 'prompt', activeWorkspaceId: 'workspace', activeConversationId: scheduled.id,
+    }, new Set())
+    expect(result.conversations).toEqual([scheduled])
+    expect(result.removed).toBe(0)
+  })
+
   it('keeps one empty native conversation per workspace and removes empty imports', () => {
     const active = { ...conversation([]), id: 'active', source: 'astra' as const }
     const duplicate = { ...conversation([]), id: 'duplicate', source: 'astra' as const }
