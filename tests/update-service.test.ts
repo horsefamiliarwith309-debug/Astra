@@ -14,7 +14,6 @@ class FakeUpdater extends EventEmitter implements UpdateUpdater {
   downloadError: Error | null = null
   checkCalls = 0
   downloadCalls = 0
-  installCalls = 0
 
   setFeedURL(options: { provider: 'generic'; url: string }): void { this.feedUrls.push(options) }
   async checkForUpdates(): Promise<UpdateCheckResult | null> {
@@ -25,13 +24,19 @@ class FakeUpdater extends EventEmitter implements UpdateUpdater {
   async downloadUpdate(): Promise<Array<string>> {
     this.downloadCalls += 1
     if (this.downloadError) throw this.downloadError
-    return ['/tmp/update.dmg']
+    return ['/tmp/update.zip']
   }
-  quitAndInstall(): void { this.installCalls += 1 }
 }
 
 function info(version = '0.1.1'): UpdateInfo {
-  return { version, files: [], path: '', sha512: '', releaseDate: new Date(0).toISOString(), releaseNotes: '更新说明' } as UpdateInfo
+  return {
+    version,
+    files: [{ url: 'Astra Desktop-0.1.1-arm64-mac.zip', sha512: 'expected-checksum' }],
+    path: 'Astra Desktop-0.1.1-arm64-mac.zip',
+    sha512: 'expected-checksum',
+    releaseDate: new Date(0).toISOString(),
+    releaseNotes: '更新说明',
+  } as UpdateInfo
 }
 
 function result(available = true): UpdateCheckResult {
@@ -116,10 +121,11 @@ describe('UpdateService', () => {
     const downloading = instance.download()
     updater.emit('download-progress', { percent: 42, bytesPerSecond: 1024, transferred: 42, total: 100 })
     expect(instance.snapshot()).toMatchObject({ phase: 'downloading', progress: { percent: 42, transferred: 42, total: 100 } })
-    updater.emit('update-downloaded', { ...info(), downloadedFile: '/tmp/update.dmg' } as UpdateDownloadedEvent)
+    updater.emit('update-downloaded', { ...info(), downloadedFile: '/tmp/update.zip' } as UpdateDownloadedEvent)
     expect(await downloading).toMatchObject({ phase: 'downloaded', canInstall: true })
-    expect(() => instance.install()).not.toThrow()
-    expect(updater.installCalls).toBe(1)
+    expect(instance.installation()).toEqual({ file: '/tmp/update.zip', sha512: 'expected-checksum', version: '0.1.1' })
+    instance.markInstalling()
+    expect(instance.installation()).toBeNull()
     expect(instance.snapshot().phase).toBe('installing')
   })
 

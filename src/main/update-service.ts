@@ -10,7 +10,6 @@ export interface UpdateUpdater extends EventEmitter {
   setFeedURL(options: { provider: 'generic'; url: string }): void
   checkForUpdates(): Promise<UpdateCheckResult | null>
   downloadUpdate(): Promise<Array<string>>
-  quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean): void
 }
 
 interface UpdateServiceOptions {
@@ -58,6 +57,8 @@ export class UpdateService {
   private readonly listeners = new Set<(state: UpdateSnapshot) => void>()
   private checkPromise: Promise<UpdateSnapshot> | null = null
   private downloadPromise: Promise<UpdateSnapshot> | null = null
+  private downloadedFile = ''
+  private downloadedSha512 = ''
   private feedUrl = ''
   private state: UpdateSnapshot
 
@@ -90,13 +91,17 @@ export class UpdateService {
       },
       error: undefined,
     }))
-    this.options.updater.on('update-downloaded', (info: UpdateDownloadedEvent) => this.patch({
-      phase: 'downloaded',
-      availableVersion: info.version,
-      releaseNotes: releaseNotesText(info.releaseNotes) || this.state.releaseNotes,
-      progress: undefined,
-      error: undefined,
-    }))
+    this.options.updater.on('update-downloaded', (info: UpdateDownloadedEvent) => {
+      this.downloadedFile = info.downloadedFile || ''
+      this.downloadedSha512 = info.sha512 || ''
+      this.patch({
+        phase: 'downloaded',
+        availableVersion: info.version,
+        releaseNotes: releaseNotesText(info.releaseNotes) || this.state.releaseNotes,
+        progress: undefined,
+        error: undefined,
+      })
+    })
     this.options.updater.on('error', (error: Error) => this.patch({ phase: 'error', error: errorMessage(error) }))
   }
 
@@ -116,6 +121,8 @@ export class UpdateService {
       this.feedUrl = feedUrl
       if (feedUrl) this.options.updater.setFeedURL({ provider: 'generic', url: feedUrl })
     }
+    this.downloadedFile = ''
+    this.downloadedSha512 = ''
     this.state = this.baseState()
     this.emit()
     return this.snapshot()
@@ -187,10 +194,16 @@ export class UpdateService {
     return this.downloadPromise
   }
 
-  install(): void {
-    if (this.state.phase !== 'downloaded') throw new Error('更新尚未下载完成。')
+  installation(): { file: string; sha512: string; version: string } | null {
+    if (this.state.phase !== 'downloaded' || !this.downloadedFile || !this.downloadedSha512 || !this.state.availableVersion) {
+      return null
+    }
+    return { file: this.downloadedFile, sha512: this.downloadedSha512, version: this.state.availableVersion }
+  }
+
+  markInstalling(): void {
+    if (this.state.phase !== 'downloaded' || !this.installation()) throw new Error('更新尚未下载完成。')
     this.patch({ phase: 'installing', error: undefined })
-    this.options.updater.quitAndInstall(false, true)
   }
 
   dispose(): void {

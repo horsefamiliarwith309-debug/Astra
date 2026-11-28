@@ -65,7 +65,7 @@ export function UpdateSettings({ value, feedUrl, onSaveFeedUrl, onCheck, onDownl
       <Popconfirm
         trigger="click"
         title="安装更新并重启？"
-        description="Astra Desktop 将关闭并安装已下载的版本，未发送的输入会保留。"
+        description="Astra Desktop 将关闭并安装已下载的版本；请先处理未发送的输入。"
         okText="安装并重启"
         cancelText="取消"
         onConfirm={() => void run('install', onInstall)}

@@ -2638,14 +2638,23 @@ function registerIpc(): void {
     installUpdate: async () => {
       if (runningTaskCount() > 0) throw new Error('请等待当前任务完成后再安装更新。')
       const service = requireUpdateService()
-      if (service.snapshot().phase !== 'downloaded') throw new Error('更新尚未下载完成。')
+      const installation = service.installation()
+      if (!installation) throw new Error('更新尚未下载完成。')
       const mainDirectory = path.dirname(fileURLToPath(import.meta.url))
       const helperPath = process.resourcesPath
         ? path.join(process.resourcesPath, 'app.asar.unpacked', 'out', 'main', 'update-restart.mjs')
         : path.join(mainDirectory, 'update-restart.mjs')
       await access(helperPath)
       const appPath = path.dirname(path.dirname(path.dirname(process.execPath)))
-      const restart = spawn(process.execPath, [helperPath, appPath, String(process.pid), app.getVersion(), ...process.argv.slice(1)], {
+      const restart = spawn(process.execPath, [
+        helperPath,
+        appPath,
+        String(process.pid),
+        installation.version,
+        installation.file,
+        installation.sha512,
+        ...process.argv.slice(1),
+      ], {
         detached: true,
         stdio: 'ignore',
         env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
@@ -2655,7 +2664,8 @@ function registerIpc(): void {
         restart.once('error', reject)
       })
       restart.unref()
-      service.install()
+      service.markInstalling()
+      app.quit()
     },
     chooseWorkspace: async () => {
       const result = await dialog.showOpenDialog(window!, {

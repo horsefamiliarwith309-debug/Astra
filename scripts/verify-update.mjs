@@ -1,6 +1,6 @@
-import { execFile, spawn } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { createReadStream } from 'node:fs'
-import { mkdir, realpath, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, realpath, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
@@ -47,7 +47,16 @@ async function freePort() {
 async function appPids() {
   try {
     const { stdout } = await execute('pgrep', ['-f', installedProcessPattern(appPath)])
-    return stdout.trim().split(/\r?\n/).filter(Boolean).map(Number)
+    const pids = stdout.trim().split(/\r?\n/).filter(Boolean).map(Number)
+    const commands = await Promise.all(pids.map(async (pid) => {
+      try {
+        const { stdout: command } = await execute('ps', ['-p', String(pid), '-o', 'command='])
+        return command
+      } catch {
+        return ''
+      }
+    }))
+    return pids.filter((_pid, index) => !commands[index].includes('update-restart.mjs'))
   } catch {
     return []
   }
@@ -189,6 +198,15 @@ async function quitAcceptanceApp() {
   }
 }
 
+async function waitForInstallerCleanup() {
+  for (let attempt = 0; attempt < 480; attempt++) {
+    const entries = await readdir(path.dirname(appPath))
+    if (!entries.some((entry) => entry.startsWith('.astra-desktop-update-') || entry.startsWith('Astra Desktop.app.backup-'))) return
+    await delay(250)
+  }
+  throw new Error('更新安装器未清理临时目录或旧版本备份。')
+}
+
 try {
   if ((await appPids()).length > 0) throw new Error('验收应用已有实例在运行，已停止以避免覆盖。')
   await execute('open', ['-n', '-a', appPath,
@@ -264,6 +282,7 @@ try {
   await client.waitFor('Boolean(document.querySelector(".update-settings"))', '升级后设置页更新区域未加载。')
   await client.evaluate('document.querySelector(".update-settings").scrollIntoView({ block: "center" })')
   await client.screenshot('update-restarted-1440', 1440, 900)
+  await waitForInstallerCleanup()
 
   await quitAcceptanceApp()
   await execute('open', ['-n', '-a', appPath,
@@ -290,6 +309,7 @@ try {
     retrySucceeded: update.phase === 'downloaded',
     observedDownloadProgress: true,
     installConfirmationCanceled: true,
+    installerCleanupVerified: true,
     restartPreservedLaunchArgs: true,
     unconfiguredStateVerified: true,
     requests,
