@@ -4,6 +4,7 @@ import path from 'node:path'
 import type { CodexImportSummary, CollaborationTask, Conversation, DesktopSnapshot, PermissionMode, Workspace } from '@shared/types'
 import { VISIBLE_PERMISSION_MODES } from '@shared/types'
 import { DEFAULT_APPEARANCE, normalizeAppearance } from '@shared/appearance'
+import { DEFAULT_NOTIFICATION_PREFERENCES, normalizeNotificationPreferences } from '@shared/notifications'
 import { applyWorkspacePolicy, workspaceDefinition } from './workspace-policy'
 
 interface Store {
@@ -77,6 +78,7 @@ export class DesktopStore {
           model: 'deepseek-v4.1-flash',
           permissionMode: 'prompt',
           ...DEFAULT_APPEARANCE,
+          ...DEFAULT_NOTIFICATION_PREFERENCES,
           activeWorkspaceId: workspace.id,
           activeConversationId: null,
         },
@@ -87,6 +89,7 @@ export class DesktopStore {
       this.data.settings.permissionMode = permissionMode === 'accept_edits' ? 'auto' : 'prompt'
     }
     Object.assign(this.data.settings, normalizeAppearance(this.data.settings))
+    Object.assign(this.data.settings, normalizeNotificationPreferences(this.data.settings))
     if (this.data.restrictWorkspaces) {
       const policy = applyWorkspacePolicy(this.data)
       if (policy.changed) {

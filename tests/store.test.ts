@@ -39,6 +39,8 @@ describe('DesktopStore conversation metadata', () => {
     expect((await store.load()).fileAccessGuideCompleted).toBe(true)
     expect((await store.load()).settings.themePreset).toBe('terracotta')
     expect((await store.load()).settings.themeMode).toBe('light')
+    expect((await store.load()).settings.notificationsEnabled).toBe(true)
+    expect((await store.load()).settings.notificationDoNotDisturb).toBe(false)
   })
 
   it('persists appearance preferences across restarts', async () => {
@@ -51,6 +53,18 @@ describe('DesktopStore conversation metadata', () => {
     const reloaded = new DesktopStore()
     expect((await reloaded.load()).settings.themePreset).toBe('ocean')
     expect((await reloaded.load()).settings.themeMode).toBe('dark')
+  })
+
+  it('persists notification preferences across restarts', async () => {
+    const store = new DesktopStore()
+    const data = await store.load()
+    data.settings.notificationsEnabled = false
+    data.settings.notificationDoNotDisturb = true
+    await store.save()
+
+    const reloaded = new DesktopStore()
+    expect((await reloaded.load()).settings.notificationsEnabled).toBe(false)
+    expect((await reloaded.load()).settings.notificationDoNotDisturb).toBe(true)
   })
 
   it('starts fresh installs outside Documents and shows the file access guide', async () => {

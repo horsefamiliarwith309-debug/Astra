@@ -10,7 +10,7 @@ interface Props {
 
 export function ApprovalCard({ approval, busy, onRespond }: Props) {
   return (
-    <section className="approval-card" aria-label="工具执行审批">
+    <section className="approval-card" aria-label="工具执行审批" id={`approval-${approval.id}`} data-approval-id={approval.id}>
       <div className="approval-heading">
         <SafetyCertificateOutlined />
         <strong>Astra 请求使用工具</strong>

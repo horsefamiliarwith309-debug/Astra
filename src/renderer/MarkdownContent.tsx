@@ -1,9 +1,17 @@
-import { useEffect, useState } from 'react'
-import { Dropdown, type MenuProps } from 'antd'
+import { Children, isValidElement, useEffect, useState, type ReactNode } from 'react'
+import { Dropdown, Image, type MenuProps } from 'antd'
 import { CopyOutlined, DownloadOutlined, FileTextOutlined, FolderOpenOutlined, GlobalOutlined, LinkOutlined } from '@ant-design/icons'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { canCopyDocumentContent, isExternalLink, resolveDocumentPath, type LinkAction, type LinkActionContext } from './links'
+import { CodeBlock } from './CodeBlock'
+
+function textContent(node: ReactNode): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(textContent).join('')
+  if (isValidElement<{ children?: ReactNode }>(node)) return textContent(node.props.children)
+  return ''
+}
 
 export function MarkdownContent({
   content,
@@ -42,6 +50,22 @@ export function MarkdownContent({
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{
+          pre: ({ children }) => {
+            const child = Children.toArray(children)[0]
+            if (!isValidElement<{ className?: string; children?: ReactNode }>(child)) return <pre>{children}</pre>
+            const language = /language-([\w-]+)/.exec(child.props.className || '')?.[1] || ''
+            return <CodeBlock code={textContent(child.props.children).replace(/\n$/, '')} language={language} />
+          },
+          p: ({ children }) => {
+            const content = Children.toArray(children)
+            if (content.length === 1 && isValidElement(content[0]) && content[0].type === 'img') {
+              return <div className="markdown-image-paragraph">{children}</div>
+            }
+            return <p>{children}</p>
+          },
+          img: ({ src, alt }) => typeof src === 'string' ? (
+            <Image rootClassName="markdown-image" src={src} alt={alt || '消息图片'} preview={{ destroyOnClose: true }} />
+          ) : null,
           a: ({ href, children, node }) => {
             if (!href || !onLinkAction) {
               return <a href={href} onClick={(event) => {

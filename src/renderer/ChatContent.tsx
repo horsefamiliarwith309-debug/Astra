@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { App as AntApp, Button, Tooltip } from 'antd'
+import { App as AntApp, Button, Image, Tooltip } from 'antd'
 import {
   BranchesOutlined,
   BulbOutlined,
@@ -29,6 +29,7 @@ import { TaskCheckpointCard } from './TaskCheckpointCard'
 import type { ChatMessage, Conversation, RunStep, SubagentStatus, TaskCheckpoint } from '@shared/types'
 import { formatFileSize } from '@shared/files'
 import type { LinkAction, LinkActionContext } from './links'
+import { groupConsecutiveToolSteps } from './run-step-groups'
 
 function ToolRow({ name, description, status, durationMs }: ChatMessage['tools'][number]) {
   const [expanded, setExpanded] = useState(false)
@@ -49,6 +50,30 @@ function ToolRow({ name, description, status, durationMs }: ChatMessage['tools']
           {description && <div>说明：{description}</div>}
         </div>
       )}
+    </div>
+  )
+}
+
+function ToolList({ tools, streaming }: { tools: ChatMessage['tools']; streaming: boolean }) {
+  const [expanded, setExpanded] = useState(streaming)
+  const wasStreaming = useRef(streaming)
+  useEffect(() => {
+    if (wasStreaming.current === streaming) return
+    wasStreaming.current = streaming
+    setExpanded(streaming)
+  }, [streaming])
+  if (tools.length === 1) return <div className="tool-list">{tools.map((tool) => <ToolRow key={tool.id} {...tool} />)}</div>
+  const running = tools.filter((tool) => tool.status === 'running').length
+  const failed = tools.filter((tool) => tool.status === 'failed').length
+  return (
+    <div className="tool-list tool-group">
+      <button className="tool-group-header" type="button" onClick={() => setExpanded((current) => !current)} aria-expanded={expanded}>
+        {expanded ? <DownOutlined /> : <RightOutlined />}
+        {running > 0 ? <LoadingOutlined spin /> : failed > 0 ? <CloseCircleFilled className="run-steps-failed" /> : <CheckCircleFilled className="run-steps-done" />}
+        <strong>{tools.length} 次连续工具调用</strong>
+        <span>{tools.length - running - failed}/{tools.length}</span>
+      </button>
+      {expanded && <div className="tool-group-body">{tools.map((tool) => <ToolRow key={tool.id} {...tool} />)}</div>}
     </div>
   )
 }
@@ -231,12 +256,18 @@ function RunSteps({
   baseDirectory?: string
   onLinkAction?: (action: LinkAction, context: LinkActionContext) => void
 }) {
-  const [expanded, setExpanded] = useState(true)
+  const [expanded, setExpanded] = useState(streaming)
+  const wasStreaming = useRef(streaming)
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (!streaming) return
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(timer)
+  }, [streaming])
+  useEffect(() => {
+    if (wasStreaming.current === streaming) return
+    wasStreaming.current = streaming
+    setExpanded(streaming)
   }, [streaming])
   if (steps.length === 0) return null
   const completed = steps.filter((step) => step.status === 'completed').length
@@ -257,7 +288,9 @@ function RunSteps({
       </button>
       {expanded && (
         <div className="run-steps-body">
-          {steps.map((step) => {
+          {groupConsecutiveToolSteps(steps).map((entry) => {
+            if (entry.type === 'group') return <ToolStepGroup key={entry.id} steps={entry.steps} />
+            const step = entry.step
             if (step.kind === 'subagent') {
               const tone = subagentOrder++ % 8
               return (
@@ -291,6 +324,39 @@ function RunSteps({
           {editedFiles > 0 && <span>{editedFiles} 个文件已修改</span>}
         </div>
       )}
+    </div>
+  )
+}
+
+function ToolStepGroup({ steps }: { steps: RunStep[] }) {
+  const running = steps.some((step) => step.status === 'running')
+  const failed = steps.filter((step) => step.status === 'failed').length
+  const completed = steps.filter((step) => step.status === 'completed').length
+  const [expanded, setExpanded] = useState(running)
+  const wasRunning = useRef(running)
+  useEffect(() => {
+    if (wasRunning.current === running) return
+    wasRunning.current = running
+    setExpanded(running)
+  }, [running])
+  return (
+    <div className="run-tool-group">
+      <button className="run-tool-group-header" type="button" onClick={() => setExpanded((current) => !current)} aria-expanded={expanded}>
+        <span>{expanded ? <DownOutlined /> : <RightOutlined />}</span>
+        {running ? <LoadingOutlined spin /> : failed > 0 ? <CloseCircleFilled className="run-steps-failed" /> : <CheckCircleFilled className="run-steps-done" />}
+        <strong>{steps.length} 次连续工具调用</strong>
+        <span className="run-tool-group-latest">{steps.at(-1)?.title}</span>
+        <span>{completed}/{steps.length}</span>
+      </button>
+      {expanded && <div className="run-tool-group-body">{steps.map((step) => (
+        <div className={`run-step run-step-${step.status}`} key={step.id}>
+          <StepIcon step={step} />
+          <div className="run-step-copy">
+            <div className="run-step-title">{step.title}{step.durationMs !== undefined && step.status !== 'running' && <span>{formatDuration(step.durationMs)}</span>}</div>
+            {step.detail && <div className="run-step-detail" title={step.detail}>{step.detail}</div>}
+          </div>
+        </div>
+      ))}</div>}
     </div>
   )
 }
@@ -387,19 +453,19 @@ export function MessageView({
   const { message: antMessage } = AntApp.useApp()
   if (message.role === 'system') {
     return (
-      <div className={`system-message system-${message.status || 'info'}`} role="status">
+      <div className={`system-message system-${message.status || 'info'}`} role="status" id={`message-${message.id}`} data-message-id={message.id}>
         {message.text}
       </div>
     )
   }
   if (message.role === 'user') {
     return (
-      <article className="user-message">
+      <article className="user-message" id={`message-${message.id}`} data-message-id={message.id}>
         <div className="user-message-content">
           {message.attachments && message.attachments.length > 0 && (
             <div className="message-attachments" aria-label="消息附件">
               {message.attachments.map((attachment) => attachment.url && (attachment.kind === 'image' || !attachment.kind) ? (
-                <img key={attachment.id} src={attachment.url} alt={attachment.name} loading="lazy" />
+                <Image key={attachment.id} rootClassName="message-image-preview" src={attachment.url} alt={attachment.name} preview={{ destroyOnClose: true }} />
               ) : (
                 <div className="message-file" key={attachment.id}>
                   <FileTextOutlined />
@@ -418,16 +484,14 @@ export function MessageView({
     )
   }
   return (
-    <article className="assistant-message">
+    <article className="assistant-message" id={`message-${message.id}`} data-message-id={message.id}>
       <div className="assistant-avatar"><AstraMark size={19} /></div>
       <div className="assistant-body">
         <div className="assistant-name">{agentName || 'Astra'}</div>
         {message.steps && message.steps.length > 0 ? (
           <RunSteps steps={message.steps} streaming={message.status === 'streaming'} subagents={subagents} onOpenLink={onOpenLink} baseDirectory={baseDirectory} onLinkAction={onLinkAction} />
         ) : message.tools.length > 0 && (
-          <div className="tool-list">
-            {message.tools.map((tool) => <ToolRow key={tool.id} {...tool} />)}
-          </div>
+          <ToolList tools={message.tools} streaming={message.status === 'streaming'} />
         )}
         {message.changes && <ChangeSummaryCard conversationId={conversationId} changeSet={message.changes} onChanged={onChanged} />}
         {Boolean(checkpoints?.length) && (

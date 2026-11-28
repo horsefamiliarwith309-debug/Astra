@@ -51,6 +51,7 @@ import { WorkspaceMemoryStore } from './workspace-memory'
 import { buildWorkspaceBriefing, conversationReference, readProjectKnowledge, shouldSeedWorkspaceContext, workspaceContinuationPrompt } from './workspace-briefing'
 import { collaborationContinuationPrompt, collaborationInstructionPrompt, collaborationInstructions, conversationListItem, conversationReadout, ConversationCollaborationServer, ensureCollaborationCli, referencedConversationsPrompt, validateCollaborationDispatch, type CollaborationRequest } from './conversation-collaboration'
 import { buildInfo } from './build-info'
+import { DesktopNotificationCenter } from './notification-center'
 import { captureWorkspaceTree, createWorkspaceChangeSet, readWorkspaceChangeSetPatch, undoWorkspaceChangeSet, type WorkspaceTreeSnapshot } from './change-set'
 import { appendConversationCheckpoint, checkpointContinuationPrompt, checkpointHistory, isLatestConversationCheckpoint, readTaskCheckpointMessage, removeTaskCheckpointData, restoreWorkspaceCheckpoint, retainTaskCheckpointTrees, saveTaskCheckpointMessage } from './task-checkpoints'
 import { isThemeMode, isThemePreset } from '@shared/appearance'
@@ -73,6 +74,7 @@ import type {
   FileAttachmentInput,
   FileAccessSnapshot,
   ModelInfo,
+  NotificationTarget,
   TaskCheckpoint,
   ToolCall,
   Workspace,
@@ -143,6 +145,13 @@ const closeGuard = new AppCloseGuard({
   reportPauseError: (error) => {
     dialog.showErrorBox('无法暂停并退出', `${errorText(error)}\n\nAstra Desktop 将保持打开，请稍后重试。`)
   },
+})
+
+const notificationCenter = new DesktopNotificationCenter({
+  onNavigate: revealNotification,
+  onChange: () => void broadcast(),
+  onActivate: () => void activateMainWindow(),
+  onToggleDoNotDisturb: toggleNotificationDoNotDisturb,
 })
 
 function capabilityEventStore(): CapabilityEventStore {
@@ -319,6 +328,7 @@ async function snapshot(): Promise<DesktopSnapshot> {
     subagents: data.subagents,
     runningConversationIds: [...new Set([...activeTurns.keys(), ...startingTurns.keys()])],
     approvals: [...approvals.values()].map(({ approval }) => approval),
+    notifications: notificationCenter.snapshot(),
     automation: currentAutomationState(),
     codexImport: data.codexImport || null,
     fileAccess: currentFileAccess(data.fileAccessGuideCompleted),
@@ -635,8 +645,28 @@ function runningTool(conversation: Conversation, name: string): ToolCall | undef
 
 function clearApprovals(conversationId: string): void {
   for (const [id, entry] of approvals) {
-    if (entry.approval.conversationId === conversationId) approvals.delete(id)
+    if (entry.approval.conversationId === conversationId) {
+      approvals.delete(id)
+      notificationCenter.dismiss(`approval:${id}`)
+    }
   }
+}
+
+function notifyTurnResult(
+  conversation: Conversation,
+  message: ChatMessage | undefined,
+  status: 'completed' | 'failed' | 'interrupted',
+  collaborationTaskId?: string,
+): void {
+  if (collaborationTaskId || status === 'interrupted') return
+  notificationCenter.notify({
+    id: `turn:${conversation.id}:${message?.id || status}:${status}`,
+    kind: status === 'completed' ? 'completed' : 'failed',
+    title: conversation.title,
+    body: status === 'completed' ? '任务已完成，点击查看回答。' : '任务失败，点击查看详情。',
+    conversationId: conversation.id,
+    messageId: message?.id,
+  }, store.getCurrent().settings)
 }
 
 async function createSubagentConversation(
@@ -864,11 +894,20 @@ async function handleNotification(conversationId: string, current: AstraProcess,
     const approval: Approval = { ...request, conversationId }
     approvals.set(approval.id, { approval, process: current })
     window?.webContents.send('astra:approval', approval)
+    notificationCenter.notify({
+      id: `approval:${approval.id}`,
+      kind: 'approval',
+      title: conversation.title,
+      body: `需要审批：${approval.header || approval.tool}`.slice(0, 160),
+      conversationId,
+      approvalId: approval.id,
+    }, store.getCurrent().settings)
   } else if (method === 'turn/completed') {
     const status = String(params.status || 'failed')
     const interrupted = isIntentionalInterruption(status, interruptedTurns.has(conversationId))
     const wasRecovering = recoveringTurns.has(conversationId)
     const message = [...conversation.messages].reverse().find((item) => item.role === 'assistant')
+    let outcomeMessage = message
     if (message) {
       if (status === 'completed') message.status = 'completed'
       else if (interrupted) message.status = 'interrupted'
@@ -877,7 +916,7 @@ async function handleNotification(conversationId: string, current: AstraProcess,
     }
     if (status !== 'completed') {
       const detail = params.error as { message?: string } | undefined
-      conversation.messages.push({
+      outcomeMessage = {
         id: crypto.randomUUID(),
         role: 'system',
         text: wasRecovering
@@ -890,7 +929,8 @@ async function handleNotification(conversationId: string, current: AstraProcess,
         createdAt: now,
         status: interrupted ? 'interrupted' : 'failed',
         tools: [],
-      })
+      }
+      conversation.messages.push(outcomeMessage)
     }
     const collaborationError = status === 'completed'
       ? undefined
@@ -901,6 +941,7 @@ async function handleNotification(conversationId: string, current: AstraProcess,
       message?.text,
       collaborationError,
     )
+    notifyTurnResult(conversation, outcomeMessage, status === 'completed' ? 'completed' : interrupted ? 'interrupted' : 'failed', active?.collaborationTaskId)
     if (store.getCurrent().settings.activeConversationId !== conversationId) conversation.unread = true
     if (store.getCurrent().subagents.some((item) => item.parentId === conversationId)) {
       await syncConversationSubagents(conversationId).catch(() => failRunningSubagents(conversationId, '无法读取子智能体最终状态。'))
@@ -970,19 +1011,21 @@ async function failTurn(conversationId: string, text: string, assistantMessageId
     : undefined
   const streaming = message?.status === 'streaming'
   if (!active && !streaming) return
+  let outcomeMessage = message
   if (conversation && message && streaming) {
     message.status = interrupted ? 'interrupted' : 'failed'
     completeRunningSteps(messageSteps(message), 'failed', new Date().toISOString())
   }
   if (conversation) {
-    conversation.messages.push({
+    outcomeMessage = {
       id: crypto.randomUUID(),
       role: 'system',
       text: interrupted ? 'Task stopped.' : text,
       createdAt: new Date().toISOString(),
       status: interrupted ? 'interrupted' : 'failed',
       tools: [],
-    })
+    }
+    conversation.messages.push(outcomeMessage)
     conversation.updatedAt = new Date().toISOString()
     if (message?.status === 'streaming') await attachWorkspaceChangeSet(conversation, message, changeBaseline)
     await finalizeTurnCheckpoint(conversation, active, interrupted ? 'interrupted' : 'failed', message)
@@ -990,6 +1033,7 @@ async function failTurn(conversationId: string, text: string, assistantMessageId
     await store.save()
   }
   await finishCollaborationTask(active?.collaborationTaskId, interrupted ? 'interrupted' : 'failed', undefined, text)
+  if (conversation) notifyTurnResult(conversation, outcomeMessage, interrupted ? 'interrupted' : 'failed', active?.collaborationTaskId)
   setRunning()
   void broadcast()
 }
@@ -1205,8 +1249,9 @@ async function finishCollaborationTask(
   task.error = error?.slice(0, 1_000)
   const origin = data.conversations.find((item) => item.id === task.originConversationId)
   const target = data.conversations.find((item) => item.id === task.targetConversationId)
+  let receipt: ChatMessage | undefined
   if (origin) {
-    origin.messages.push({
+    receipt = {
       id: crypto.randomUUID(),
       role: 'system',
       text: [
@@ -1218,12 +1263,24 @@ async function finishCollaborationTask(
       status: status === 'failed' ? 'failed' : status === 'interrupted' ? 'interrupted' : 'completed',
       tools: [],
       collaborationTaskId: task.id,
-    })
+    }
+    origin.messages.push(receipt)
     origin.updatedAt = now
     if (data.settings.activeConversationId !== origin.id) origin.unread = true
     await persistConversationSnapshot(origin)
   }
   await store.save()
+  if (origin && receipt) {
+    const statusLabel = status === 'completed' ? '已完成' : status === 'interrupted' ? '已停止' : '失败'
+    notificationCenter.notify({
+      id: `collaboration:${task.id}`,
+      kind: 'collaboration',
+      title: origin.title,
+      body: `协作任务已返回：${target?.title || '目标对话'} · ${statusLabel}`.slice(0, 160),
+      conversationId: origin.id,
+      messageId: receipt.id,
+    }, data.settings)
+  }
   await broadcast()
 }
 
@@ -1879,6 +1936,7 @@ async function deleteConversations(ids: string[]): Promise<void> {
     hydratedCodexConversations.delete(id)
     hydratedAstraConversations.delete(id)
     clearApprovals(id)
+    notificationCenter.markConversationRead(id)
   }
   if (idSet.has(data.settings.activeConversationId || '')) {
     data.settings.activeConversationId = data.conversations.find((conversation) => (
@@ -2142,6 +2200,35 @@ async function getCapabilityCenter(): Promise<CapabilityCenterSnapshot> {
   return readCapabilityCenter(executable, activeWorkspace().path, [...data.conversations, ...data.subagents], operationLogs, codexImportRoot())
 }
 
+async function activateMainWindow(): Promise<void> {
+  if (!window || window.isDestroyed()) await createWindow()
+  if (!window) return
+  if (window.isMinimized()) window.restore()
+  window.show()
+  window.focus()
+}
+
+async function revealNotification(target: NotificationTarget): Promise<void> {
+  const data = await store.load()
+  const conversation = data.conversations.find((item) => item.id === target.conversationId)
+  if (!conversation) throw new Error('通知对应的会话已不存在。')
+  data.settings.activeWorkspaceId = conversation.workspaceId
+  data.settings.activeConversationId = conversation.id
+  conversation.unread = false
+  await store.save()
+  await activateMainWindow()
+  await broadcast()
+  window?.webContents.send('astra:notificationNavigate', target)
+}
+
+async function toggleNotificationDoNotDisturb(): Promise<void> {
+  const data = await store.load()
+  data.settings.notificationDoNotDisturb = data.settings.notificationDoNotDisturb !== true
+  notificationCenter.setPreferences(data.settings)
+  await store.save()
+  await broadcast()
+}
+
 function registerIpc(): void {
   const browser = () => {
     if (!browserManager) throw new Error('桌面窗口尚未就绪。')
@@ -2376,7 +2463,10 @@ function registerIpc(): void {
       data.settings.activeWorkspaceId = id
       const active = data.conversations.find((item) => item.workspaceId === id && !item.archivedAt)
       data.settings.activeConversationId = active?.id || null
-      if (active) active.unread = false
+      if (active) {
+        active.unread = false
+        notificationCenter.markConversationRead(active.id)
+      }
       await store.save()
       await broadcast()
     },
@@ -2385,11 +2475,14 @@ function registerIpc(): void {
       if (input.reasoningEffort !== undefined && typeof input.reasoningEffort !== 'string') throw new Error('推理强度无效。')
       if (input.themePreset !== undefined && !isThemePreset(input.themePreset)) throw new Error('界面主题无效。')
       if (input.themeMode !== undefined && !isThemeMode(input.themeMode)) throw new Error('主题模式无效。')
+      if (input.notificationsEnabled !== undefined && typeof input.notificationsEnabled !== 'boolean') throw new Error('通知设置无效。')
+      if (input.notificationDoNotDisturb !== undefined && typeof input.notificationDoNotDisturb !== 'boolean') throw new Error('免打扰设置无效。')
       const selectedModel = models.find((model) => model.name === (input.model || data.settings.model))
       if (input.reasoningEffort && !selectedModel?.reasoningEfforts.includes(input.reasoningEffort)) {
         throw new Error('当前模型未声明这个推理强度，已保持模型默认设置。')
       }
       data.settings = { ...data.settings, ...input }
+      notificationCenter.setPreferences(data.settings)
       const conversation = activeConversation()
       if (conversation && (conversation.source !== 'codex' || conversation.runtimeId) && input.model) {
         conversation.model = input.model
@@ -2436,9 +2529,12 @@ function registerIpc(): void {
       data.settings.activeWorkspaceId = conversation.workspaceId
       data.settings.activeConversationId = id
       conversation.unread = false
+      notificationCenter.markConversationRead(id)
       await store.save()
       await broadcast()
     },
+    openNotification: (id) => notificationCenter.open(String(id)),
+    markAllNotificationsRead: async () => notificationCenter.clear(),
     updateConversationMetadata,
     deleteConversations,
     deleteConversation: (id) => deleteConversations([id]),
@@ -2464,6 +2560,7 @@ function registerIpc(): void {
       if (!entry) throw new Error('Approval not found.')
       await entry.process.request('approval/respond', { approvalId: id, decision })
       approvals.delete(id)
+      notificationCenter.dismiss(`approval:${id}`)
       void broadcast()
     },
     getAutomationState: async () => currentAutomationState(),
@@ -2571,6 +2668,7 @@ function registerIpc(): void {
     onEvent: (listener) => subscribe('astra:event', listener),
     onRunningChange: (listener) => subscribe('astra:running', listener),
     onApproval: (listener) => subscribe('astra:approval', listener),
+    onNotificationNavigate: (listener) => subscribe('astra:notificationNavigate', listener),
     onSnapshot: (listener) => subscribe('astra:snapshot', listener),
     onBrowserState: (listener) => subscribe('astra:browserState', listener),
     onAutomationState: (listener) => subscribe('astra:automationState', listener),
@@ -2730,6 +2828,8 @@ if (!singleInstanceLock) {
     })
     registerIpc()
     await createWindow()
+    notificationCenter.setPreferences((await store.load()).settings)
+    notificationCenter.start()
     await ensureImportedResourcesActivated(
       codexImportRoot(),
       path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), '.codex')),
@@ -2775,6 +2875,7 @@ if (!singleInstanceLock) {
     for (const conversationId of subagentPollers.keys()) stopSubagentPolling(conversationId)
     for (const current of liveProcesses) void stopProcessInstance(current)
     void automationBridge?.stop()
+    notificationCenter.destroy()
   })
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) void createWindow()

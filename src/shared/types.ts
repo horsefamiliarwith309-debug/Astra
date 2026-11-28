@@ -611,6 +611,27 @@ export interface Approval {
   args: unknown
 }
 
+export type DesktopNotificationKind = 'completed' | 'failed' | 'approval' | 'collaboration'
+
+export interface NotificationTarget {
+  conversationId: string
+  messageId?: string
+  approvalId?: string
+}
+
+export interface DesktopNotificationItem extends NotificationTarget {
+  id: string
+  kind: DesktopNotificationKind
+  title: string
+  body: string
+  createdAt: string
+}
+
+export interface DesktopNotificationSnapshot {
+  unreadCount: number
+  items: DesktopNotificationItem[]
+}
+
 export interface AstraEvent {
   conversationId: string
   method: string
@@ -641,6 +662,7 @@ export interface DesktopSnapshot {
   subagents: Conversation[]
   runningConversationIds: string[]
   approvals: Approval[]
+  notifications: DesktopNotificationSnapshot
   automation: AutomationState
   codexImport: CodexImportSummary | null
   fileAccess: FileAccessSnapshot
@@ -652,6 +674,8 @@ export interface DesktopSnapshot {
     themeMode?: ThemeMode
     activeWorkspaceId: string
     activeConversationId: string | null
+    notificationsEnabled?: boolean
+    notificationDoNotDisturb?: boolean
   }
 }
 
@@ -701,6 +725,8 @@ export type DesktopApi = {
   detectCodex(): Promise<CodexDetection>
   openCodexImport(): Promise<void>
   selectConversation(id: string): Promise<void>
+  openNotification(id: string): Promise<void>
+  markAllNotificationsRead(): Promise<void>
   updateConversationMetadata(ids: string[], patch: ConversationMetadataPatch): Promise<void>
   deleteConversations(ids: string[]): Promise<void>
   deleteConversation(id: string): Promise<void>
@@ -749,6 +775,7 @@ export type DesktopApi = {
   onEvent(listener: (event: AstraEvent) => void): () => void
   onRunningChange(listener: (runningConversationIds: string[]) => void): () => void
   onApproval(listener: (approval: Approval) => void): () => void
+  onNotificationNavigate(listener: (target: NotificationTarget) => void): () => void
   onSnapshot(listener: (snapshot: DesktopSnapshot) => void): () => void
   onBrowserState(listener: (state: BrowserSnapshot) => void): () => void
   onAutomationState(listener: (state: AutomationState) => void): () => void
