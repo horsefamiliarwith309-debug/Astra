@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { App as AntApp, Button, Tooltip } from 'antd'
 import {
   BranchesOutlined,
@@ -19,11 +19,12 @@ import {
   RightOutlined,
   RobotOutlined,
   SearchOutlined,
+  StopOutlined,
   ToolOutlined,
 } from '@ant-design/icons'
 import { AstraMark } from './AstraMark'
 import { MarkdownContent } from './MarkdownContent'
-import type { ChatMessage, RunStep } from '@shared/types'
+import type { ChatMessage, Conversation, RunStep, SubagentStatus } from '@shared/types'
 import { formatFileSize } from '@shared/files'
 import type { LinkAction, LinkActionContext } from './links'
 
@@ -74,29 +75,160 @@ function StepIcon({ step }: { step: RunStep }) {
   return <span className="run-step-kind">{icons[step.kind]}</span>
 }
 
-function SubagentStep({ step, onOpen }: { step: RunStep; onOpen?: (conversationId: string) => void }) {
-  const conversationId = step.subagentConversationId
-  const status = step.status === 'running' ? '运行中' : step.status === 'failed' ? '失败' : '已完成'
+function SubagentActivityMessages({
+  subagent,
+  onOpenLink,
+  baseDirectory,
+  onLinkAction,
+}: {
+  subagent: Conversation
+  onOpenLink: (href: string) => void
+  baseDirectory?: string
+  onLinkAction?: (action: LinkAction, context: LinkActionContext) => void
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const followLatestRef = useRef(true)
+  const metadata = subagent.subagent
+
+  useEffect(() => {
+    followLatestRef.current = true
+    const element = scrollRef.current
+    if (element) element.scrollTop = element.scrollHeight
+  }, [subagent.id])
+
+  useEffect(() => {
+    const element = scrollRef.current
+    if (element && followLatestRef.current) element.scrollTop = element.scrollHeight
+  }, [subagent.messages.length, subagent.updatedAt, metadata?.status])
+
   return (
-    <button
-      className={`run-step subagent-step subagent-${step.status}`}
-      type="button"
-      disabled={!conversationId || !onOpen}
-      onClick={() => conversationId && onOpen?.(conversationId)}
-      aria-label={`查看子智能体对话：${step.detail || step.title}`}
+    <div
+      className="subagent-inline-scroll"
+      ref={scrollRef}
+      onScroll={() => {
+        const element = scrollRef.current
+        if (element) followLatestRef.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 48
+      }}
     >
-      <StepIcon step={step} />
-      <span className="run-step-copy">
-        <span className="run-step-title">{step.title}{step.durationMs !== undefined && step.status !== 'running' && <span>{formatDuration(step.durationMs)}</span>}</span>
-        {step.detail && <span className="run-step-detail" title={step.detail}>{step.detail}</span>}
-      </span>
-      <span className="subagent-step-state">{status}</span>
-      {conversationId && onOpen && <RightOutlined className="subagent-step-open" />}
-    </button>
+      {metadata?.error && <div className="subagent-inline-error" role="alert">{metadata.error}</div>}
+      {subagent.messages.length > 0 ? subagent.messages.map((message) => (
+        <div className={`subagent-inline-message subagent-inline-${message.role}`} key={message.id}>
+          {message.role === 'user' ? (
+            <div className="subagent-inline-task">{message.text}</div>
+          ) : (
+            <>
+              {message.steps?.map((step) => (
+                <div className="subagent-work-step" key={step.id}>
+                  <StepIcon step={step} />
+                  <div className="subagent-work-copy">
+                    <strong>{step.title}</strong>
+                    {step.detail && <span title={step.detail}>{step.detail}</span>}
+                  </div>
+                </div>
+              ))}
+              {!message.steps?.length && message.tools.map((tool) => (
+                <div className="subagent-work-step" key={tool.id}>
+                  <ToolOutlined className="run-step-kind" />
+                  <div className="subagent-work-copy">
+                    <strong>{tool.name}</strong>
+                    {tool.description && <span title={tool.description}>{tool.description}</span>}
+                  </div>
+                </div>
+              ))}
+              {message.text && (
+                <MarkdownContent content={message.text} onOpenLink={onOpenLink} baseDirectory={baseDirectory} onLinkAction={onLinkAction} />
+              )}
+            </>
+          )}
+        </div>
+      )) : metadata?.status === 'running' ? (
+        <div className="subagent-inline-empty" role="status"><LoadingOutlined spin />等待第一条工作动态…</div>
+      ) : (
+        <div className="subagent-inline-empty">暂无可显示的工作记录</div>
+      )}
+    </div>
   )
 }
 
-function RunSteps({ steps, streaming, onOpenSubagent }: { steps: NonNullable<ChatMessage['steps']>; streaming: boolean; onOpenSubagent?: (conversationId: string) => void }) {
+function SubagentStatusIcon({ status }: { status: SubagentStatus }) {
+  if (status === 'running') return <LoadingOutlined spin />
+  if (status === 'completed') return <CheckCircleFilled />
+  if (status === 'failed') return <CloseCircleFilled />
+  return <StopOutlined />
+}
+
+function SubagentStep({
+  step,
+  subagent,
+  tone,
+  onOpenLink,
+  baseDirectory,
+  onLinkAction,
+}: {
+  step: RunStep
+  subagent?: Conversation
+  tone: number
+  onOpenLink: (href: string) => void
+  baseDirectory?: string
+  onLinkAction?: (action: LinkAction, context: LinkActionContext) => void
+}) {
+  const conversationId = step.subagentConversationId
+  const metadata = subagent?.subagent
+  const status: SubagentStatus = metadata?.status || (step.status === 'running' ? 'running' : step.status === 'failed' ? 'failed' : 'completed')
+  const [expanded, setExpanded] = useState(status === 'running')
+  const previousStatusRef = useRef(status)
+  const name = metadata?.name || step.detail?.replace(/^Spawn agent:\s*/i, '') || step.title
+  const statusLabel = status === 'running' ? '运行中' : status === 'completed' ? '已完成' : status === 'failed' ? '失败' : '已停止'
+
+  useEffect(() => {
+    if (previousStatusRef.current === status) return
+    previousStatusRef.current = status
+    setExpanded(status === 'running')
+  }, [status])
+
+  return (
+    <div className={`subagent-step-container subagent-tone-${tone} subagent-${status}`}>
+      <button
+        className="run-step subagent-step"
+        type="button"
+        disabled={!conversationId}
+        onClick={() => setExpanded((current) => !current)}
+        aria-label={`${expanded ? '收起' : '展开'}子智能体：${name}`}
+        aria-expanded={expanded}
+        aria-controls={`subagent-content-${step.id}`}
+      >
+        <span className="subagent-step-chevron">{expanded ? <DownOutlined /> : <RightOutlined />}</span>
+        <span className="subagent-avatar" aria-hidden="true"><RobotOutlined /></span>
+        <span className="run-step-copy">
+          <span className="run-step-title">{name}{step.durationMs !== undefined && step.status !== 'running' && <span>{formatDuration(step.durationMs)}</span>}</span>
+          <span className="run-step-detail" title={metadata?.description || step.detail}>{metadata?.description || step.detail}</span>
+        </span>
+        <span className={`subagent-step-state subagent-state-${status}`}><SubagentStatusIcon status={status} />{statusLabel}</span>
+      </button>
+      {expanded && subagent && (
+        <div className="subagent-inline-content" id={`subagent-content-${step.id}`}>
+          <SubagentActivityMessages subagent={subagent} onOpenLink={onOpenLink} baseDirectory={baseDirectory} onLinkAction={onLinkAction} />
+        </div>
+      )}
+    </div>
+  )
+}
+
+function RunSteps({
+  steps,
+  streaming,
+  subagents,
+  onOpenLink,
+  baseDirectory,
+  onLinkAction,
+}: {
+  steps: NonNullable<ChatMessage['steps']>
+  streaming: boolean
+  subagents?: Conversation[]
+  onOpenLink: (href: string) => void
+  baseDirectory?: string
+  onLinkAction?: (action: LinkAction, context: LinkActionContext) => void
+}) {
   const [expanded, setExpanded] = useState(true)
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -112,6 +244,7 @@ function RunSteps({ steps, streaming, onOpenSubagent }: { steps: NonNullable<Cha
   const endedAt = streaming ? now : Math.max(...steps.map((step) => new Date(step.completedAt || step.startedAt).getTime()))
   const editedFiles = new Set(steps.filter((step) => step.kind === 'edit' && step.status === 'completed').map((step) => step.detail || step.id)).size
   const current = [...steps].reverse().find((step) => step.status === 'running')
+  let subagentOrder = 0
   return (
     <div className={`run-steps ${streaming ? 'is-running' : ''}`}>
       <button className="run-steps-header" type="button" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
@@ -122,17 +255,31 @@ function RunSteps({ steps, streaming, onOpenSubagent }: { steps: NonNullable<Cha
       </button>
       {expanded && (
         <div className="run-steps-body">
-          {steps.map((step) => step.kind === 'subagent' ? (
-            <SubagentStep key={step.id} step={step} onOpen={onOpenSubagent} />
-          ) : (
-            <div className={`run-step run-step-${step.status}`} key={step.id}>
-              <StepIcon step={step} />
-              <div className="run-step-copy">
-                <div className="run-step-title">{step.title}{step.durationMs !== undefined && step.status !== 'running' && <span>{formatDuration(step.durationMs)}</span>}</div>
-                {step.detail && <div className="run-step-detail" title={step.detail}>{step.detail}</div>}
+          {steps.map((step) => {
+            if (step.kind === 'subagent') {
+              const tone = subagentOrder++ % 8
+              return (
+                <SubagentStep
+                  key={step.id}
+                  step={step}
+                  subagent={subagents?.find((item) => item.id === step.subagentConversationId)}
+                  tone={tone}
+                  onOpenLink={onOpenLink}
+                  baseDirectory={baseDirectory}
+                  onLinkAction={onLinkAction}
+                />
+              )
+            }
+            return (
+              <div className={`run-step run-step-${step.status}`} key={step.id}>
+                <StepIcon step={step} />
+                <div className="run-step-copy">
+                  <div className="run-step-title">{step.title}{step.durationMs !== undefined && step.status !== 'running' && <span>{formatDuration(step.durationMs)}</span>}</div>
+                  {step.detail && <div className="run-step-detail" title={step.detail}>{step.detail}</div>}
+                </div>
               </div>
-            </div>
-          ))}
+            )
+          })}
           {streaming && <div className="run-step-current"><span /><span /><span />{current ? `正在${current.title}…` : '正在分析…'}</div>}
         </div>
       )}
@@ -203,7 +350,7 @@ export function MessageView({
   onOpenLink,
   baseDirectory,
   onLinkAction,
-  onOpenSubagent,
+  subagents,
   agentName,
   onEditMessage,
   onRegenerateMessage,
@@ -214,7 +361,7 @@ export function MessageView({
   onOpenLink: (href: string) => void
   baseDirectory?: string
   onLinkAction?: (action: LinkAction, context: LinkActionContext) => void
-  onOpenSubagent?: (conversationId: string) => void
+  subagents?: Conversation[]
   agentName?: string
   onEditMessage?: (message: ChatMessage) => void
   onRegenerateMessage?: (message: ChatMessage) => void
@@ -260,7 +407,7 @@ export function MessageView({
       <div className="assistant-body">
         <div className="assistant-name">{agentName || 'Astra'}</div>
         {message.steps && message.steps.length > 0 ? (
-          <RunSteps steps={message.steps} streaming={message.status === 'streaming'} onOpenSubagent={onOpenSubagent} />
+          <RunSteps steps={message.steps} streaming={message.status === 'streaming'} subagents={subagents} onOpenLink={onOpenLink} baseDirectory={baseDirectory} onLinkAction={onLinkAction} />
         ) : message.tools.length > 0 && (
           <div className="tool-list">
             {message.tools.map((tool) => <ToolRow key={tool.id} {...tool} />)}

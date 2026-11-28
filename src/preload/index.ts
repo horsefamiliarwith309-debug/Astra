@@ -3,6 +3,9 @@ import type { DesktopApi } from '@shared/types'
 
 const api: DesktopApi = {
   getSnapshot: () => ipcRenderer.invoke('astra:getSnapshot'),
+  requestDocumentsAccess: () => ipcRenderer.invoke('astra:requestDocumentsAccess'),
+  openFileAccessSettings: () => ipcRenderer.invoke('astra:openFileAccessSettings'),
+  dismissFileAccessGuide: () => ipcRenderer.invoke('astra:dismissFileAccessGuide'),
   chooseWorkspace: () => ipcRenderer.invoke('astra:chooseWorkspace'),
   addWorkspace: (path) => ipcRenderer.invoke('astra:addWorkspace', path),
   createWorkspace: (name) => ipcRenderer.invoke('astra:createWorkspace', name),

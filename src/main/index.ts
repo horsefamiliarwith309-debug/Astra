@@ -39,12 +39,14 @@ import { completeMessageStep, completeRunningSteps, completeToolStep, startMessa
 import { applySubagentInspection, applySubagentStatusToParentStep, isSubagentControlAction, linkSubagentStep, messagesForRun, parseAstraSessionInspection } from './subagents'
 import { attachmentRoot, isAttachmentPath, registerAttachmentProtocol, saveFileAttachments } from './attachments'
 import { withFilePrompt } from './file-policy'
+import { fileAccessSnapshot, inspectDocumentsAccess, openFilesAndFoldersSettings } from './file-access'
 import { isAllowedWorkspacePath, selectDesktopWorkspaces, workspaceDefinition } from './workspace-policy'
 import { activeWorkspaceConversationIds, applyWorkspaceMetadata, normalizeWorkspaceName, orderWorkspaces } from './workspace-metadata'
 import { WorkspaceMemoryStore } from './workspace-memory'
 import { buildWorkspaceBriefing, conversationReference, readProjectKnowledge, shouldSeedWorkspaceContext, workspaceContinuationPrompt } from './workspace-briefing'
 import { collaborationContinuationPrompt, collaborationInstructionPrompt, collaborationInstructions, conversationListItem, conversationReadout, ConversationCollaborationServer, ensureCollaborationCli, referencedConversationsPrompt, validateCollaborationDispatch, type CollaborationRequest } from './conversation-collaboration'
 import { buildInfo } from './build-info'
+import { isThemeMode, isThemePreset } from '@shared/appearance'
 import type {
   Approval,
   AstraEvent,
@@ -58,8 +60,10 @@ import type {
   ConversationMetadataPatch,
   DesktopApi,
   DesktopSnapshot,
+  DocumentsAccessStatus,
   FileAttachment,
   FileAttachmentInput,
+  FileAccessSnapshot,
   ModelInfo,
   ToolCall,
   Workspace,
@@ -86,6 +90,7 @@ let executable = ''
 let version = ''
 let auth: AuthInfo = { signedIn: false, summary: 'Checking Astra…' }
 let models: ModelInfo[] = []
+let documentsAccessStatus: DocumentsAccessStatus = 'unknown'
 interface ActiveTurn {
   conversationId: string
   workspaceId: string
@@ -130,6 +135,35 @@ function workspaceMemories(): WorkspaceMemoryStore {
 
 function currentAutomationState(): AutomationState {
   return desktopDriver?.getState() || { mode: 'idle', activeApp: '', lastAction: '', error: '' }
+}
+
+function currentFileAccess(guideCompleted: boolean): FileAccessSnapshot {
+  return fileAccessSnapshot(process.platform, documentsAccessStatus, guideCompleted)
+}
+
+async function requestDocumentsAccess(): Promise<FileAccessSnapshot> {
+  const data = await store.load()
+  if (process.platform === 'darwin') {
+    documentsAccessStatus = await inspectDocumentsAccess(app.getPath('documents'))
+  }
+  if (documentsAccessStatus === 'granted' && !data.fileAccessGuideCompleted) {
+    data.fileAccessGuideCompleted = true
+    await store.save()
+  }
+  const result = currentFileAccess(data.fileAccessGuideCompleted)
+  await broadcast()
+  return result
+}
+
+async function dismissFileAccessGuide(): Promise<FileAccessSnapshot> {
+  const data = await store.load()
+  if (!data.fileAccessGuideCompleted) {
+    data.fileAccessGuideCompleted = true
+    await store.save()
+  }
+  const result = currentFileAccess(data.fileAccessGuideCompleted)
+  await broadcast()
+  return result
 }
 
 function requireDesktopDriver(): DesktopAutomationDriver {
@@ -261,6 +295,7 @@ async function snapshot(): Promise<DesktopSnapshot> {
     approvals: [...approvals.values()].map(({ approval }) => approval),
     automation: currentAutomationState(),
     codexImport: data.codexImport || null,
+    fileAccess: currentFileAccess(data.fileAccessGuideCompleted),
     settings: data.settings,
   }
 }
@@ -478,7 +513,7 @@ async function syncConversationSubagents(conversationId: string): Promise<void> 
     if (candidates.length === 0) return
     const workspace = workspaceForConversation(parent)
     const sessionId = parent.runtimeId || parent.id
-    const { stdout } = await runCli(executable, ['session', 'show', sessionId, '--execution', '--transcript'], workspace.path, 20_000)
+    const { stdout } = await runCli(executable, ['session', 'show', sessionId, '--execution', '--transcript', '--run-events'], workspace.path, 20_000)
     const inspection = parseAstraSessionInspection(JSON.parse(stdout))
     const parentRunId = activeTurns.get(conversationId)?.runId
     if (!parentRunId && candidates.some((item) => !item.subagent?.runId)) return
@@ -1768,6 +1803,11 @@ function registerIpc(): void {
   }
   const api: DesktopApi = {
     getSnapshot: snapshot,
+    requestDocumentsAccess,
+    openFileAccessSettings: async () => {
+      if (process.platform === 'darwin') await openFilesAndFoldersSettings((url) => shell.openExternal(url))
+    },
+    dismissFileAccessGuide,
     chooseWorkspace: async () => {
       const result = await dialog.showOpenDialog(window!, {
         title: 'Choose an Astra project',
@@ -1941,6 +1981,8 @@ function registerIpc(): void {
     updateSettings: async (input) => {
       const data = await store.load()
       if (input.reasoningEffort !== undefined && typeof input.reasoningEffort !== 'string') throw new Error('推理强度无效。')
+      if (input.themePreset !== undefined && !isThemePreset(input.themePreset)) throw new Error('界面主题无效。')
+      if (input.themeMode !== undefined && !isThemeMode(input.themeMode)) throw new Error('主题模式无效。')
       const selectedModel = models.find((model) => model.name === (input.model || data.settings.model))
       if (input.reasoningEffort && !selectedModel?.reasoningEfforts.includes(input.reasoningEffort)) {
         throw new Error('当前模型未声明这个推理强度，已保持模型默认设置。')

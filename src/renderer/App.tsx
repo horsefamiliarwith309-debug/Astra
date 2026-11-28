@@ -58,7 +58,9 @@ import { MAX_FILE_ATTACHMENTS } from '@shared/constants'
 import { classifyFile, FILE_ACCEPT, formatFileSize, maxBytesForFile } from '@shared/files'
 import type { AutomationState, ChatMessage, CodexDetection, Conversation, ConversationMetadataPatch, DesktopApi, DesktopSnapshot, DocumentPreview, ExternalCapabilities, FileAttachmentInput, McpTestResult, PermissionMode, Workspace, WorkspaceMetadataPatch } from '@shared/types'
 import { VISIBLE_PERMISSION_MODES } from '@shared/types'
+import { DEFAULT_APPEARANCE, normalizeAppearance, resolveThemeMode, type AppearancePreferences, type ResolvedThemeMode } from '@shared/appearance'
 import { AstraMark } from './AstraMark'
+import { AppearanceSettings } from './AppearanceSettings'
 import { ApprovalCard } from './ApprovalCard'
 import { AutomationBar } from './AutomationBar'
 import { BrowserPanel } from './BrowserPanel'
@@ -66,7 +68,6 @@ import { ContextDrawer } from './ContextDrawer'
 import { CapabilityCenter } from './CapabilityCenter'
 import { DocumentPanel } from './DocumentPanel'
 import { MessageView } from './ChatContent'
-import { SubagentPanel } from './SubagentPanel'
 import { isExternalLink, resolveDocumentPath, type LinkAction, type LinkActionContext } from './links'
 import { buildConversationGroups } from './conversation-groups'
 import { UsageDashboard } from './UsageDashboard'
@@ -76,10 +77,11 @@ import { WorkspaceBriefingPanel } from './WorkspaceBriefingPanel'
 import { ConversationReferenceModal } from './ConversationReferenceModal'
 import { ConversationDispatchModal } from './ConversationDispatchModal'
 import { CollaborationCenter } from './CollaborationCenter'
+import { FileAccessControl } from './FileAccessControl'
 import { BuildFossil, WycccMoment, WycccObservatory } from './WycccSecrets'
 import { isWycccQuery, nextClickTimes, useWycccSecrets } from './wyccc-secrets'
 import { MemoryCenter } from './MemoryCenter'
-import { theme } from './theme'
+import { createAntTheme } from './theme'
 import './styles.css'
 
 declare global {
@@ -633,7 +635,12 @@ function DataImportView({
   )
 }
 
-function WorkspaceApp() {
+interface WorkspaceAppProps {
+  resolvedMode: ResolvedThemeMode
+  onAppearanceChange: (value: AppearancePreferences) => void
+}
+
+function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   const { message, modal } = AntApp.useApp()
   const secrets = useWycccSecrets()
   const [snapshot, setSnapshot] = useState<DesktopSnapshot | null>(null)
@@ -651,6 +658,7 @@ function WorkspaceApp() {
   const [workspaceAppearanceTarget, setWorkspaceAppearanceTarget] = useState<Workspace | null>(null)
   const [workspaceMetadataBusy, setWorkspaceMetadataBusy] = useState(false)
   const [externalCapabilities, setExternalCapabilities] = useState<ExternalCapabilities | null>(null)
+  const [fileAccessBusy, setFileAccessBusy] = useState(false)
   const [externalLoading, setExternalLoading] = useState(false)
   const [wechatToken, setWechatToken] = useState('')
   const [configuringWechat, setConfiguringWechat] = useState(false)
@@ -680,7 +688,6 @@ function WorkspaceApp() {
   const [documentPreview, setDocumentPreview] = useState<DocumentPreview | null>(null)
   const [documentLoading, setDocumentLoading] = useState(false)
   const [documentError, setDocumentError] = useState('')
-  const [selectedSubagentId, setSelectedSubagentId] = useState<string | null>(null)
   const [view, setView] = useState<'chat' | 'imports' | 'capabilities' | 'collaboration' | 'usage' | 'memory'>('chat')
   const [referenceOpen, setReferenceOpen] = useState(false)
   const [dispatchTarget, setDispatchTarget] = useState<Conversation | null>(null)
@@ -719,6 +726,11 @@ function WorkspaceApp() {
 
   useEffect(() => {
     if (!snapshot) return
+    onAppearanceChange(normalizeAppearance(snapshot.settings))
+  }, [onAppearanceChange, snapshot?.settings.themePreset, snapshot?.settings.themeMode])
+
+  useEffect(() => {
+    if (!snapshot) return
     const completed = snapshot.conversations.flatMap((conversation) => conversation.messages.filter((item) => (
       item.role === 'system' && item.status === 'completed' && item.text.startsWith('协作回传')
     )).map((item) => item.id))
@@ -745,7 +757,6 @@ function WorkspaceApp() {
         ? conversationContext.usedTokens / conversationContext.effectiveInputLimit * 100
         : undefined),
   )
-  const selectedSubagent = snapshot?.subagents.find((item) => item.id === selectedSubagentId) || null
   const conversations = snapshot?.conversations || []
   const existingGroups = useMemo(() => [...new Set(conversations.map((conversation) => conversation.groupName).filter((name): name is string => Boolean(name)))].sort((a, b) => a.localeCompare(b, 'zh-CN')), [conversations])
   const slashOptions = useMemo(() => {
@@ -765,10 +776,6 @@ function WorkspaceApp() {
   useEffect(() => {
     setSelectedIds((current) => current.filter((id) => conversations.some((conversation) => conversation.id === id)))
   }, [conversations])
-
-  useEffect(() => {
-    if (selectedSubagentId && !selectedSubagent) setSelectedSubagentId(null)
-  }, [selectedSubagentId, selectedSubagent])
 
   useEffect(() => setPendingFiles([]), [conversation?.id])
 
@@ -837,12 +844,6 @@ function WorkspaceApp() {
     return () => {
       unsubscribeState()
     }
-  }, [closeDocument])
-
-  const openSubagent = useCallback((conversationId: string) => {
-    closeDocument()
-    setBrowserOpen(false)
-    setSelectedSubagentId(conversationId)
   }, [closeDocument])
 
   const openLink = useCallback((href: string, baseDirectory = '') => {
@@ -1332,6 +1333,26 @@ function WorkspaceApp() {
     setSelectedIds([])
     void execute(() => window.astraDesktop.activateWorkspace(id))
   }
+  const requestDocumentsAccess = () => void execute(async () => {
+    setFileAccessBusy(true)
+    try {
+      const fileAccess = await window.astraDesktop.requestDocumentsAccess()
+      setSnapshot((current) => current ? { ...current, fileAccess } : current)
+      if (fileAccess.documents === 'granted') message.success('文稿访问已开启')
+    } finally {
+      setFileAccessBusy(false)
+    }
+  })
+  const openFileAccessSettings = () => void execute(() => window.astraDesktop.openFileAccessSettings())
+  const dismissFileAccessGuide = () => void execute(async () => {
+    setFileAccessBusy(true)
+    try {
+      const fileAccess = await window.astraDesktop.dismissFileAccessGuide()
+      setSnapshot((current) => current ? { ...current, fileAccess } : current)
+    } finally {
+      setFileAccessBusy(false)
+    }
+  })
   const addWorkspace = () => void execute(async () => {
     const workspace = await window.astraDesktop.chooseWorkspace()
     if (workspace) {
@@ -1539,7 +1560,6 @@ function WorkspaceApp() {
                 onClick={() => {
                   closeDocument()
                   setBrowserOpen(false)
-                  setSelectedSubagentId(null)
                   setContextOpen(true)
                 }}
               >
@@ -1574,7 +1594,7 @@ function WorkspaceApp() {
                 />
               </Tooltip>
             )}
-            <Tooltip title="内置浏览器"><Button type="text" icon={<GlobalOutlined />} aria-label="打开内置浏览器" aria-pressed={browserOpen} className={browserOpen ? 'active' : ''} onClick={() => { closeDocument(); setSelectedSubagentId(null); setBrowserOpen(true) }} /></Tooltip>
+            <Tooltip title="内置浏览器"><Button type="text" icon={<GlobalOutlined />} aria-label="打开内置浏览器" aria-pressed={browserOpen} className={browserOpen ? 'active' : ''} onClick={() => { closeDocument(); setBrowserOpen(true) }} /></Tooltip>
             <Tooltip title="设置（⌘,）"><Button type="text" icon={<SettingOutlined />} aria-label="设置" onClick={() => setSettingsOpen(true)} /></Tooltip>
           </div>
         </header>
@@ -1630,7 +1650,7 @@ function WorkspaceApp() {
                   onOpenLink={(href) => openLink(href, activeWorkspace?.path || '')}
                   baseDirectory={activeWorkspace?.path || ''}
                   onLinkAction={handleLinkAction}
-                  onOpenSubagent={openSubagent}
+                  subagents={snapshot.subagents}
                   onEditMessage={openMessageEdit}
                   onRegenerateMessage={regenerateMessage}
                   onBranchMessage={branchFromMessage}
@@ -1822,22 +1842,13 @@ function WorkspaceApp() {
           </>
         )}
         {browserOpen && view === 'chat' && <BrowserPanel onClose={() => setBrowserOpen(false)} />}
-        {view === 'chat' && !selectedSubagent && (documentPreview || documentLoading || documentError) && (
+        {view === 'chat' && (documentPreview || documentLoading || documentError) && (
           <DocumentPanel
             document={documentPreview}
             loading={documentLoading}
             error={documentError}
             onClose={closeDocument}
             onOpenLink={(href) => openLink(href, documentPreview?.path.replace(/[^/]+$/, '') || activeWorkspace?.path || '')}
-            onLinkAction={handleLinkAction}
-          />
-        )}
-        {view === 'chat' && selectedSubagent && (
-          <SubagentPanel
-            subagent={selectedSubagent}
-            onClose={() => setSelectedSubagentId(null)}
-            onOpenLink={(href) => openLink(href, activeWorkspace?.path || '')}
-            baseDirectory={activeWorkspace?.path || ''}
             onLinkAction={handleLinkAction}
           />
         )}
@@ -2010,6 +2021,27 @@ function WorkspaceApp() {
         />
       </Modal>
 
+      <Modal
+        title="允许访问文稿"
+        className="file-access-guide-modal"
+        open={snapshot.fileAccess.supported && snapshot.fileAccess.showGuide}
+        width={480}
+        centered
+        closable={false}
+        keyboard={false}
+        mask={{ closable: false }}
+        footer={null}
+      >
+        <FileAccessControl
+          value={snapshot.fileAccess}
+          busy={fileAccessBusy}
+          guide
+          onRequest={requestDocumentsAccess}
+          onOpenSettings={openFileAccessSettings}
+          onDismiss={dismissFileAccessGuide}
+        />
+      </Modal>
+
       <WorkspaceAppearanceModal
         workspace={workspaceAppearanceTarget}
         busy={workspaceMetadataBusy}
@@ -2107,8 +2139,16 @@ function WorkspaceApp() {
         </div>
       </Drawer>
 
-      <Drawer title="工作台设置" open={settingsOpen} onClose={() => setSettingsOpen(false)} size={420}>
+      <Drawer title="工作台设置" open={settingsOpen} onClose={() => setSettingsOpen(false)} size="min(420px, 100vw)">
         <div className="settings-content">
+          <section className="settings-section">
+            <h3>外观</h3>
+            <AppearanceSettings
+              value={normalizeAppearance(snapshot.settings)}
+              resolvedMode={resolvedMode}
+              onChange={(patch) => void execute(() => window.astraDesktop.updateSettings(patch))}
+            />
+          </section>
           <section className="settings-section">
             <h3>记忆与工作区接续</h3>
             <Button icon={<BookOutlined />} onClick={() => { setSettingsOpen(false); openMemoryView() }}>打开记忆中心</Button>
@@ -2163,6 +2203,17 @@ function WorkspaceApp() {
             <p className="settings-help">{permissionDescriptions[snapshot.settings.permissionMode]}</p>
             {snapshot.settings.permissionMode === 'bypass' && <Alert type="warning" showIcon title="此模式会跳过工具审批" description="Astra 仍会执行安全硬限制，但请只对可信任务使用。" />}
           </section>
+          {snapshot.fileAccess.supported && (
+            <section className="settings-section">
+              <h3>macOS 文件访问</h3>
+              <FileAccessControl
+                value={snapshot.fileAccess}
+                busy={fileAccessBusy}
+                onRequest={requestDocumentsAccess}
+                onOpenSettings={openFileAccessSettings}
+              />
+            </section>
+          )}
           <section className="settings-section">
             <h3>项目目录</h3>
             <div className="settings-workspaces">
@@ -2249,17 +2300,33 @@ function WorkspaceApp() {
         </div>
       </Drawer>
 
-      <WycccObservatory open={secrets.observatoryOpen} discovered={secrets.discovered} onClose={secrets.closeObservatory} />
-      <WycccMoment ignition={secrets.ignition} handshake={secrets.handshake} note={secrets.note} />
+      <WycccObservatory open={secrets.observatoryOpen} discovered={secrets.discovered} onClose={secrets.closeObservatory} onAuthorEcho={secrets.showAuthorEcho} />
+      <WycccMoment moment={secrets.moment} />
       <BuildFossil open={secrets.fossilOpen} onClose={secrets.closeFossil} build={snapshot.build} cliVersion={snapshot.astraVersion} />
     </div>
   )
 }
 
 export default function App() {
+  const [appearance, setAppearance] = useState<AppearancePreferences>(DEFAULT_APPEARANCE)
+  const [systemDark, setSystemDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches)
+  const resolvedMode = resolveThemeMode(appearance.themeMode, systemDark)
+
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: dark)')
+    const update = () => setSystemDark(media.matches)
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [])
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = appearance.themePreset
+    document.documentElement.dataset.themeMode = resolvedMode
+  }, [appearance.themePreset, resolvedMode])
+
   return (
-    <ConfigProvider locale={zhCN} theme={theme}>
-      <AntApp><WorkspaceApp /></AntApp>
+    <ConfigProvider locale={zhCN} theme={createAntTheme(appearance.themePreset, resolvedMode)}>
+      <AntApp><WorkspaceApp resolvedMode={resolvedMode} onAppearanceChange={setAppearance} /></AntApp>
     </ConfigProvider>
   )
 }

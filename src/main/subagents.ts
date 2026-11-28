@@ -1,4 +1,5 @@
 import type { ChatMessage, Conversation, RunStep, SubagentStatus, ToolCall } from '@shared/types'
+import { stepDefinitionForTool } from './run-steps'
 
 export type AstraRunSummary = {
   runId: string
@@ -6,12 +7,14 @@ export type AstraRunSummary = {
   depth: number
   name?: string
   status: string
+  createdAt?: string
 }
 
 export type AstraSessionInspection = {
   runs: AstraRunSummary[]
   messages: ChatMessage[]
   messagesByRunId: Map<string, ChatMessage[]>
+  eventsByRunId: Map<string, JsonRecord[]>
 }
 
 type JsonRecord = Record<string, unknown>
@@ -76,6 +79,68 @@ function transcriptMessages(items: unknown[], runId?: string): ChatMessage[] {
   })
 }
 
+function eventDescription(event: JsonRecord): string {
+  const args = record(event.args)
+  const description = textValue(event.description ?? args.description)
+  if (description) return description
+  const target = textValue(args.path ?? args.file_path ?? args.url ?? args.command ?? args.query)
+  const pattern = textValue(args.pattern)
+  return [pattern, target].filter(Boolean).join(' · ').slice(0, 2000)
+}
+
+function liveActivityMessages(inspection: AstraSessionInspection, runId: string): ChatMessage[] {
+  const transcript = inspection.messagesByRunId.get(runId) || []
+  const events = inspection.eventsByRunId.get(runId) || []
+  if (events.length === 0) return transcript
+  const run = inspection.runs.find((item) => item.runId === runId)
+  const createdAt = run?.createdAt || transcript[0]?.createdAt || new Date(0).toISOString()
+  const steps: RunStep[] = events.flatMap((event, index) => {
+    if (event.type !== 'tool_request') return []
+    const name = typeof event.tool === 'string' ? event.tool : '工具调用'
+    const definition = stepDefinitionForTool(name)
+    return [{
+      id: typeof event.request_id === 'string' ? event.request_id : `${runId}:event:${index}`,
+      kind: definition.kind,
+      title: definition.title,
+      detail: eventDescription(event),
+      status: 'completed' as const,
+      startedAt: createdAt,
+      toolName: name,
+    }]
+  })
+  const eventTexts = events.flatMap((event, index) => {
+    if (event.type !== 'text_done') return []
+    const text = textValue(event.full_text ?? event.text)
+    if (!text) return []
+    return [{
+      id: typeof event.model_item_id === 'string' ? event.model_item_id : `${runId}:text:${index}`,
+      role: 'assistant' as const,
+      text,
+      createdAt,
+      status: 'completed' as const,
+      tools: [],
+    }]
+  })
+  const users = transcript.filter((message) => message.role === 'user')
+  const assistants = eventTexts.length > 0
+    ? eventTexts
+    : transcript.filter((message) => message.role === 'assistant').map((message) => ({ ...message }))
+  if (steps.length > 0) {
+    if (assistants.length === 0) {
+      assistants.push({
+        id: `${runId}:activity`,
+        role: 'assistant',
+        text: '',
+        createdAt,
+        status: 'completed',
+        tools: [],
+      })
+    }
+    assistants[0] = { ...assistants[0], steps }
+  }
+  return steps.length > 0 || eventTexts.length > 0 ? [...users, ...assistants] : transcript
+}
+
 export function parseAstraSessionInspection(value: unknown): AstraSessionInspection {
   const root = record(value)
   const runTree = record(root.run_tree)
@@ -89,6 +154,7 @@ export function parseAstraSessionInspection(value: unknown): AstraSessionInspect
         depth: typeof item.depth === 'number' ? item.depth : 0,
         name: typeof item.agent_name === 'string' ? item.agent_name : undefined,
         status: typeof item.status === 'string' ? item.status : 'running',
+        createdAt: typeof item.created_at === 'string' ? item.created_at : undefined,
       }]
     })
   const transcript = record(root.transcript)
@@ -102,7 +168,14 @@ export function parseAstraSessionInspection(value: unknown): AstraSessionInspect
     list.push(...transcriptMessages([item]))
     messagesByRunId.set(entry.run_id, list)
   }
-  return { runs, messages, messagesByRunId }
+  const eventsByRunId = new Map<string, JsonRecord[]>()
+  const projections = Array.isArray(root.run_projections) ? root.run_projections : []
+  for (const projection of projections) {
+    const item = record(projection)
+    if (typeof item.run_id !== 'string' || !Array.isArray(item.recent_events)) continue
+    eventsByRunId.set(item.run_id, item.recent_events.map(record))
+  }
+  return { runs, messages, messagesByRunId, eventsByRunId }
 }
 
 export function subagentStatus(value: string): SubagentStatus {
@@ -114,11 +187,11 @@ export function subagentStatus(value: string): SubagentStatus {
 }
 
 export function isSubagentControlAction(description: string): boolean {
-  return /^Agent:\s*(wait|get_result|list|send_message|run_chain)\b/i.test(description)
+  return /^(?:Agent:\s*(?:wait|get_result|list|send_message|run_chain)\b|Send message:)/i.test(description.trim())
 }
 
 export function messagesForRun(inspection: AstraSessionInspection, runId: string): ChatMessage[] {
-  return inspection.messagesByRunId.get(runId) || []
+  return liveActivityMessages(inspection, runId)
 }
 
 export function applySubagentInspection(
