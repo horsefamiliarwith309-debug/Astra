@@ -11,6 +11,9 @@ const api: DesktopApi = {
   cancelVoiceInput: () => ipcRenderer.invoke('astra:cancelVoiceInput'),
   getVoiceInputState: () => ipcRenderer.invoke('astra:getVoiceInputState'),
   openVoicePrivacySettings: (section) => ipcRenderer.invoke('astra:openVoicePrivacySettings', section),
+  checkForUpdates: () => ipcRenderer.invoke('astra:checkForUpdates'),
+  downloadUpdate: () => ipcRenderer.invoke('astra:downloadUpdate'),
+  installUpdate: () => ipcRenderer.invoke('astra:installUpdate'),
   chooseWorkspace: () => ipcRenderer.invoke('astra:chooseWorkspace'),
   addWorkspace: (path) => ipcRenderer.invoke('astra:addWorkspace', path),
   createWorkspace: (name) => ipcRenderer.invoke('astra:createWorkspace', name),
@@ -116,6 +119,7 @@ const api: DesktopApi = {
   onBrowserState: (listener) => subscribe('astra:browserState', listener),
   onAutomationState: (listener) => subscribe('astra:automationState', listener),
   onVoiceState: (listener) => subscribe('astra:voiceState', listener),
+  onUpdateState: (listener) => subscribe('astra:updateState', listener),
 }
 
 function subscribe<T>(channel: string, listener: (value: T) => void): () => void {

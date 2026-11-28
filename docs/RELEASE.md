@@ -1,6 +1,6 @@
 # Astra Desktop 本地发布与更新
 
-本仓库没有配置远程更新服务器。当前自动化范围是基于本地源码完成构建、打包、安装和运行核验，不提供云端后台自动更新。
+本仓库不内置或托管远程更新服务器。应用支持通用 HTTPS 更新源；发布机可生成待托管目录，由使用者选择固定的静态站点或对象存储提供服务。
 
 ## 一键同步到安装版
 
@@ -14,8 +14,9 @@ pnpm release:sync
 2. 运行 `pnpm typecheck` 和 `pnpm test`。
 3. 重新构建 renderer、preload 和 main。
 4. 使用 worktree 自己安装的 Electron，只打包当前 Mac 架构的 DMG。
-5. 生成 `release/release-manifest.json`，记录版本、提交、构建时间、DMG 大小与 SHA-256，以及应用 `app.asar` 的 SHA-256。
-6. 正常退出旧应用，将旧包移动到 `$TMPDIR/astra-desktop-release-backups/`。
+5. 生成 `release/release-manifest.json`，记录版本、提交、构建时间、DMG 与 `latest-mac.yml` 的 SHA-256，以及应用 `app.asar` 的 SHA-256。
+6. 生成 `release/update-feed/`，包含更新清单、当前架构 DMG 和校验元数据。
+7. 正常退出旧应用，将旧包移动到 `$TMPDIR/astra-desktop-release-backups/`。
 7. 安装到 `/Applications/Astra Desktop.app`，校验文件哈希和签名。
 8. 启动安装版，通过应用快照核对运行提交和版本，并检查设置页在 1440px 与 390px 视口下的构建信息。
 9. 关闭验收实例并正常重新打开安装版。任何安装或运行核验失败都会恢复旧包。
@@ -36,7 +37,18 @@ pnpm release:verify
 
 该命令校验发布清单中的 DMG 和已安装应用。安装版运行核验的 JSON 与截图保存在 `release/verification/`。
 
-标准 `pnpm dist` 也会在清理展开应用前生成发布清单。`scripts/cleanup-release.mjs` 保留 DMG、清单和验收证据，只删除展开应用目录。
+标准 `pnpm dist` 也会在清理展开应用前生成发布清单和更新源目录。`scripts/cleanup-release.mjs` 保留 DMG、清单和验收证据，只删除展开应用目录。
+
+## 在线更新源
+
+`release/update-feed/` 是完整的待托管目录，至少包含 `latest-mac.yml`、`release-manifest.json` 和 DMG；`update-manifest.json` 额外记录每个文件的 SHA-256。发布时必须将该目录整体上传到固定 HTTPS 地址，不能只上传 YAML。
+
+- 地址按版本保存，例如 `/astra/0.1.1/`，不要用同一个 `latest` 目录覆盖历史版本。
+- 双架构分享包使用 `pnpm dist` 生成；`release:sync` 只适合当前 Mac 架构的本地安装。
+- 用户可在设置页保存地址；发布者也可通过 `ASTRA_DESKTOP_UPDATE_FEED_URL` 将其写入构建。
+- 应用启动时只检查更新。下载与安装均由用户明确触发，安装前再次确认。
+- `latest-mac.yml` 的 SHA-512 由 electron-updater 校验；发布清单的 SHA-256 用于发布审计。
+- 私有仓库不是匿名更新源。不要将 GitHub token 写入更新地址、构建变量或安装包。
 
 ## 发布检查清单
 
