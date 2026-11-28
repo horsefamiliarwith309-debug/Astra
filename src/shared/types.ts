@@ -476,6 +476,14 @@ export interface AstraEvent {
   params: Record<string, unknown>
 }
 
+export type DocumentsAccessStatus = 'unknown' | 'granted' | 'denied' | 'unavailable'
+
+export interface FileAccessSnapshot {
+  supported: boolean
+  documents: DocumentsAccessStatus
+  showGuide: boolean
+}
+
 export interface DesktopSnapshot {
   auth: AuthInfo
   collaborationTasks?: CollaborationTask[]
@@ -494,6 +502,7 @@ export interface DesktopSnapshot {
   approvals: Approval[]
   automation: AutomationState
   codexImport: CodexImportSummary | null
+  fileAccess: FileAccessSnapshot
   settings: {
     model: string
     reasoningEffort?: string
@@ -505,6 +514,9 @@ export interface DesktopSnapshot {
 
 export type DesktopApi = {
   getSnapshot(): Promise<DesktopSnapshot>
+  requestDocumentsAccess(): Promise<FileAccessSnapshot>
+  openFileAccessSettings(): Promise<void>
+  dismissFileAccessGuide(): Promise<FileAccessSnapshot>
   chooseWorkspace(): Promise<Workspace | null>
   addWorkspace(path: string): Promise<Workspace>
   createWorkspace(name: string): Promise<Workspace>

@@ -39,6 +39,7 @@ import { completeMessageStep, completeRunningSteps, completeToolStep, startMessa
 import { applySubagentInspection, applySubagentStatusToParentStep, isSubagentControlAction, linkSubagentStep, messagesForRun, parseAstraSessionInspection } from './subagents'
 import { attachmentRoot, isAttachmentPath, registerAttachmentProtocol, saveFileAttachments } from './attachments'
 import { withFilePrompt } from './file-policy'
+import { fileAccessSnapshot, inspectDocumentsAccess, openFilesAndFoldersSettings } from './file-access'
 import { isAllowedWorkspacePath, selectDesktopWorkspaces, workspaceDefinition } from './workspace-policy'
 import { activeWorkspaceConversationIds, applyWorkspaceMetadata, normalizeWorkspaceName, orderWorkspaces } from './workspace-metadata'
 import { WorkspaceMemoryStore } from './workspace-memory'
@@ -58,8 +59,10 @@ import type {
   ConversationMetadataPatch,
   DesktopApi,
   DesktopSnapshot,
+  DocumentsAccessStatus,
   FileAttachment,
   FileAttachmentInput,
+  FileAccessSnapshot,
   ModelInfo,
   ToolCall,
   Workspace,
@@ -86,6 +89,7 @@ let executable = ''
 let version = ''
 let auth: AuthInfo = { signedIn: false, summary: 'Checking Astra…' }
 let models: ModelInfo[] = []
+let documentsAccessStatus: DocumentsAccessStatus = 'unknown'
 interface ActiveTurn {
   conversationId: string
   workspaceId: string
@@ -130,6 +134,35 @@ function workspaceMemories(): WorkspaceMemoryStore {
 
 function currentAutomationState(): AutomationState {
   return desktopDriver?.getState() || { mode: 'idle', activeApp: '', lastAction: '', error: '' }
+}
+
+function currentFileAccess(guideCompleted: boolean): FileAccessSnapshot {
+  return fileAccessSnapshot(process.platform, documentsAccessStatus, guideCompleted)
+}
+
+async function requestDocumentsAccess(): Promise<FileAccessSnapshot> {
+  const data = await store.load()
+  if (process.platform === 'darwin') {
+    documentsAccessStatus = await inspectDocumentsAccess(app.getPath('documents'))
+  }
+  if (documentsAccessStatus === 'granted' && !data.fileAccessGuideCompleted) {
+    data.fileAccessGuideCompleted = true
+    await store.save()
+  }
+  const result = currentFileAccess(data.fileAccessGuideCompleted)
+  await broadcast()
+  return result
+}
+
+async function dismissFileAccessGuide(): Promise<FileAccessSnapshot> {
+  const data = await store.load()
+  if (!data.fileAccessGuideCompleted) {
+    data.fileAccessGuideCompleted = true
+    await store.save()
+  }
+  const result = currentFileAccess(data.fileAccessGuideCompleted)
+  await broadcast()
+  return result
 }
 
 function requireDesktopDriver(): DesktopAutomationDriver {
@@ -261,6 +294,7 @@ async function snapshot(): Promise<DesktopSnapshot> {
     approvals: [...approvals.values()].map(({ approval }) => approval),
     automation: currentAutomationState(),
     codexImport: data.codexImport || null,
+    fileAccess: currentFileAccess(data.fileAccessGuideCompleted),
     settings: data.settings,
   }
 }
@@ -1768,6 +1802,11 @@ function registerIpc(): void {
   }
   const api: DesktopApi = {
     getSnapshot: snapshot,
+    requestDocumentsAccess,
+    openFileAccessSettings: async () => {
+      if (process.platform === 'darwin') await openFilesAndFoldersSettings((url) => shell.openExternal(url))
+    },
+    dismissFileAccessGuide,
     chooseWorkspace: async () => {
       const result = await dialog.showOpenDialog(window!, {
         title: 'Choose an Astra project',

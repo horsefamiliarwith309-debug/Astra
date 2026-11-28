@@ -76,6 +76,7 @@ import { WorkspaceBriefingPanel } from './WorkspaceBriefingPanel'
 import { ConversationReferenceModal } from './ConversationReferenceModal'
 import { ConversationDispatchModal } from './ConversationDispatchModal'
 import { CollaborationCenter } from './CollaborationCenter'
+import { FileAccessControl } from './FileAccessControl'
 import { BuildFossil, WycccMoment, WycccObservatory } from './WycccSecrets'
 import { isWycccQuery, nextClickTimes, useWycccSecrets } from './wyccc-secrets'
 import { MemoryCenter } from './MemoryCenter'
@@ -651,6 +652,7 @@ function WorkspaceApp() {
   const [workspaceAppearanceTarget, setWorkspaceAppearanceTarget] = useState<Workspace | null>(null)
   const [workspaceMetadataBusy, setWorkspaceMetadataBusy] = useState(false)
   const [externalCapabilities, setExternalCapabilities] = useState<ExternalCapabilities | null>(null)
+  const [fileAccessBusy, setFileAccessBusy] = useState(false)
   const [externalLoading, setExternalLoading] = useState(false)
   const [wechatToken, setWechatToken] = useState('')
   const [configuringWechat, setConfiguringWechat] = useState(false)
@@ -1339,6 +1341,26 @@ function WorkspaceApp() {
     setSelectedIds([])
     void execute(() => window.astraDesktop.activateWorkspace(id))
   }
+  const requestDocumentsAccess = () => void execute(async () => {
+    setFileAccessBusy(true)
+    try {
+      const fileAccess = await window.astraDesktop.requestDocumentsAccess()
+      setSnapshot((current) => current ? { ...current, fileAccess } : current)
+      if (fileAccess.documents === 'granted') message.success('文稿访问已开启')
+    } finally {
+      setFileAccessBusy(false)
+    }
+  })
+  const openFileAccessSettings = () => void execute(() => window.astraDesktop.openFileAccessSettings())
+  const dismissFileAccessGuide = () => void execute(async () => {
+    setFileAccessBusy(true)
+    try {
+      const fileAccess = await window.astraDesktop.dismissFileAccessGuide()
+      setSnapshot((current) => current ? { ...current, fileAccess } : current)
+    } finally {
+      setFileAccessBusy(false)
+    }
+  })
   const addWorkspace = () => void execute(async () => {
     const workspace = await window.astraDesktop.chooseWorkspace()
     if (workspace) {
@@ -2017,6 +2039,27 @@ function WorkspaceApp() {
         />
       </Modal>
 
+      <Modal
+        title="允许访问文稿"
+        className="file-access-guide-modal"
+        open={snapshot.fileAccess.supported && snapshot.fileAccess.showGuide}
+        width={480}
+        centered
+        closable={false}
+        keyboard={false}
+        mask={{ closable: false }}
+        footer={null}
+      >
+        <FileAccessControl
+          value={snapshot.fileAccess}
+          busy={fileAccessBusy}
+          guide
+          onRequest={requestDocumentsAccess}
+          onOpenSettings={openFileAccessSettings}
+          onDismiss={dismissFileAccessGuide}
+        />
+      </Modal>
+
       <WorkspaceAppearanceModal
         workspace={workspaceAppearanceTarget}
         busy={workspaceMetadataBusy}
@@ -2170,6 +2213,17 @@ function WorkspaceApp() {
             <p className="settings-help">{permissionDescriptions[snapshot.settings.permissionMode]}</p>
             {snapshot.settings.permissionMode === 'bypass' && <Alert type="warning" showIcon title="此模式会跳过工具审批" description="Astra 仍会执行安全硬限制，但请只对可信任务使用。" />}
           </section>
+          {snapshot.fileAccess.supported && (
+            <section className="settings-section">
+              <h3>macOS 文件访问</h3>
+              <FileAccessControl
+                value={snapshot.fileAccess}
+                busy={fileAccessBusy}
+                onRequest={requestDocumentsAccess}
+                onOpenSettings={openFileAccessSettings}
+              />
+            </section>
+          )}
           <section className="settings-section">
             <h3>项目目录</h3>
             <div className="settings-workspaces">
