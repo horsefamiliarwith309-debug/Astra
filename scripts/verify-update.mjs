@@ -21,9 +21,11 @@ const appPath = await realpath(appPathInput)
 const evidenceDir = path.join(acceptanceRoot, 'evidence')
 const stateDir = path.join(acceptanceRoot, 'state')
 const electronDir = path.join(acceptanceRoot, 'electron')
+const homeDir = path.join(acceptanceRoot, 'home')
 await mkdir(evidenceDir, { recursive: true })
 await mkdir(stateDir, { recursive: true })
 await mkdir(electronDir, { recursive: true })
+await mkdir(homeDir, { recursive: true })
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -190,6 +192,7 @@ async function quitAcceptanceApp() {
 try {
   if ((await appPids()).length > 0) throw new Error('验收应用已有实例在运行，已停止以避免覆盖。')
   await execute('open', ['-n', '-a', appPath,
+    '--env', `HOME=${homeDir}`,
     '--env', `ASTRA_LOCAL_STATE_ROOT=${stateDir}`,
     '--env', `ASTRA_DESKTOP_UPDATE_FEED_URL=${feedUrl}`,
     '--args', `--remote-debugging-port=${debuggingPort}`, `--user-data-dir=${electronDir}`,
@@ -262,6 +265,7 @@ try {
 
   await quitAcceptanceApp()
   await execute('open', ['-n', '-a', appPath,
+    '--env', `HOME=${homeDir}`,
     '--env', `ASTRA_LOCAL_STATE_ROOT=${stateDir}`,
     '--args', `--remote-debugging-port=${debuggingPort}`, `--user-data-dir=${electronDir}`,
   ])

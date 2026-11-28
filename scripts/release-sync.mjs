@@ -73,10 +73,13 @@ async function verifyRuntime(manifest) {
   const runtimeRoot = await mkdtemp(path.join(os.tmpdir(), 'astra-desktop-release-verification-'))
   const stateRoot = path.join(runtimeRoot, 'state')
   const userDataDir = path.join(runtimeRoot, 'electron')
+  const homeDir = path.join(runtimeRoot, 'home')
   await mkdir(stateRoot)
   await mkdir(userDataDir)
+  await mkdir(homeDir)
   try {
     await execute('open', ['-n', '-a', installedAppPath,
+      '--env', `HOME=${homeDir}`,
       '--env', `ASTRA_LOCAL_STATE_ROOT=${stateRoot}`,
       '--args', `--remote-debugging-port=${port}`, `--user-data-dir=${userDataDir}`,
     ])

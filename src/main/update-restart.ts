@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 const execute = promisify(execFile)
-const inheritedEnvironmentKeys = ['ASTRA_LOCAL_STATE_ROOT', 'ASTRA_DESKTOP_UPDATE_FEED_URL']
+const inheritedEnvironmentKeys = ['HOME', 'ASTRA_LOCAL_STATE_ROOT', 'ASTRA_DESKTOP_UPDATE_FEED_URL']
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
