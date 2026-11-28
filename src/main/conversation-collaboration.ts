@@ -59,6 +59,17 @@ export function collaborationInstructionPrompt(task: CollaborationTask, originTi
   ].join('\n')
 }
 
+export function collaborationContinuationPrompt(task: CollaborationTask, targetTitle: string, prompt: string): string {
+  return [
+    '用户已主动把一次完成的协作结果交给你审阅。请评价结果、指出问题并继续完成必要工作，不要再次调用协作命令回复来源。',
+    `<collaboration_review task="${task.id}" target="${targetTitle}">`,
+    `<original_instruction>${task.instruction}</original_instruction>`,
+    `<result>${task.result || task.error || '目标对话已完成，但没有文字结果。'}</result>`,
+    `<user_request>${prompt}</user_request>`,
+    '</collaboration_review>',
+  ].join('\n')
+}
+
 export function validateCollaborationDispatch(
   origin: Conversation | undefined,
   target: Conversation | undefined,

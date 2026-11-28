@@ -48,6 +48,7 @@ import {
   SmileOutlined,
   StopOutlined,
   StarFilled,
+  TeamOutlined,
   ThunderboltOutlined,
   UploadOutlined,
   WarningFilled,
@@ -74,6 +75,7 @@ import { WorkspaceIcon } from './WorkspaceIcon'
 import { WorkspaceBriefingPanel } from './WorkspaceBriefingPanel'
 import { ConversationReferenceModal } from './ConversationReferenceModal'
 import { ConversationDispatchModal } from './ConversationDispatchModal'
+import { CollaborationCenter } from './CollaborationCenter'
 import { BuildFossil, WycccMoment, WycccObservatory } from './WycccSecrets'
 import { isWycccQuery, nextClickTimes, useWycccSecrets } from './wyccc-secrets'
 import { MemoryCenter } from './MemoryCenter'
@@ -162,6 +164,7 @@ function WorkspaceRail({
   onAdd,
   onOpenImport,
   onOpenCapabilities,
+  onOpenCollaboration,
   onOpenUsage,
   onOpenMemory,
   onSettings,
@@ -175,6 +178,7 @@ function WorkspaceRail({
   onAdd: () => void
   onOpenImport: () => void
   onOpenCapabilities: () => void
+  onOpenCollaboration: () => void
   onOpenUsage: () => void
   onOpenMemory: () => void
   onSettings: () => void
@@ -265,6 +269,9 @@ function WorkspaceRail({
         </Tooltip>
         <Tooltip title="能力中心" placement="right">
           <Button type="text" shape="circle" icon={<AppstoreOutlined />} aria-label="打开能力中心" onClick={onOpenCapabilities} className="rail-button" />
+        </Tooltip>
+        <Tooltip title="协作中心" placement="right">
+          <Button type="text" shape="circle" icon={<TeamOutlined />} aria-label="打开协作中心" onClick={onOpenCollaboration} className="rail-button" />
         </Tooltip>
         <Tooltip title="Token 用量" placement="right">
           <Button type="text" shape="circle" icon={<BarChartOutlined />} aria-label="打开用量看板" onClick={onOpenUsage} className="rail-button" />
@@ -674,7 +681,7 @@ function WorkspaceApp() {
   const [documentLoading, setDocumentLoading] = useState(false)
   const [documentError, setDocumentError] = useState('')
   const [selectedSubagentId, setSelectedSubagentId] = useState<string | null>(null)
-  const [view, setView] = useState<'chat' | 'imports' | 'capabilities' | 'usage' | 'memory'>('chat')
+  const [view, setView] = useState<'chat' | 'imports' | 'capabilities' | 'collaboration' | 'usage' | 'memory'>('chat')
   const [referenceOpen, setReferenceOpen] = useState(false)
   const [dispatchTarget, setDispatchTarget] = useState<Conversation | null>(null)
   const [detection, setDetection] = useState<CodexDetection | null>(null)
@@ -1094,6 +1101,11 @@ function WorkspaceApp() {
     setView('usage')
   }, [])
 
+  const openCollaborationView = useCallback(() => {
+    setNavigationOpen(false)
+    setView('collaboration')
+  }, [])
+
   const openMemoryView = useCallback(() => {
     setNavigationOpen(false)
     setView('memory')
@@ -1170,6 +1182,14 @@ function WorkspaceApp() {
         label: '打开 Token 用量',
         detail: '本地会话统计',
         run: openUsageView,
+      },
+      {
+        id: 'collaboration',
+        section: '命令',
+        icon: <TeamOutlined />,
+        label: '打开协作中心',
+        detail: '任务队列与结果',
+        run: openCollaborationView,
       },
       {
         id: 'imports',
@@ -1257,6 +1277,7 @@ function WorkspaceApp() {
     newConversation,
     openImportView,
     openUsageView,
+    openCollaborationView,
     paletteQuery,
     selectConversationById,
     snapshot,
@@ -1435,6 +1456,7 @@ function WorkspaceApp() {
     onAdd: () => setWorkspaceCreatorOpen(true),
     onOpenImport: openImportView,
     onOpenCapabilities: openCapabilityView,
+    onOpenCollaboration: openCollaborationView,
     onOpenUsage: openUsageView,
     onOpenMemory: openMemoryView,
     onSettings: () => setSettingsOpen(true),
@@ -1471,6 +1493,16 @@ function WorkspaceApp() {
               }).finally(() => setCodexImporting(false))
             }}
             onOpenFolder={() => void execute(() => window.astraDesktop.openCodexImport())}
+          />
+        ) : view === 'collaboration' ? (
+          <CollaborationCenter
+            snapshot={snapshot}
+            onBack={() => setView('chat')}
+            onRefresh={refresh}
+            onOpenConversation={(id) => {
+              setView('chat')
+              void execute(() => window.astraDesktop.selectConversation(id))
+            }}
           />
         ) : view === 'capabilities' ? (
           <CapabilityCenter
