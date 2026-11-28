@@ -4,7 +4,9 @@ import { access, mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { AstraProcess, turnParams } from './astra-process'
+import { AppCloseGuard } from './app-close-guard'
 import { describeTurnError, delay, isIntentionalInterruption, withActiveRunRetry } from './turn-recovery'
+import { pauseRunningTurns } from './turn-shutdown'
 import { readAuth, readModels, runCli } from './cli'
 import { DesktopStore } from './store'
 import { findAstraJournal, isAstraJournalPath, listAstraJournals, readAstraJournal } from './journal'
@@ -121,7 +123,18 @@ const hydratedAstraConversations = new Set<string>()
 const subagentPollers = new Map<string, NodeJS.Timeout>()
 const subagentSyncs = new Map<string, Promise<void>>()
 const SUBAGENT_POLL_MS = 1_200
+const turnSettlements = new Set<Promise<void>>()
+let pausingForQuit = false
 let codexRecoveryAttempted = false
+const closeGuard = new AppCloseGuard({
+  runningTaskCount,
+  confirm: confirmCloseWithRunningTasks,
+  pauseTasks: pauseTasksForQuit,
+  quit: () => app.quit(),
+  reportPauseError: (error) => {
+    dialog.showErrorBox('无法暂停并退出', `${errorText(error)}\n\nAstra Desktop 将保持打开，请稍后重试。`)
+  },
+})
 
 function capabilityEventStore(): CapabilityEventStore {
   capabilityEvents ??= new CapabilityEventStore(path.join(app.getPath('userData'), 'capability-events.json'))
@@ -319,6 +332,35 @@ function setRunning(): void {
   window?.webContents.send('astra:running', [...new Set([...activeTurns.keys(), ...startingTurns.keys()])])
 }
 
+function runningTaskCount(): number {
+  return new Set([...activeTurns.keys(), ...startingTurns.keys()]).size
+}
+
+function trackTurnSettlement(settlement: Promise<void>): void {
+  turnSettlements.add(settlement)
+  void settlement.then(
+    () => turnSettlements.delete(settlement),
+    () => turnSettlements.delete(settlement),
+  )
+}
+
+async function confirmCloseWithRunningTasks(taskCount: number): Promise<boolean> {
+  const options: Electron.MessageBoxOptions = {
+    type: 'warning',
+    title: '暂停任务并退出？',
+    message: `还有 ${taskCount} 个任务正在执行。`,
+    detail: '退出前会自动暂停任务并保存当前对话，下次打开 Astra Desktop 后可继续。',
+    buttons: ['取消', '暂停并退出'],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  }
+  const result = window && !window.isDestroyed()
+    ? await dialog.showMessageBox(window, options)
+    : await dialog.showMessageBox(options)
+  return result.response === 1
+}
+
 async function findExecutable(): Promise<string> {
   const home = os.homedir()
   const candidates = [
@@ -427,7 +469,9 @@ async function bindConversation(
   const workspace = workspaceForConversation(conversation)
   const current = await startProcess(workspace, conversation.id)
   current.events.on('notification', (method: string, params: Record<string, unknown>) => {
-    void handleNotification(conversation.id, current, method, params)
+    const handling = handleNotification(conversation.id, current, method, params)
+    if (method === 'turn/completed') trackTurnSettlement(handling)
+    else void handling
   })
   current.events.on('exit', () => {
     liveProcesses.delete(current)
@@ -436,7 +480,7 @@ async function bindConversation(
       desktopDriver?.releaseConversation(conversation.id)
     }
     if (activeTurns.get(conversation.id)?.process === current) {
-      void failTurn(conversation.id, 'Astra App Server stopped unexpectedly.')
+      trackTurnSettlement(failTurn(conversation.id, 'Astra App Server stopped unexpectedly.'))
     }
   })
   let threadId = conversation.runtimeId || conversation.id
@@ -1099,6 +1143,36 @@ async function interruptConversation(conversationId: string): Promise<void> {
   }
 }
 
+async function interruptTurnForQuit(active: ActiveTurn): Promise<void> {
+  interruptedTurns.add(active.conversationId)
+  try {
+    await active.process.request('turn/interrupt', {
+      threadId: active.threadId,
+      turnId: active.turnId,
+    }, 10_000)
+  } catch (error) {
+    if (activeTurns.get(active.conversationId) === active) {
+      interruptedTurns.delete(active.conversationId)
+      throw error
+    }
+  }
+}
+
+async function pauseTasksForQuit(): Promise<void> {
+  pausingForQuit = true
+  try {
+    await pauseRunningTurns({
+      activeTurns,
+      startingTurns,
+      settlements: turnSettlements,
+      interruptTurn: interruptTurnForQuit,
+    })
+  } catch (error) {
+    pausingForQuit = false
+    throw error
+  }
+}
+
 async function cancelCollaborationTask(taskId: string): Promise<CollaborationTask> {
   const data = await store.load()
   const task = data.collaborationTasks.find((item) => item.id === taskId)
@@ -1241,6 +1315,7 @@ async function startTurn(
   freshRuntime = false,
 ): Promise<void> {
   const conversationId = conversation.id
+  if (pausingForQuit) throw new Error('Astra Desktop 正在暂停任务并退出。')
   if (activeTurns.has(conversationId) || startingTurns.has(conversationId)) throw new Error('This conversation is still working on the previous task.')
   interruptedTurns.delete(conversationId)
   const queuedMessage = queuedMessageId
@@ -1435,7 +1510,7 @@ async function compactConversation(id: string): Promise<void> {
 }
 
 async function drainQueuedMessages(conversationId: string): Promise<void> {
-  if (activeTurns.has(conversationId) || startingTurns.has(conversationId) || queuedTurnDrains.has(conversationId)) return
+  if (pausingForQuit || activeTurns.has(conversationId) || startingTurns.has(conversationId) || queuedTurnDrains.has(conversationId)) return
   const conversation = store.getCurrent().conversations.find((item) => item.id === conversationId)
   const queued = conversation?.messages.find((message) => message.role === 'user' && message.status === 'queued')
   if (!conversation || !queued) return
@@ -2296,6 +2371,9 @@ async function createWindow(): Promise<void> {
     },
   })
   browserManager = new BrowserManager(window)
+  window.on('close', (event) => {
+    closeGuard.handleClose(event)
+  })
   window.on('closed', () => {
     browserManager?.destroy()
     browserManager = null
@@ -2363,7 +2441,8 @@ if (!singleInstanceLock) {
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit()
   })
-  app.on('before-quit', () => {
+  app.on('before-quit', (event) => {
+    if (closeGuard.handleClose(event)) return
     clearInterval(turnStallWatchdog)
     void collaborationServer?.stop()
     collaborationServer = null
