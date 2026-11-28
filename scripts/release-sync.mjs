@@ -41,7 +41,7 @@ function escapeRegExp(value) {
 async function installedPid() {
   try {
     const executable = `${installedAppPath}/Contents/MacOS/Astra Desktop`
-    const { stdout } = await execute('pgrep', ['-f', `^${escapeRegExp(executable)}$`])
+    const { stdout } = await execute('pgrep', ['-f', `^${escapeRegExp(executable)}(?:\\s.*)?$`])
     return stdout.trim().split(/\r?\n/)[0] || ''
   } catch {
     return ''
