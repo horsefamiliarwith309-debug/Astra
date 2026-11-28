@@ -180,5 +180,5 @@ try {
   console.log(JSON.stringify({ verified: true, version: manifest.version, commit: manifest.commit.short, installed: !noInstall, manifestPath }, null, 2))
 } catch (error) {
   console.error(error instanceof Error ? error.stack || error.message : error)
-  process.exitCode = 1
+  process.exit(1)
 }
