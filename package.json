@@ -13,7 +13,9 @@
     "test": "vitest run",
     "pack": "npm run build && electron-builder --dir",
     "dist": "npm run build && electron-builder",
-    "postdist": "node scripts/cleanup-release.mjs"
+    "postdist": "node scripts/release-manifest.mjs && node scripts/cleanup-release.mjs",
+    "release:sync": "node scripts/release-sync.mjs",
+    "release:verify": "node scripts/release-sync.mjs --verify"
   },
   "dependencies": {
     "@ant-design/icons": "6.3.4",
