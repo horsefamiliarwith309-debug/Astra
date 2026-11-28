@@ -72,6 +72,8 @@ const api: DesktopApi = {
   revealDocument: (path) => ipcRenderer.invoke('astra:revealDocument', path),
   writeClipboard: (text) => ipcRenderer.invoke('astra:writeClipboard', text),
   exportConversation: (id, format) => ipcRenderer.invoke('astra:exportConversation', id, format),
+  reviewConversationChanges: (conversationId, messageId) => ipcRenderer.invoke('astra:reviewConversationChanges', conversationId, messageId),
+  undoConversationChanges: (conversationId, messageId) => ipcRenderer.invoke('astra:undoConversationChanges', conversationId, messageId),
   browser: {
     open: (url) => ipcRenderer.invoke('astra:browser.open', url),
     close: () => ipcRenderer.invoke('astra:browser.close'),

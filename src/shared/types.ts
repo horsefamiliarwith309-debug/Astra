@@ -103,6 +103,7 @@ export type ChatMessage = {
   model?: string
   collaborationTaskId?: string
   continuationOfTaskId?: string
+  changes?: WorkspaceChangeSet
   attachments?: FileAttachment[]
 }
 
@@ -235,6 +236,35 @@ export interface ConversationSearchResult {
 export interface WorkspaceChange {
   status: string
   path: string
+}
+
+export interface WorkspaceFileChange {
+  status: 'added' | 'modified' | 'deleted' | 'renamed'
+  path: string
+  previousPath?: string
+  additions: number
+  deletions: number
+}
+
+export interface WorkspaceChangeSet {
+  id: string
+  messageId: string
+  workspaceId: string
+  createdAt: string
+  baselineTree: string
+  baselineIndexTree: string
+  baselineWorkspaceIndexTree: string
+  afterTree: string
+  afterIndexTree: string
+  afterWorkspaceIndexTree: string
+  files: WorkspaceFileChange[]
+  fileCount: number
+  additions: number
+  deletions: number
+  patchPath: string
+  unavailableReason?: string
+  undoUnavailableReason?: string
+  undoneAt?: string
 }
 
 export interface ProjectKnowledge {
@@ -575,6 +605,8 @@ export type DesktopApi = {
   revealDocument(path: string): Promise<void>
   writeClipboard(text: string): Promise<void>
   exportConversation(id: string, format: 'markdown' | 'json'): Promise<string | null>
+  reviewConversationChanges(conversationId: string, messageId: string): Promise<{ patch: string }>
+  undoConversationChanges(conversationId: string, messageId: string): Promise<WorkspaceChangeSet>
   interrupt(): Promise<void>
   respondApproval(id: string, decision: 'allow_once' | 'always' | 'deny'): Promise<void>
   getAutomationState(): Promise<AutomationState>
