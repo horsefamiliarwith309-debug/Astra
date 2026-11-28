@@ -9,7 +9,7 @@ import { describeTurnError, delay, isIntentionalInterruption, withActiveRunRetry
 import { pauseRunningTurns } from './turn-shutdown'
 import { readAuth, readModels, runCli } from './cli'
 import { DesktopStore } from './store'
-import { findAstraJournal, isAstraJournalPath, listAstraJournals, readAstraJournal } from './journal'
+import { findAstraJournal, isAstraJournalPath, listAstraJournals, readAstraJournal, resolveAstraJournalSelection } from './journal'
 import { codexImportRoot, detectCodexResources, importCodexSnapshot, isCodexImportConversationPath, migrateCodexWorkspacePaths, readCodexConversationSnapshot, recoverCodexImportMetadata } from './codex-import'
 import { isCodexWorkspacePath } from './codex-workspace'
 import { isAstraConversationPath, readAstraConversationSnapshot, saveAstraConversationSnapshot } from './astra-conversations'
@@ -53,6 +53,7 @@ import { isThemeMode, isThemePreset } from '@shared/appearance'
 import type {
   Approval,
   AstraEvent,
+  AstraHistoryItem,
   AuthInfo,
   AutomationState,
   CollaborationTask,
@@ -898,12 +899,35 @@ const turnStallWatchdog = setInterval(() => {
 }, TURN_STALL_CHECK_MS)
 turnStallWatchdog.unref()
 
-async function importHistory(): Promise<{ imported: number; updated: number }> {
+async function listAstraHistory(): Promise<AstraHistoryItem[]> {
+  const data = await store.load()
+  const items: AstraHistoryItem[] = []
+  for (const sourcePath of await listAstraJournals()) {
+    const journal = await readAstraJournal(sourcePath)
+    if (!journal || data.deletedConversationIds.includes(journal.id)) continue
+    const existing = data.conversations.find((conversation) => conversation.id === journal.id || conversation.runtimeId === journal.id || conversation.sourcePath === sourcePath)
+    items.push({
+      id: journal.id,
+      sourcePath,
+      title: journal.title,
+      preview: (journal.messages.find((message) => message.role === 'user') || journal.messages[0]).text.slice(0, 240),
+      createdAt: journal.createdAt,
+      updatedAt: journal.updatedAt,
+      messageCount: journal.messages.length,
+      status: existing ? (activeTurns.has(existing.id) || startingTurns.has(existing.id) ? 'running' : 'update') : 'new',
+    })
+  }
+  return items
+}
+
+async function importHistory(sourcePaths: string[]): Promise<{ imported: number; updated: number }> {
+  const selectedPaths = resolveAstraJournalSelection(await listAstraJournals(), sourcePaths)
+  if (selectedPaths.length === 0) return { imported: 0, updated: 0 }
   const data = await store.load()
   const workspace = activeWorkspace()
   let imported = 0
   let updated = 0
-  for (const sourcePath of await listAstraJournals()) {
+  for (const sourcePath of selectedPaths) {
     const journal = await readAstraJournal(sourcePath)
     if (!journal) continue
     if (data.deletedConversationIds.includes(journal.id)) continue
@@ -2125,6 +2149,7 @@ function registerIpc(): void {
     retryCollaborationTask,
     continueCollaborationTask,
     importHistory,
+    listAstraHistory,
     importCodex,
     detectCodex: async () => detectCodexResources((await store.load()).restrictWorkspaces),
     openCodexImport: async () => {

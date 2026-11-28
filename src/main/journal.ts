@@ -72,6 +72,14 @@ export async function listAstraJournals(): Promise<string[]> {
   return files.sort((a, b) => b.mtimeMs - a.mtimeMs).map((entry) => entry.filePath)
 }
 
+export function resolveAstraJournalSelection(available: string[], selected: unknown): string[] {
+  if (!Array.isArray(selected) || selected.some((item) => typeof item !== 'string')) {
+    throw new Error('请选择要导入的 Astra 会话。')
+  }
+  const selectedPaths = new Set(selected)
+  return available.filter((filePath) => selectedPaths.has(filePath))
+}
+
 export async function readAstraJournal(filePath: string): Promise<AstraJournal | null> {
   let raw: string
   try {
