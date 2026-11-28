@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
-const state = vi.hoisted(() => ({ userData: '' }))
+const state = vi.hoisted(() => ({ userData: '', home: '' }))
 vi.mock('electron', () => ({
   app: {
-    getPath: (name: string) => name === 'userData' ? state.userData : '/tmp',
+    getPath: (name: string) => name === 'userData' ? state.userData : name === 'home' ? state.home : '/tmp',
   },
 }))
 
@@ -18,6 +18,8 @@ describe('DesktopStore conversation metadata', () => {
   beforeEach(async () => {
     root = await mkdtemp(path.join(os.tmpdir(), 'astra-store-test-'))
     state.userData = root
+    state.home = path.join(root, 'home')
+    await mkdir(state.home, { recursive: true })
   })
 
   afterEach(async () => {
@@ -34,6 +36,28 @@ describe('DesktopStore conversation metadata', () => {
     }))
     const store = new DesktopStore()
     expect((await store.load()).deletedConversationIds).toEqual([])
+    expect((await store.load()).fileAccessGuideCompleted).toBe(true)
+  })
+
+  it('starts fresh installs outside Documents and shows the file access guide', async () => {
+    await mkdir(path.join(state.home, 'Documents', 'ChatGPT', 'A to A'), { recursive: true })
+    const store = new DesktopStore()
+    const data = await store.load()
+    expect(data.workspaces[0].path).toBe(state.home)
+    expect(data.fileAccessGuideCompleted).toBe(false)
+    await store.save()
+    const persisted = JSON.parse(await readFile(path.join(root, 'workspace.json'), 'utf8'))
+    expect(persisted.fileAccessGuideCompleted).toBe(false)
+  })
+
+  it('keeps a completed file access authorization dismissed across restarts', async () => {
+    const store = new DesktopStore()
+    const data = await store.load()
+    data.fileAccessGuideCompleted = true
+    await store.save()
+
+    const reloaded = new DesktopStore()
+    expect((await reloaded.load()).fileAccessGuideCompleted).toBe(true)
   })
 
   it('preserves queued messages and migrates legacy permission modes', async () => {

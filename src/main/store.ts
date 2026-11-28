@@ -3,7 +3,7 @@ import { access, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { CodexImportSummary, CollaborationTask, Conversation, DesktopSnapshot, PermissionMode, Workspace } from '@shared/types'
 import { VISIBLE_PERMISSION_MODES } from '@shared/types'
-import { applyWorkspacePolicy, DESKTOP_WORKSPACES, workspaceDefinition } from './workspace-policy'
+import { applyWorkspacePolicy, workspaceDefinition } from './workspace-policy'
 
 interface Store {
   workspaces: Workspace[]
@@ -11,6 +11,7 @@ interface Store {
   collaborationTasks: CollaborationTask[]
   subagents: Conversation[]
   codexImport: CodexImportSummary | null
+  fileAccessGuideCompleted: boolean
   settings: DesktopSnapshot['settings']
   restrictWorkspaces: boolean
   deletedConversationIds: string[]
@@ -18,23 +19,13 @@ interface Store {
 
 async function defaultWorkspace(): Promise<Workspace> {
   const home = app.getPath('home')
-  const candidates = [
-    ...DESKTOP_WORKSPACES.map((workspace) => path.join(home, 'Documents', 'ChatGPT', workspace.directory)),
-    path.join(home, 'Documents'),
-    home,
-  ]
-  for (const workspacePath of new Set(candidates)) {
-    const definition = workspaceDefinition(workspacePath)
-    if (!definition) continue
-    try {
-      await access(workspacePath)
-      return { id: crypto.randomUUID(), path: workspacePath, name: definition.name, available: true }
-    } catch {
-      continue
-    }
-  }
   const definition = workspaceDefinition(home)
-  return { id: crypto.randomUUID(), path: home, name: definition.name, available: false }
+  try {
+    await access(home)
+    return { id: crypto.randomUUID(), path: home, name: definition.name, available: true }
+  } catch {
+    return { id: crypto.randomUUID(), path: home, name: definition.name, available: false }
+  }
 }
 
 async function archiveWorkspaces(workspaces: Workspace[], conversations: Conversation[]): Promise<void> {
@@ -61,11 +52,12 @@ export class DesktopStore {
   async load(): Promise<Store> {
     if (this.data) return this.data
     try {
-      const stored = JSON.parse(await readFile(this.file, 'utf8')) as Omit<Store, 'restrictWorkspaces' | 'deletedConversationIds' | 'subagents' | 'collaborationTasks'> & { restrictWorkspaces?: boolean; deletedConversationIds?: string[]; subagents?: Conversation[]; collaborationTasks?: CollaborationTask[] }
+      const stored = JSON.parse(await readFile(this.file, 'utf8')) as Omit<Store, 'restrictWorkspaces' | 'deletedConversationIds' | 'subagents' | 'collaborationTasks' | 'fileAccessGuideCompleted'> & { restrictWorkspaces?: boolean; deletedConversationIds?: string[]; subagents?: Conversation[]; collaborationTasks?: CollaborationTask[]; fileAccessGuideCompleted?: boolean }
       this.data = {
         ...stored,
         subagents: Array.isArray(stored.subagents) ? stored.subagents : [],
         collaborationTasks: Array.isArray(stored.collaborationTasks) ? stored.collaborationTasks : [],
+        fileAccessGuideCompleted: stored.fileAccessGuideCompleted !== false,
         restrictWorkspaces: stored.restrictWorkspaces !== false,
         deletedConversationIds: Array.isArray(stored.deletedConversationIds) ? stored.deletedConversationIds : [],
       }
@@ -77,6 +69,7 @@ export class DesktopStore {
         collaborationTasks: [],
         subagents: [],
         codexImport: null,
+        fileAccessGuideCompleted: false,
         restrictWorkspaces: false,
         deletedConversationIds: [],
         settings: {
@@ -101,6 +94,7 @@ export class DesktopStore {
           collaborationTasks: this.data.collaborationTasks,
           subagents: this.data.subagents.filter((conversation) => policy.workspaces.some((workspace) => workspace.id === conversation.workspaceId)),
           codexImport: this.data.codexImport,
+          fileAccessGuideCompleted: this.data.fileAccessGuideCompleted,
           settings: policy.settings,
           restrictWorkspaces: true,
           deletedConversationIds: this.data.deletedConversationIds,
