@@ -121,6 +121,7 @@ if (process.env.INSPECT_ONLY) {
 }
 const initial = await evaluate('window.astraDesktop.getSnapshot()', apiContext)
 assert(initial.auth.signedIn, 'Astra is not signed in.')
+await evaluate(`document.querySelector('[aria-label="返回聊天"]')?.click()`)
 const workspace = await evaluate(`window.astraDesktop.addWorkspace(${JSON.stringify(repo)})`, apiContext)
 await evaluate(`window.astraDesktop.activateWorkspace(${JSON.stringify(workspace.id)})`, apiContext)
 await evaluate('window.astraDesktop.updateSettings({ permissionMode: "bypass" })', apiContext)
@@ -165,23 +166,25 @@ assert(await readFile(`${repo}/alpha.txt`, 'utf8') === 'task alpha\n', 'A refuse
 await writeFile(`${repo}/delta.txt`, 'original delta\n')
 await screenshot('change-undo-refused-1440', 1440, 900)
 
-await clickButton('.change-summary-actions button', '撤销')
+await clickButton('.change-summary-actions button', '检查点')
 await confirmUndo()
-await waitFor('Boolean(document.querySelector(".change-summary-card.is-undone"))')
+await waitFor(`window.astraDesktop.getSnapshot().then((value) => value.settings.activeConversationId !== ${JSON.stringify(conversation.id)} && value.conversations.find((item) => item.id === value.settings.activeConversationId)?.title.startsWith('检查点'))`)
 for (const [name, content] of Object.entries({ alpha: 'original alpha\n', beta: 'original beta\n', gamma: 'original gamma\n', delta: 'original delta\n', epsilon: 'original epsilon\n', zeta: 'original zeta\n' })) {
   assert(await readFile(`${repo}/${name}.txt`, 'utf8') === content, `Undo did not restore ${name}.txt.`)
 }
 assert(await readFile(`${repo}/preexisting.txt`, 'utf8') === 'keep before task\npreexisting user edit\n', 'Undo changed a preexisting user edit.')
-await screenshot('change-undone-1440', 1440, 900)
-await evaluate('document.querySelector(".change-summary-card").scrollIntoView({ block: "center" })')
+await screenshot('change-checkpoint-1440', 1440, 900)
+await evaluate('document.querySelector(".message-list").scrollIntoView({ block: "center" })')
 await new Promise((resolve) => setTimeout(resolve, 250))
-await screenshot('change-undone-390', 390, 844)
-const narrow = await evaluate('({ body: document.body.scrollWidth, viewport: window.innerWidth, card: document.querySelector(".change-summary-card").getBoundingClientRect().toJSON() })')
+await screenshot('change-checkpoint-390', 390, 844)
+const narrow = await evaluate('({ body: document.body.scrollWidth, viewport: window.innerWidth, list: document.querySelector(".message-list").getBoundingClientRect().toJSON() })')
 assert(narrow.body <= narrow.viewport, `Narrow layout overflows horizontally: ${JSON.stringify(narrow)}.`)
 snapshot = await evaluate('window.astraDesktop.getSnapshot()', apiContext)
-active = snapshot.conversations.find((item) => item.id === conversation.id)
-assert(active.messages.find((message) => message.changes)?.changes?.undoneAt, 'Undo state was not persisted.')
-const result = { signedIn: initial.auth.signedIn, version: initial.astraVersion, files: changes.fileCount, additions: changes.additions, deletions: changes.deletions, narrow, errors }
+const checkpoint = snapshot.conversations.find((item) => item.id === snapshot.settings.activeConversationId)
+assert(checkpoint.title.startsWith('检查点'), 'Checkpoint branch was not activated.')
+assert(checkpoint.messages.at(-1)?.role === 'user', 'Checkpoint did not restore the original task prompt.')
+assert(snapshot.conversations.some((item) => item.id === conversation.id), 'Checkpoint replaced the original conversation.')
+const result = { signedIn: initial.auth.signedIn, version: initial.astraVersion, files: changes.fileCount, additions: changes.additions, deletions: changes.deletions, checkpoint: checkpoint.title, narrow, errors }
 await writeFile(`${evidence}/result.json`, `${JSON.stringify(result, null, 2)}\n`)
 console.log(JSON.stringify(result, null, 2))
 assert(errors.length === 0, `Renderer errors: ${JSON.stringify(errors)}.`)

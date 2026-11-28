@@ -135,4 +135,52 @@ describe('imported resource activation', () => {
 
     expect(await readFile(path.join(stateRoot, 'skills', 'qa-skill', 'SKILL.md'), 'utf8')).toBe('user edited\n')
   })
+
+  it('activates portable plugin resources and reports capability-level diagnostics', async () => {
+    await mkdir(path.join(snapshotRoot, 'skills'), { recursive: true })
+    const plugin = async (name: string, manifest: Record<string, unknown>) => {
+      const directory = path.join(snapshotRoot, 'plugins', 'market', name, '1.0.0')
+      await mkdir(path.join(directory, '.codex-plugin'), { recursive: true })
+      await writeJson(path.join(directory, '.codex-plugin', 'plugin.json'), { name, version: '1.0.0', ...manifest })
+      return directory
+    }
+    const visual = await plugin('visual', { skills: './skills/', apps: './.app.json' })
+    await mkdir(path.join(visual, 'skills', 'visualize'), { recursive: true })
+    await writeFile(path.join(visual, 'skills', 'visualize', 'SKILL.md'), 'name: visualize\n', 'utf8')
+    const portable = await plugin('portable', { skills: './skills/' })
+    await mkdir(path.join(portable, 'skills', 'review'), { recursive: true })
+    await writeFile(path.join(portable, 'skills', 'review', 'SKILL.md'), 'name: review\n', 'utf8')
+    const secure = await plugin('secure', { mcpServers: './.mcp.json' })
+    await writeJson(path.join(secure, '.mcp.json'), {
+      mcpServers: { secureServer: { command: '/usr/bin/secure', env: { TOKEN: '<redacted>' } } },
+    })
+    await plugin('hooks-only', { hooks: { Stop: [] } })
+    await writeJson(path.join(snapshotRoot, 'mcp-servers.json'), { servers: {} })
+    await writeJson(path.join(snapshotRoot, 'plugin-config.json'), {
+      plugins: {
+        'visual@market': { enabled: true },
+        'portable@market': { enabled: true },
+        'secure@market': { enabled: true },
+        'hooks-only@market': { enabled: false },
+        'browser@openai-bundled': { enabled: true },
+      },
+    })
+
+    const result = await activateImportedResources(snapshotRoot, codexHome)
+    const inventory = await readImportedResourceInventory(snapshotRoot)
+
+    expect(result.skills).toEqual({ total: 2, activated: 2, conflicts: [] })
+    expect(result.mcpServers).toEqual({ total: 1, activated: 0, pending: ['secure:secureServer'], conflicts: [] })
+    expect(result.plugins).toEqual({ total: 5, builtinEquivalent: 1, unsupported: 1, ready: 1, needsSetup: 1, partial: 1 })
+    expect(inventory.plugins.find((plugin) => plugin.id === 'visual@market')).toMatchObject({ status: 'partial', version: '1.0.0' })
+    expect(inventory.plugins.find((plugin) => plugin.id === 'portable@market')).toMatchObject({ status: 'ready' })
+    expect(inventory.plugins.find((plugin) => plugin.id === 'secure@market')).toMatchObject({ status: 'needs_setup' })
+    expect(inventory.plugins.find((plugin) => plugin.id === 'hooks-only@market')).toMatchObject({ status: 'unsupported' })
+    expect(inventory.plugins.find((plugin) => plugin.id === 'visual@market')?.checks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ capability: 'skills', status: 'ready' }),
+      expect.objectContaining({ capability: 'apps', status: 'unsupported' }),
+    ]))
+    expect(await readFile(path.join(stateRoot, 'skills', 'visualize', 'SKILL.md'), 'utf8')).toBe('name: visualize\n')
+    expect(await readFile(path.join(stateRoot, 'skills', 'review', 'SKILL.md'), 'utf8')).toBe('name: review\n')
+  })
 })

@@ -2,7 +2,7 @@ import type { ChatMessage, Conversation, FileAttachment } from '@shared/types'
 
 export type ConversationExportFormat = 'markdown' | 'json'
 
-export type BranchAction = 'branch' | 'resend' | 'regenerate'
+export type BranchAction = 'branch' | 'resend' | 'regenerate' | 'checkpoint'
 
 export type BranchPlan = {
   action: BranchAction
@@ -77,6 +77,22 @@ export function planConversationBranch(
     prompt,
     ...(attachments.length ? { attachments } : {}),
     titlePrefix: '重新生成',
+  }
+}
+
+export function planConversationCheckpoint(parent: Conversation, messageId: string): BranchPlan {
+  const assistantIndex = parent.messages.findIndex((message) => message.id === messageId && message.role === 'assistant')
+  if (assistantIndex < 0 || parent.messages[assistantIndex].status === 'streaming') {
+    throw new Error('没有找到可恢复的任务检查点。')
+  }
+  const previousUser = [...parent.messages.slice(0, assistantIndex)].reverse()
+    .find((message) => message.role === 'user' && message.status !== 'queued' && message.status !== 'streaming')
+  const promptIndex = previousUser ? parent.messages.indexOf(previousUser) : -1
+  if (promptIndex < 0) throw new Error('检查点缺少原始任务消息。')
+  return {
+    action: 'checkpoint',
+    messages: cloneMessages(parent.messages.slice(0, promptIndex + 1)),
+    titlePrefix: '检查点',
   }
 }
 
