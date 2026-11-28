@@ -47,6 +47,7 @@ import {
   SettingOutlined,
   SmileOutlined,
   StopOutlined,
+  StarFilled,
   ThunderboltOutlined,
   UploadOutlined,
   WarningFilled,
@@ -73,6 +74,8 @@ import { WorkspaceIcon } from './WorkspaceIcon'
 import { WorkspaceBriefingPanel } from './WorkspaceBriefingPanel'
 import { ConversationReferenceModal } from './ConversationReferenceModal'
 import { ConversationDispatchModal } from './ConversationDispatchModal'
+import { BuildFossil, WycccMoment, WycccObservatory } from './WycccSecrets'
+import { isWycccQuery, nextClickTimes, useWycccSecrets } from './wyccc-secrets'
 import { MemoryCenter } from './MemoryCenter'
 import { theme } from './theme'
 import './styles.css'
@@ -290,6 +293,7 @@ function Sidebar({
   onSettings,
   onCollapse,
   onClose,
+  onLogo,
   onToggleBatch,
   onSelectionChange,
   onRename,
@@ -313,6 +317,7 @@ function Sidebar({
   onSettings: () => void
   onCollapse: () => void
   onClose?: () => void
+  onLogo: () => void
   onToggleBatch: () => void
   onSelectionChange: (ids: string[]) => void
   onRename: (conversation: Conversation) => void
@@ -343,7 +348,7 @@ function Sidebar({
   return (
     <aside className="sidebar">
       <div className="sidebar-brand">
-        <div className="brand-mark"><AstraMark size={22} /></div>
+        <button type="button" className="brand-mark brand-mark-button" aria-label="Astra 标记" onClick={onLogo}><AstraMark size={22} /></button>
         <div className="sidebar-workspace-copy">
           <strong>{activeWorkspace?.name || '选择工作区'}</strong>
           <Tooltip title={activeWorkspace?.path || '尚未选择项目目录'}>
@@ -623,6 +628,7 @@ function DataImportView({
 
 function WorkspaceApp() {
   const { message, modal } = AntApp.useApp()
+  const secrets = useWycccSecrets()
   const [snapshot, setSnapshot] = useState<DesktopSnapshot | null>(null)
   const [draft, setDraft] = useState('')
   // Selected or pasted files stay in the composer until the message is sent.
@@ -684,6 +690,9 @@ function WorkspaceApp() {
   const documentRequestRef = useRef(0)
   const inputRef = useRef<InputRef>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const logoClickTimes = useRef<number[]>([])
+  const versionClickTimes = useRef<number[]>([])
+  const collaborationNoticesRef = useRef<Set<string> | null>(null)
 
   const refresh = useCallback(async () => {
     try {
@@ -700,6 +709,21 @@ function WorkspaceApp() {
     void refresh()
     return unsubscribe
   }, [refresh])
+
+  useEffect(() => {
+    if (!snapshot) return
+    const completed = snapshot.conversations.flatMap((conversation) => conversation.messages.filter((item) => (
+      item.role === 'system' && item.status === 'completed' && item.text.startsWith('协作回传')
+    )).map((item) => item.id))
+    if (collaborationNoticesRef.current === null) {
+      collaborationNoticesRef.current = new Set(completed)
+      return
+    }
+    const unseen = completed.find((id) => !collaborationNoticesRef.current!.has(id))
+    if (!unseen) return
+    collaborationNoticesRef.current.add(unseen)
+    secrets.celebrateHandshake()
+  }, [snapshot, secrets.celebrateHandshake])
 
   const conversation = snapshot?.conversations.find((item) => item.id === snapshot.settings.activeConversationId) || null
   const queuedMessages = conversation?.messages.filter((message) => message.role === 'user' && message.status === 'queued') || []
@@ -1192,6 +1216,14 @@ function WorkspaceApp() {
     ]
     const matchText = (value: string) => !query || value.toLocaleLowerCase().includes(query)
     const commandMatches = commands.filter((item) => matchText(`${item.label} ${item.detail}`))
+    const secretMatches: PaletteItem[] = isWycccQuery(paletteQuery) ? [{
+      id: 'wyccc-observatory',
+      section: '✦',
+      icon: <StarFilled />,
+      label: '✦ 来自作者的工作台',
+      detail: '观星台',
+      run: secrets.openObservatory,
+    }] : []
     const workspaceNames = new Map((snapshot?.workspaces || []).map((workspace) => [workspace.id, workspace.name]))
     const conversationMatches = (snapshot?.conversations || []).filter((item) => {
       if (!query) return true
@@ -1217,7 +1249,7 @@ function WorkspaceApp() {
           run: () => selectConversationById(item.id),
         } satisfies PaletteItem
       })
-    return [...commandMatches, ...conversationMatches]
+    return [...secretMatches, ...commandMatches, ...conversationMatches]
   }, [
     applyPromptTemplate,
     conversation,
@@ -1228,6 +1260,7 @@ function WorkspaceApp() {
     paletteQuery,
     selectConversationById,
     snapshot,
+    secrets.openObservatory,
   ])
 
   useEffect(() => {
@@ -1278,6 +1311,8 @@ function WorkspaceApp() {
   }
 
   const selectWorkspace = (id: string) => {
+    const workspace = snapshot?.workspaces.find((item) => item.id === id)
+    if (workspace) secrets.ignite(workspace)
     setConversationPanelOpen(true)
     setBatchMode(false)
     setSelectedIds([])
@@ -1382,6 +1417,10 @@ function WorkspaceApp() {
     onArchive: archiveConversations,
     onDelete: deleteConversations,
     onSideTask: startSideTask,
+    onLogo: () => {
+      logoClickTimes.current = nextClickTimes(logoClickTimes.current, Date.now(), 5)
+      if (logoClickTimes.current.length === 0) secrets.showAuthorNote()
+    },
     onDelegate: (target: Conversation) => {
       if (conversation && conversation.id !== target.id) setDispatchTarget(target)
     },
@@ -2063,7 +2102,20 @@ function WorkspaceApp() {
             <h3>连接</h3>
             <div className="connection-status"><span className={`account-dot ${snapshot.auth.signedIn ? 'online' : ''}`} /><div><strong>{snapshot.auth.signedIn ? '已登录 MOI' : '未登录'}</strong><p>{snapshot.auth.summary}</p></div></div>
             <Button icon={<ReloadOutlined />} onClick={() => void execute(() => window.astraDesktop.refreshAuth(), '登录状态已刷新')}>刷新登录状态</Button>
-            <div className="settings-meta">Astra CLI {snapshot.astraVersion || '未检测到'}<br /><span>{snapshot.astraPath}</span></div>
+            <button
+              type="button"
+              className="settings-meta settings-version-button"
+              aria-label="Astra 构建信息"
+              onClick={() => {
+                versionClickTimes.current = nextClickTimes(versionClickTimes.current, Date.now(), 3)
+                if (versionClickTimes.current.length === 0) {
+                  setSettingsOpen(false)
+                  secrets.showFossil()
+                }
+              }}
+            >
+              Astra CLI {snapshot.astraVersion || '未检测到'}<br /><span>{snapshot.astraPath}</span>
+            </button>
           </section>
           <section className="settings-section">
             <h3>默认模型</h3>
@@ -2171,6 +2223,10 @@ function WorkspaceApp() {
           </section>
         </div>
       </Drawer>
+
+      <WycccObservatory open={secrets.observatoryOpen} discovered={secrets.discovered} onClose={secrets.closeObservatory} />
+      <WycccMoment ignition={secrets.ignition} handshake={secrets.handshake} note={secrets.note} />
+      <BuildFossil open={secrets.fossilOpen} onClose={secrets.closeFossil} build={snapshot.build} cliVersion={snapshot.astraVersion} />
     </div>
   )
 }

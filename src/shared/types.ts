@@ -476,6 +476,11 @@ export interface AstraEvent {
 
 export interface DesktopSnapshot {
   auth: AuthInfo
+  build?: {
+    commit: string
+    time: string
+    appVersion: string
+  }
   astraVersion: string
   astraPath: string
   models: ModelInfo[]
