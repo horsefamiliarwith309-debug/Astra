@@ -128,6 +128,7 @@ describe('conversation collaboration', () => {
     const socketPath = path.join(root, 'collaboration.sock')
     const server = new ConversationCollaborationServer(socketPath, async (request) => ({
       origin: request.originConversationId,
+      session: request.sessionToken,
       command: request.command,
       args: request.args,
       requestId: request.requestId,
@@ -139,9 +140,10 @@ describe('conversation collaboration', () => {
         ...process.env,
         ASTRA_DESKTOP_COLLABORATION_SOCKET: socketPath,
         ASTRA_DESKTOP_CONVERSATION_ID: 'conversation-a',
+        ASTRA_DESKTOP_COLLABORATION_TOKEN: 'test-session-token',
       }
       const listed = JSON.parse((await execute(process.execPath, [cli, 'list'], { env: environment, encoding: 'utf8' })).stdout)
-      expect(listed).toMatchObject({ origin: 'conversation-a', command: 'list', args: [] })
+      expect(listed).toMatchObject({ origin: 'conversation-a', session: 'test-session-token', command: 'list', args: [] })
 
       const sent = JSON.parse((await execute(process.execPath, [cli, 'send', 'conversation-b', 'Review the parser'], { env: environment, encoding: 'utf8' })).stdout)
       expect(sent).toMatchObject({ command: 'send', args: ['conversation-b', 'Review the parser'] })
