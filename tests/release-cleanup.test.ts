@@ -14,6 +14,7 @@ describe('release cleanup', () => {
     const armApp = path.join(release, 'mac-arm64', 'Astra Desktop.app')
     const intelApp = path.join(release, 'mac', 'Astra Desktop.app')
     const dmg = path.join(release, 'Astra Desktop-0.1.0-arm64.dmg')
+    const manifest = path.join(release, 'release-manifest.json')
     const gitMetadata = path.join(root, '.git')
     const sourceFile = path.join(root, 'src', 'main.ts')
 
@@ -22,6 +23,7 @@ describe('release cleanup', () => {
       mkdirSync(intelApp, { recursive: true })
       mkdirSync(path.dirname(sourceFile), { recursive: true })
       writeFileSync(dmg, 'fixture')
+      writeFileSync(manifest, '{}\n')
       writeFileSync(gitMetadata, 'gitdir: /protected/worktree/.git\n')
       writeFileSync(sourceFile, 'export const preserved = true\n')
       execFileSync(process.execPath, [cleanupScript], { cwd: root, stdio: 'pipe' })
@@ -29,6 +31,7 @@ describe('release cleanup', () => {
       expect(existsSync(path.dirname(armApp))).toBe(false)
       expect(existsSync(path.dirname(intelApp))).toBe(false)
       expect(existsSync(dmg)).toBe(true)
+      expect(existsSync(manifest)).toBe(true)
       expect(readFileSync(gitMetadata, 'utf8')).toContain('/protected/worktree/.git')
       expect(readFileSync(sourceFile, 'utf8')).toContain('preserved = true')
     } finally {
