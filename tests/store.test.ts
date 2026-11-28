@@ -37,6 +37,20 @@ describe('DesktopStore conversation metadata', () => {
     const store = new DesktopStore()
     expect((await store.load()).deletedConversationIds).toEqual([])
     expect((await store.load()).fileAccessGuideCompleted).toBe(true)
+    expect((await store.load()).settings.themePreset).toBe('terracotta')
+    expect((await store.load()).settings.themeMode).toBe('light')
+  })
+
+  it('persists appearance preferences across restarts', async () => {
+    const store = new DesktopStore()
+    const data = await store.load()
+    data.settings.themePreset = 'ocean'
+    data.settings.themeMode = 'dark'
+    await store.save()
+
+    const reloaded = new DesktopStore()
+    expect((await reloaded.load()).settings.themePreset).toBe('ocean')
+    expect((await reloaded.load()).settings.themeMode).toBe('dark')
   })
 
   it('starts fresh installs outside Documents and shows the file access guide', async () => {
