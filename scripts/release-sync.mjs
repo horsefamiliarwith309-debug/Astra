@@ -9,6 +9,7 @@ import electronBuilder from 'electron-builder'
 import {
   assertReleasableStatus,
   createReleaseManifest,
+  installedProcessPattern,
   recordInstallation,
   verifyInstalledApp,
   verifyReleaseManifest,
@@ -34,14 +35,9 @@ async function delay(ms) {
   await new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-function escapeRegExp(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
 async function installedPid() {
   try {
-    const executable = `${installedAppPath}/Contents/MacOS/Astra Desktop`
-    const { stdout } = await execute('pgrep', ['-f', `^${escapeRegExp(executable)}(?:\\s.*)?$`])
+    const { stdout } = await execute('pgrep', ['-f', installedProcessPattern(installedAppPath)])
     return stdout.trim().split(/\r?\n/)[0] || ''
   } catch {
     return ''

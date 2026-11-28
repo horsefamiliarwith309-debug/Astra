@@ -16,6 +16,12 @@ export function assertReleasableStatus(status, allowDirty = false) {
   }
 }
 
+export function installedProcessPattern(appPath) {
+  const executable = `${appPath}/Contents/MacOS/Astra Desktop`
+  const escaped = executable.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return `^${escaped}([[:space:]].*)?$`
+}
+
 export function assertRuntimeBuild(manifest, runtime) {
   if (runtime.appVersion !== manifest.version || runtime.commit !== manifest.commit.short) {
     throw new Error(`运行版本不一致：期望 ${manifest.version} (${manifest.commit.short})，实际 ${runtime.appVersion} (${runtime.commit})`)

@@ -6,6 +6,7 @@ import {
   assertReleasableStatus,
   assertRuntimeBuild,
   createReleaseManifest,
+  installedProcessPattern,
   recordInstallation,
   verifyInstalledApp,
   verifyReleaseManifest,
@@ -97,5 +98,11 @@ describe('release manifest and installation verification', () => {
     expect(() => assertReleasableStatus('')).not.toThrow()
     expect(() => assertReleasableStatus(' M src/main/index.ts')).toThrow('干净的 Git 工作区')
     expect(() => assertReleasableStatus(' M src/main/index.ts', true)).not.toThrow()
+  })
+
+  it('uses a POSIX process pattern that allows launch arguments', () => {
+    expect(installedProcessPattern('/Applications/Astra Desktop.app')).toBe(
+      '^/Applications/Astra Desktop\\.app/Contents/MacOS/Astra Desktop([[:space:]].*)?$',
+    )
   })
 })
