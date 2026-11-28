@@ -58,6 +58,10 @@
         "to": "app-update.yml"
       }
     ],
+    "publish": {
+      "provider": "generic",
+      "url": "https://updates.example.invalid/astra"
+    },
     "asarUnpack": [
       "out/main/desktop-input",
       "out/main/astra-speech.app/**/*",
