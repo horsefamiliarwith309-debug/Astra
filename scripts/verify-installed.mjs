@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { access, constants, mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { assertRuntimeBuild } from './release-utils.mjs'
@@ -9,6 +9,15 @@ if (!port || !manifestPath) throw new Error('ASTRA_VERIFY_PORT and ASTRA_VERIFY_
 const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const evidenceDir = path.join(repoRoot, 'release', 'verification')
+const installedAppPath = process.env.ASTRA_INSTALL_PATH || '/Applications/Astra Desktop.app'
+const speechHelperBundlePath = path.join(installedAppPath, 'Contents', 'Resources', 'app.asar.unpacked', 'out', 'main', 'astra-speech.app')
+const speechHelperPath = path.join(speechHelperBundlePath, 'Contents', 'MacOS', 'astra-speech')
+const speechHelperInfoPath = path.join(speechHelperBundlePath, 'Contents', 'Info.plist')
+await access(speechHelperPath, constants.X_OK).catch(() => { throw new Error(`安装版缺少可执行的语音助手：${speechHelperPath}`) })
+const speechHelperInfo = await readFile(speechHelperInfoPath, 'utf8')
+for (const key of ['NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription']) {
+  if (!speechHelperInfo.includes(`<key>${key}</key>`)) throw new Error(`语音助手缺少权限用途说明：${key}`)
+}
 await mkdir(evidenceDir, { recursive: true })
 
 async function delay(ms) {
@@ -117,7 +126,7 @@ try {
   }
   if (errors.length > 0) throw new Error(`安装版渲染错误：${JSON.stringify(errors)}`)
 
-  const result = { runtime, expectedText, narrow, settingsVisible: true, errors }
+  const result = { runtime, expectedText, narrow, speechHelperPath, speechHelperInfoPath, settingsVisible: true, errors }
   await writeFile(path.join(evidenceDir, 'runtime.json'), `${JSON.stringify(result, null, 2)}\n`, 'utf8')
   console.log(JSON.stringify(result, null, 2))
 } finally {

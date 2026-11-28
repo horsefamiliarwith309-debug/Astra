@@ -111,9 +111,9 @@ describe('speech helper protocol', () => {
   })
 
   it('resolves development and packaged helper locations', () => {
-    expect(resolveSpeechHelperPath({ platform: 'darwin', mainDirectory: '/app/out/main' })).toBe('/app/out/main/astra-speech')
+    expect(resolveSpeechHelperPath({ platform: 'darwin', mainDirectory: '/app/out/main' })).toBe('/app/out/main/astra-speech.app/Contents/MacOS/astra-speech')
     expect(resolveSpeechHelperPath({ packaged: true, resourcesPath: '/Astra.app/Contents/Resources' })).toBe(
-      '/Astra.app/Contents/Resources/app.asar.unpacked/main/astra-speech',
+      '/Astra.app/Contents/Resources/app.asar.unpacked/out/main/astra-speech.app/Contents/MacOS/astra-speech',
     )
     expect(resolveSpeechHelperPath({ helperPath: '/tmp/custom-helper' })).toBe('/tmp/custom-helper')
     expect(resolveSpeechHelperPath({ platform: 'linux' })).toBe('')

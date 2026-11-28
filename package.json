@@ -52,7 +52,7 @@
     ],
     "asarUnpack": [
       "out/main/desktop-input",
-      "out/main/astra-speech"
+      "out/main/astra-speech.app/**/*"
     ],
     "afterSign": "scripts/adhoc-sign.cjs",
     "mac": {
