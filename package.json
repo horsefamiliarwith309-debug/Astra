@@ -48,15 +48,15 @@
     "directories": {
       "output": "release"
     },
-    "publish": [
-      {
-        "provider": "generic",
-        "url": "https://updates.example.invalid/astra"
-      }
-    ],
     "files": [
       "out/**/*",
       "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "app-update.yml",
+        "to": "app-update.yml"
+      }
     ],
     "asarUnpack": [
       "out/main/desktop-input",

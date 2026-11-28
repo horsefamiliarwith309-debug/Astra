@@ -60,7 +60,8 @@ pnpm release:verify
 
 - `main` 工作区干净，发布提交就是准备交付的提交。
 - 类型检查、全部测试和生产构建通过。
-- DMG 的 SHA-256 与发布清单一致。
+- DMG 与更新 ZIP 的 SHA-256 与发布清单一致。
+- 安装版包含 `app-update.yml`，更新器缓存目录配置有效。
 - 安装后的 `app.asar` 与打包产物一致。
 - 应用快照中的 `build.appVersion` 和 `build.commit` 与清单一致。
 - 设置 → 连接中直接显示“桌面版 版本号 · 提交”。
