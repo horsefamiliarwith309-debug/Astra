@@ -6,9 +6,16 @@ const inspection = {
   run_tree: {
     runs: [
       { run_id: 'root', depth: 0, status: 'running' },
-      { run_id: 'child', parent_run_id: 'root', depth: 1, status: 'completed', agent_name: 'Research agent' },
+      { run_id: 'child', parent_run_id: 'root', depth: 1, status: 'completed', agent_name: 'Research agent', created_at: '2026-11-27T00:00:00Z' },
     ],
   },
+  run_projections: [{
+    run_id: 'child',
+    recent_events: [
+      { type: 'tool_request', request_id: 'request-1', tool: 'read_file', args: { path: '/workspace/acceptance.md' } },
+      { type: 'text_done', model_item_id: 'message-1', full_text: 'Findings ready' },
+    ],
+  }],
   transcript: {
     items: [
       { session_id: 'session', run_id: 'child', item_seq: 1, role: 'user', content: 'Research the topic', created_at: '2026-11-27T00:00:00Z' },
@@ -37,16 +44,36 @@ function subagent(): Conversation {
 describe('Astra subagent inspection', () => {
   it('parses child runs and groups transcript messages by run', () => {
     const parsed = parseAstraSessionInspection(inspection)
-    expect(parsed.runs).toEqual([{ runId: 'root', parentRunId: undefined, depth: 0, name: undefined, status: 'running' }, {
-      runId: 'child', parentRunId: 'root', depth: 1, name: 'Research agent', status: 'completed',
+    expect(parsed.runs).toEqual([{ runId: 'root', parentRunId: undefined, depth: 0, name: undefined, status: 'running', createdAt: undefined }, {
+      runId: 'child', parentRunId: 'root', depth: 1, name: 'Research agent', status: 'completed', createdAt: '2026-11-27T00:00:00Z',
     }])
     expect(messagesForRun(parsed, 'child').map((message) => message.text)).toEqual(['Research the topic', 'Findings ready'])
+    expect(messagesForRun(parsed, 'child')[1].steps?.[0]).toMatchObject({ kind: 'read', title: '读取文件', detail: '/workspace/acceptance.md' })
     expect(messagesForRun(parsed, 'root').map((message) => message.text)).toEqual(['Parent answer'])
+  })
+
+  it('shows live tool activity before the running child has a persisted transcript', () => {
+    const parsed = parseAstraSessionInspection({
+      run_tree: { runs: [{ run_id: 'child', parent_run_id: 'root', depth: 1, status: 'running', created_at: '2026-11-27T00:00:00Z' }] },
+      transcript: { items: [] },
+      run_projections: [{
+        run_id: 'child',
+        recent_events: [
+          { type: 'tool_request', request_id: 'request-1', tool: 'web_fetch', args: { url: 'https://example.com/source' } },
+          { type: 'tool_request', request_id: 'request-2', tool: 'grep', args: { path: '/workspace/source.md', pattern: 'evidence' } },
+        ],
+      }],
+    })
+    const messages = messagesForRun(parsed, 'child')
+    expect(messages).toHaveLength(1)
+    expect(messages[0].steps?.map((step) => step.title)).toEqual(['网页操作', '搜索内容'])
+    expect(messages[0].steps?.[1].detail).toBe('evidence · /workspace/source.md')
   })
 
   it('distinguishes spawn calls from wait and result-control calls', () => {
     expect(isSubagentControlAction('Agent: wait')).toBe(true)
     expect(isSubagentControlAction('Agent: get_result')).toBe(true)
+    expect(isSubagentControlAction('Send message: explore_123: continue')).toBe(true)
     expect(isSubagentControlAction('Spawn agent: Research')).toBe(false)
   })
 
