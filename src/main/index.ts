@@ -49,6 +49,7 @@ import { buildWorkspaceBriefing, conversationReference, readProjectKnowledge, sh
 import { collaborationContinuationPrompt, collaborationInstructionPrompt, collaborationInstructions, conversationListItem, conversationReadout, ConversationCollaborationServer, ensureCollaborationCli, referencedConversationsPrompt, validateCollaborationDispatch, type CollaborationRequest } from './conversation-collaboration'
 import { buildInfo } from './build-info'
 import { captureWorkspaceTree, createWorkspaceChangeSet, readWorkspaceChangeSetPatch, undoWorkspaceChangeSet, type WorkspaceTreeSnapshot } from './change-set'
+import { appendConversationCheckpoint, checkpointContinuationPrompt, checkpointHistory, isLatestConversationCheckpoint, readTaskCheckpointMessage, removeTaskCheckpointData, restoreWorkspaceCheckpoint, retainTaskCheckpointTrees, saveTaskCheckpointMessage } from './task-checkpoints'
 import { isThemeMode, isThemePreset } from '@shared/appearance'
 import type {
   Approval,
@@ -69,6 +70,7 @@ import type {
   FileAttachmentInput,
   FileAccessSnapshot,
   ModelInfo,
+  TaskCheckpoint,
   ToolCall,
   Workspace,
   WorkspaceChangeSet,
@@ -106,6 +108,7 @@ interface ActiveTurn {
   runId?: string
   collaborationTaskId?: string
   changeBaseline?: WorkspaceTreeSnapshot
+  checkpointId?: string
 }
 const activeTurns = new Map<string, ActiveTurn>()
 const startingTurnBaselines = new Map<string, WorkspaceTreeSnapshot>()
@@ -113,6 +116,7 @@ const interruptedTurns = new Set<string>()
 const startingTurns = new Set<string>()
 const queuedTurnDrains = new Set<string>()
 const recoveringTurns = new Set<string>()
+const workspaceRestoreLocks = new Map<string, string>()
 const TURN_STALL_TIMEOUT_MS = Number(process.env.ASTRA_DESKTOP_TURN_STALL_MS) || 5 * 60_000
 const TURN_STALL_CHECK_MS = 15_000
 const conversationCreations = new Map<string, Promise<Conversation>>()
@@ -455,6 +459,104 @@ async function attachWorkspaceChangeSet(conversation: Conversation, message: Cha
   }
 }
 
+async function createTaskCheckpoint(
+  conversation: Conversation,
+  input: {
+    messageId: string
+    kind: TaskCheckpoint['kind']
+    label: string
+    status: TaskCheckpoint['status']
+    stepId?: string
+    workspaceTree?: WorkspaceTreeSnapshot | null
+    messageSnapshot?: ChatMessage
+    pinnedCheckpointId?: string
+    runtimeId?: string
+    fileCount?: number
+    additions?: number
+    deletions?: number
+  },
+): Promise<TaskCheckpoint> {
+  const now = new Date().toISOString()
+  const checkpoint: TaskCheckpoint = {
+    id: crypto.randomUUID(),
+    conversationId: conversation.id,
+    messageId: input.messageId,
+    kind: input.kind,
+    label: input.label,
+    status: input.status,
+    createdAt: now,
+    updatedAt: now,
+    messageCount: conversation.messages.length,
+    ...(input.stepId ? { stepId: input.stepId } : {}),
+    ...(input.runtimeId ? { runtimeId: input.runtimeId } : {}),
+    ...(input.workspaceTree ? { workspaceTree: input.workspaceTree } : {}),
+    ...(input.fileCount !== undefined ? { fileCount: input.fileCount } : {}),
+    ...(input.additions !== undefined ? { additions: input.additions } : {}),
+    ...(input.deletions !== undefined ? { deletions: input.deletions } : {}),
+    ...(!input.workspaceTree ? { unavailableReason: '当前工作区不是 Git 仓库，检查点只保存对话状态。' } : {}),
+  }
+  const sourceMessage = input.messageSnapshot || conversation.messages.find((item) => item.id === input.messageId)
+  if (sourceMessage) {
+    try {
+      checkpoint.messageSnapshotPath = await saveTaskCheckpointMessage(checkpoint.id, sourceMessage)
+    } catch {
+      checkpoint.messageSnapshot = structuredClone(sourceMessage)
+    }
+  } else {
+    checkpoint.unavailableReason = '检查点对应的消息快照不可用。'
+  }
+  if (checkpoint.workspaceTree) {
+    try {
+      await retainTaskCheckpointTrees(checkpoint)
+    } catch {
+      delete checkpoint.workspaceTree
+      checkpoint.unavailableReason = '无法保留 Git 快照，这个检查点只保存对话状态。'
+    }
+  }
+  const evicted = appendConversationCheckpoint(conversation, checkpoint, input.pinnedCheckpointId)
+  await Promise.all(evicted.map((item) => removeTaskCheckpointData(item).catch(() => undefined)))
+  return checkpoint
+}
+
+async function persistCheckpointState(conversation: Conversation): Promise<void> {
+  await persistConversationSnapshot(conversation)
+  await store.save()
+  await broadcast()
+}
+
+async function finalizeTurnCheckpoint(
+  conversation: Conversation,
+  active: ActiveTurn | undefined,
+  status: TaskCheckpoint['status'],
+  message?: ChatMessage,
+): Promise<void> {
+  const checkpoint = conversation.checkpoints?.find((item) => item.id === active?.checkpointId)
+    || conversation.checkpoints?.find((item) => item.kind === 'turn_started' && item.status === 'running')
+  if (!checkpoint) return
+  checkpoint.status = status
+  checkpoint.updatedAt = new Date().toISOString()
+  checkpoint.messageCount = conversation.messages.length
+  const workspace = workspaceForConversation(conversation)
+  const tree = await captureWorkspaceTree(workspace.path).catch(() => null)
+  if (message?.changes) {
+    checkpoint.fileCount = message.changes.fileCount
+    checkpoint.additions = message.changes.additions
+    checkpoint.deletions = message.changes.deletions
+  }
+  await createTaskCheckpoint(conversation, {
+    messageId: message?.id || checkpoint.messageId,
+    kind: status === 'completed' ? 'turn_completed' : status === 'interrupted' ? 'turn_interrupted' : 'turn_failed',
+    label: status === 'completed' ? '任务完成' : status === 'interrupted' ? '任务中断' : '任务失败',
+    status,
+    workspaceTree: tree,
+    messageSnapshot: message ? structuredClone(message) : undefined,
+    runtimeId: conversation.runtimeId,
+    fileCount: checkpoint.fileCount,
+    additions: checkpoint.additions,
+    deletions: checkpoint.deletions,
+  })
+}
+
 function conversationChangeSet(conversationId: string, messageId: string): { conversation: Conversation; changes: WorkspaceChangeSet } {
   const conversation = store.getCurrent().conversations.find((item) => item.id === conversationId)
   const changes = conversation?.messages.find((item) => item.id === messageId)?.changes
@@ -716,14 +818,30 @@ async function handleNotification(conversationId: string, current: AstraProcess,
       completeMessageStep(messageSteps(message), now)
     } else if (item?.type === 'dynamicToolCall') {
       const name = item.name || item.tool || ''
+      const message = streamingMessage(conversation)
       const tool = runningTool(conversation, name)
       if (tool) {
         tool.status = 'completed'
         tool.durationMs = item.durationMs
       }
-      const steps = messageSteps(streamingMessage(conversation))
+      const steps = messageSteps(message)
       const latest = [...steps].reverse().find((step) => step.toolName === name && step.status === 'running')
       if (latest?.kind !== 'subagent') completeToolStep(steps, name, item.durationMs, now)
+      const messageSnapshot = structuredClone(message)
+      const pinnedCheckpointId = active?.checkpointId || conversation.checkpoints?.find((checkpoint) => checkpoint.kind === 'turn_started' && checkpoint.status === 'running')?.id
+      const tree = await captureWorkspaceTree(workspaceForConversation(conversation).path).catch(() => null)
+      await createTaskCheckpoint(conversation, {
+        messageId: message.id,
+        stepId: latest?.id,
+        kind: 'step_completed',
+        label: tool?.description || name || '工具步骤',
+        status: 'completed',
+        workspaceTree: tree,
+        messageSnapshot,
+        pinnedCheckpointId,
+        runtimeId: conversation.runtimeId,
+      })
+      await persistCheckpointState(conversation)
     }
   } else if (method === 'turn/runtimeFeedback') {
     const feedback = params.runtimeFeedback as { identity?: { run_id?: string } } | undefined
@@ -788,6 +906,7 @@ async function handleNotification(conversationId: string, current: AstraProcess,
     }
     stopSubagentPolling(conversationId)
     await attachWorkspaceChangeSet(conversation, message, active?.changeBaseline || startingTurnBaselines.get(conversationId))
+    await finalizeTurnCheckpoint(conversation, active, status === 'completed' ? 'completed' : interrupted ? 'interrupted' : 'failed', message)
     activeTurns.delete(conversationId)
     interruptedTurns.delete(conversationId)
     recoveringTurns.delete(conversationId)
@@ -862,6 +981,7 @@ async function failTurn(conversationId: string, text: string, assistantMessageId
     })
     conversation.updatedAt = new Date().toISOString()
     if (message?.status === 'streaming') await attachWorkspaceChangeSet(conversation, message, changeBaseline)
+    await finalizeTurnCheckpoint(conversation, active, interrupted ? 'interrupted' : 'failed', message)
     await persistConversationSnapshot(conversation)
     await store.save()
   }
@@ -1337,10 +1457,15 @@ async function startTurn(
   attachments: FileAttachment[],
   queuedMessageId?: string,
   freshRuntime = false,
+  allowWorkspaceRestore = false,
 ): Promise<void> {
   const conversationId = conversation.id
   if (pausingForQuit) throw new Error('Astra Desktop 正在暂停任务并退出。')
   if (activeTurns.has(conversationId) || startingTurns.has(conversationId)) throw new Error('This conversation is still working on the previous task.')
+  const restoreOwner = workspaceRestoreLocks.get(workspaceForConversation(conversation).id)
+  if (restoreOwner && restoreOwner !== conversationId && !allowWorkspaceRestore) {
+    throw new Error('工作区正在恢复检查点，请稍后再开始任务。')
+  }
   interruptedTurns.delete(conversationId)
   const queuedMessage = queuedMessageId
     ? conversation.messages.find((message) => message.id === queuedMessageId && message.role === 'user' && message.status === 'queued')
@@ -1350,6 +1475,7 @@ async function startTurn(
   let current: AstraProcess | null = null
   let pendingUserMessageId: string | undefined
   let assistantMessageId: string | undefined
+  let turnCheckpointId: string | undefined
   try {
     const data = await store.load()
     const collaborationTask = queuedMessage?.collaborationTaskId
@@ -1439,6 +1565,15 @@ async function startTurn(
       conversation.title = titleSource.length > 42 ? `${titleSource.slice(0, 42)}…` : titleSource
     }
     conversation.updatedAt = now
+    const turnCheckpoint = await createTaskCheckpoint(conversation, {
+      messageId: assistantMessage.id,
+      kind: 'turn_started',
+      label: `开始 · ${titleSource.slice(0, 80)}`,
+      status: 'running',
+      workspaceTree: changeBaseline,
+      runtimeId: conversation.runtimeId,
+    })
+    turnCheckpointId = turnCheckpoint.id
     await persistConversationSnapshot(conversation)
     await store.save()
     await broadcast()
@@ -1474,7 +1609,10 @@ async function startTurn(
       lastActivityAt: Date.now(),
       collaborationTaskId: queuedMessage?.collaborationTaskId,
       changeBaseline: changeBaseline || undefined,
+      checkpointId: turnCheckpointId,
     })
+    const runningCheckpoint = conversation.checkpoints?.find((item) => item.id === turnCheckpointId)
+    if (runningCheckpoint) runningCheckpoint.runtimeId = conversation.runtimeId
     if (codexSeed || branchSeed || sideTaskParent) {
       conversation.contextSeeded = true
     }
@@ -1750,6 +1888,7 @@ async function deleteConversations(ids: string[]): Promise<void> {
       if (error.code !== 'ENOENT') throw error
     })
   }
+  await Promise.all(targets.flatMap((conversation) => conversation.checkpoints || []).map((checkpoint) => removeTaskCheckpointData(checkpoint)))
   const referencedAttachments = new Set(data.conversations.flatMap((conversation) => (
     conversation.messages.flatMap((message) => message.attachments?.map((attachment) => attachment.path) || [])
   )))
@@ -1810,6 +1949,7 @@ async function createMessageBranch(
   messageId: string,
   action: BranchAction,
   promptOverride?: string,
+  messageSnapshot?: ChatMessage,
 ): Promise<{ conversation: Conversation; prompt?: string; attachments: FileAttachment[] }> {
   await hydrateConversations()
   const data = await store.load()
@@ -1818,6 +1958,10 @@ async function createMessageBranch(
   const plan = action === 'branch'
     ? planConversationBranch(parent, messageId, action)
     : planConversationBranch(parent, messageId, action, promptOverride || '')
+  if (messageSnapshot) {
+    const index = plan.messages.findIndex((message) => message.id === messageId)
+    if (index >= 0) plan.messages[index] = structuredClone(messageSnapshot)
+  }
   const workspace = workspaceForConversation(parent)
   const id = await startNativeThreadId(workspace)
   const now = new Date().toISOString()
@@ -1849,6 +1993,84 @@ async function createMessageBranch(
 async function branchFromMessage(conversationId: string, messageId: string): Promise<Conversation> {
   const { conversation } = await createMessageBranch(conversationId, messageId, 'branch')
   return conversation
+}
+
+async function createManualTaskCheckpoint(conversationId: string, label?: string): Promise<TaskCheckpoint> {
+  await hydrateConversations()
+  const data = await store.load()
+  const conversation = data.conversations.find((item) => item.id === conversationId)
+  if (!conversation) throw new Error('当前对话不存在。')
+  if (activeTurns.has(conversationId) || startingTurns.has(conversationId)) throw new Error('请先停止当前任务，再保存检查点。')
+  const message = [...conversation.messages].reverse().find((item) => item.role === 'assistant' || item.role === 'user')
+  if (!message) throw new Error('空会话没有可保存的检查点。')
+  const tree = await captureWorkspaceTree(workspaceForConversation(conversation).path).catch(() => null)
+  const checkpoint = await createTaskCheckpoint(conversation, {
+    messageId: message.id,
+    kind: 'manual',
+    label: label?.trim().slice(0, 80) || `手动检查点 · ${new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`,
+    status: 'completed',
+    workspaceTree: tree,
+    runtimeId: conversation.runtimeId,
+  })
+  await persistCheckpointState(conversation)
+  return checkpoint
+}
+
+async function branchFromTaskCheckpoint(conversationId: string, checkpointId: string): Promise<Conversation> {
+  await hydrateConversations()
+  const data = await store.load()
+  const conversation = data.conversations.find((item) => item.id === conversationId)
+  const checkpoint = conversation?.checkpoints?.find((item) => item.id === checkpointId)
+  if (!conversation || !checkpoint) throw new Error('没有找到这个检查点。')
+  await checkpointHistory(conversation, checkpoint)
+  const messageSnapshot = await readTaskCheckpointMessage(checkpoint)
+  const { conversation: branch } = await createMessageBranch(conversationId, checkpoint.messageId, 'branch', undefined, messageSnapshot || undefined)
+  checkpoint.branchConversationId = branch.id
+  checkpoint.updatedAt = new Date().toISOString()
+  await persistCheckpointState(conversation)
+  return branch
+}
+
+async function resumeTaskCheckpoint(
+  conversationId: string,
+  checkpointId: string,
+  options: { restoreFiles?: boolean; confirmRestore?: boolean } = {},
+): Promise<Conversation> {
+  await hydrateConversations()
+  const data = await store.load()
+  const conversation = data.conversations.find((item) => item.id === conversationId)
+  const checkpoint = conversation?.checkpoints?.find((item) => item.id === checkpointId)
+  if (!conversation || !checkpoint) throw new Error('没有找到这个检查点。')
+  if (activeTurns.has(conversationId) || startingTurns.has(conversationId)) throw new Error('请先停止当前任务，再从检查点继续。')
+  await checkpointHistory(conversation, checkpoint)
+  const canContinueInPlace = !conversation.resumeUnavailable
+    && isLatestConversationCheckpoint(conversation, checkpointId)
+    && checkpoint.messageCount === conversation.messages.length
+  let lockedWorkspaceId = ''
+  if (options.restoreFiles) {
+    const workspace = workspaceForConversation(conversation)
+    const workspaceBusy = [...activeTurns.values()].some((turn) => turn.workspaceId === workspace.id)
+      || [...startingTurns].some((id) => store.getCurrent().conversations.find((item) => item.id === id)?.workspaceId === workspace.id)
+    if (workspaceBusy) throw new Error('工作区中还有任务正在运行，请完成或停止后再恢复检查点。')
+    workspaceRestoreLocks.set(workspace.id, conversationId)
+    lockedWorkspaceId = workspace.id
+  }
+  try {
+    let target = conversation
+    if (!canContinueInPlace) target = await branchFromTaskCheckpoint(conversationId, checkpointId)
+    if (options.restoreFiles) {
+      await restoreWorkspaceCheckpoint(workspaceForConversation(conversation).path, checkpoint, options.confirmRestore)
+    }
+    checkpoint.resumedAt = new Date().toISOString()
+    checkpoint.updatedAt = checkpoint.resumedAt
+    await persistCheckpointState(conversation)
+    await startTurn(target, checkpointContinuationPrompt(checkpoint), [], undefined, false, true)
+    return target
+  } finally {
+    if (lockedWorkspaceId && workspaceRestoreLocks.get(lockedWorkspaceId) === conversationId) {
+      workspaceRestoreLocks.delete(lockedWorkspaceId)
+    }
+  }
 }
 
 async function resendMessage(conversationId: string, messageId: string, text: string): Promise<void> {
@@ -2170,6 +2392,9 @@ function registerIpc(): void {
     deleteConversation: (id) => deleteConversations([id]),
     startSideTask,
     compactConversation,
+    createTaskCheckpoint: (conversationId, label) => createManualTaskCheckpoint(String(conversationId), label),
+    resumeTaskCheckpoint: (conversationId, checkpointId, options) => resumeTaskCheckpoint(String(conversationId), String(checkpointId), options),
+    branchFromTaskCheckpoint: (conversationId, checkpointId) => branchFromTaskCheckpoint(String(conversationId), String(checkpointId)),
     branchFromMessage,
     resendMessage,
     regenerateMessage,

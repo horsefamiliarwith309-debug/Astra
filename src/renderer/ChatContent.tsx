@@ -25,7 +25,8 @@ import {
 import { AstraMark } from './AstraMark'
 import { ChangeSummaryCard } from './ChangeSummaryCard'
 import { MarkdownContent } from './MarkdownContent'
-import type { ChatMessage, Conversation, RunStep, SubagentStatus } from '@shared/types'
+import { TaskCheckpointCard } from './TaskCheckpointCard'
+import type { ChatMessage, Conversation, RunStep, SubagentStatus, TaskCheckpoint } from '@shared/types'
 import { formatFileSize } from '@shared/files'
 import type { LinkAction, LinkActionContext } from './links'
 
@@ -354,6 +355,11 @@ export function MessageView({
   subagents,
   agentName,
   conversationId,
+  checkpoints,
+  checkpointBusy,
+  onResumeCheckpoint,
+  onBranchCheckpoint,
+  onRestoreCheckpoint,
   onChanged,
   onEditMessage,
   onRegenerateMessage,
@@ -367,6 +373,11 @@ export function MessageView({
   subagents?: Conversation[]
   agentName?: string
   conversationId: string
+  checkpoints?: TaskCheckpoint[]
+  checkpointBusy?: boolean
+  onResumeCheckpoint?: (checkpoint: TaskCheckpoint) => void
+  onBranchCheckpoint?: (checkpoint: TaskCheckpoint) => void
+  onRestoreCheckpoint?: (checkpoint: TaskCheckpoint) => void
   onChanged: () => void | Promise<void>
   onEditMessage?: (message: ChatMessage) => void
   onRegenerateMessage?: (message: ChatMessage) => void
@@ -419,6 +430,15 @@ export function MessageView({
           </div>
         )}
         {message.changes && <ChangeSummaryCard conversationId={conversationId} changeSet={message.changes} onChanged={onChanged} />}
+        {Boolean(checkpoints?.length) && (
+          <TaskCheckpointCard
+            checkpoints={checkpoints!}
+            busy={Boolean(checkpointBusy)}
+            onResume={(checkpoint) => onResumeCheckpoint?.(checkpoint)}
+            onBranch={(checkpoint) => onBranchCheckpoint?.(checkpoint)}
+            onRestoreAndResume={(checkpoint) => onRestoreCheckpoint?.(checkpoint)}
+          />
+        )}
         {message.text ? (
           <MarkdownContent content={message.text} onOpenLink={onOpenLink} baseDirectory={baseDirectory} onLinkAction={onLinkAction} />
         ) : message.status === 'streaming' ? (
