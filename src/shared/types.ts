@@ -225,6 +225,12 @@ export interface CollaborationTask {
   retryOf?: string
 }
 
+export interface CollaborationServiceStatus {
+  state: 'starting' | 'running' | 'error'
+  detail: string
+  updatedAt: string
+}
+
 export interface ConversationSearchResult {
   conversationId: string
   workspaceId: string
@@ -687,6 +693,7 @@ export interface CapabilityCallLog {
 
 export interface CapabilityCenterSnapshot {
   loadedAt: string
+  collaborationService: CollaborationServiceStatus
   mcpServers: McpServerInfo[]
   skills: SkillInfo[]
   importedPlugins: ImportedPluginInfo[]
@@ -874,6 +881,7 @@ export type DesktopApi = {
   archiveWorkspace(id: string): Promise<number>
   getExternalCapabilities(): Promise<ExternalCapabilities>
   getCapabilityCenter(): Promise<CapabilityCenterSnapshot>
+  retryCollaborationService(): Promise<CapabilityCenterSnapshot>
   configureWechatMcp(token: string): Promise<ExternalCapabilities>
   saveMcpServer(input: McpServerInput): Promise<CapabilityCenterSnapshot>
   configureMcpCredential(input: McpCredentialConfigurationInput): Promise<CapabilityCenterSnapshot>

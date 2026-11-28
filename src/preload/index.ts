@@ -23,6 +23,7 @@ const api: DesktopApi = {
   archiveWorkspace: (id) => ipcRenderer.invoke('astra:archiveWorkspace', id),
   getExternalCapabilities: () => ipcRenderer.invoke('astra:getExternalCapabilities'),
   getCapabilityCenter: () => ipcRenderer.invoke('astra:getCapabilityCenter'),
+  retryCollaborationService: () => ipcRenderer.invoke('astra:retryCollaborationService'),
   configureWechatMcp: (token) => ipcRenderer.invoke('astra:configureWechatMcp', token),
   saveMcpServer: (input) => ipcRenderer.invoke('astra:saveMcpServer', input),
   configureMcpCredential: (input) => ipcRenderer.invoke('astra:configureMcpCredential', input),

@@ -111,7 +111,7 @@ export async function readCapabilityCenter(
   conversations: Conversation[],
   operationLogs: CapabilityOperationLog[],
   snapshotRoot: string,
-): Promise<CapabilityCenterSnapshot> {
+): Promise<Omit<CapabilityCenterSnapshot, 'collaborationService'>> {
   const [mcp, skills, audit, resources] = await Promise.allSettled([
     readMcpServersForCapability(workspacePath),
     readSkills(executable, workspacePath),

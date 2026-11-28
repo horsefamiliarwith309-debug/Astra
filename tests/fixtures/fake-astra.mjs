@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import readline from 'node:readline'
 
@@ -17,6 +18,13 @@ if (args[0] === 'model' && args[1] === 'list') {
     { name: 'test-model', description: 'Deterministic acceptance model', context_window: 128000, is_active: true },
     { name: 'scheduled-model', description: 'Isolated scheduled task model', context_window: 128000, supported_reasoning_efforts: ['low', 'high'], is_active: true },
   ] }))
+  process.exit(0)
+}
+if (args[0] === 'skill' && args[1] === 'list') {
+  console.log(JSON.stringify({ skills: [], total: 0, next_cursor: null }))
+  process.exit(0)
+}
+if (args[0] === 'permissions' && args[1] === 'trace') {
   process.exit(0)
 }
 if (args[0] === 'work') {
@@ -101,11 +109,12 @@ function recordTurn(params) {
     permissionMode: params.permissionMode,
     automationToken: process.env.ASTRA_DESKTOP_AUTOMATION_TOKEN || '',
     collaborationSocket: process.env.ASTRA_DESKTOP_COLLABORATION_SOCKET || '',
+    recordedAt: new Date().toISOString(),
     args,
   })}\n`)
 }
-function completeTurn(turnId, status = 'completed') {
-  const text = status === 'completed' ? '已完成测试任务。' : '定时任务审批被拒绝。'
+function completeTurn(turnId, status = 'completed', responseText = '') {
+  const text = responseText || (status === 'completed' ? '已完成测试任务。' : '定时任务审批被拒绝。')
   send({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { delta: text } })
   send({ jsonrpc: '2.0', method: 'item/completed', params: { item: { type: 'agentMessage', text } } })
   send({ jsonrpc: '2.0', method: 'turn/completed', params: { status, turn: { id: turnId } } })
@@ -123,6 +132,15 @@ input.on('line', (line) => {
     const turnId = `fake-turn-${turnSequence}`
     recordTurn(frame.params || {})
     send({ jsonrpc: '2.0', id: frame.id, result: { turn: { id: turnId } } })
+    const prompt = (frame.params?.input || []).map((item) => item.text || '').join('\n')
+    let responseText = ''
+    if (prompt.includes('[collaboration-cli-list]')) {
+      responseText = execFileSync(process.execPath, [process.env.ASTRA_DESKTOP_COLLABORATION_CLI, 'list'], {
+        env: process.env,
+        encoding: 'utf8',
+        timeout: 10_000,
+      })
+    }
     if (process.env.ASTRA_FAKE_APPROVAL === '1') {
       const approvalId = `fake-approval-${turnSequence}`
       approvalsByTurn.set(approvalId, turnId)
@@ -138,7 +156,8 @@ input.on('line', (line) => {
       } } }), 25)
       return
     }
-    setTimeout(() => completeTurn(turnId), Number(process.env.ASTRA_FAKE_TURN_DELAY_MS || 40))
+    const delay = prompt.includes('[hold]') ? 60_000 : Number(process.env.ASTRA_FAKE_TURN_DELAY_MS || 40)
+    setTimeout(() => completeTurn(turnId, 'completed', responseText), delay)
     return
   }
   if (frame.method === 'approval/respond') {

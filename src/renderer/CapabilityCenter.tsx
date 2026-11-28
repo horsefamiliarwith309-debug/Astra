@@ -96,6 +96,7 @@ export function CapabilityCenter({
   const importedAutomations = capability?.importedAutomations || []
   const enabledMcpCount = mcpServers.filter((server) => server.enabled).length
   const usablePluginCount = importedPlugins.filter((plugin) => plugin.status === 'builtin_equivalent' || plugin.status === 'ready').length
+  const collaborationService = capability?.collaborationService
 
   const openEditor = useCallback((server?: McpServerInfo) => {
     setError('')
@@ -189,6 +190,20 @@ export function CapabilityCenter({
       setPermissionBusy(false)
     }
   }, [onRefreshSnapshot, refresh])
+
+  const retryCollaboration = useCallback(async () => {
+    setBusyKey('collaboration-service')
+    setError('')
+    try {
+      const next = await window.astraDesktop.retryCollaborationService()
+      setCapability(next)
+      message.success('协作服务已恢复')
+    } catch {
+      await refresh()
+    } finally {
+      setBusyKey('')
+    }
+  }, [message, refresh])
 
   const loadErrors = useMemo(() => [
     capability?.mcpError ? `MCP：${capability.mcpError}` : '',
@@ -333,7 +348,29 @@ export function CapabilityCenter({
             <div><span>Skill</span><strong>{capability?.skills.length ?? 0} 个可用</strong></div>
             <div><span>Codex 插件</span><strong>{usablePluginCount}/{importedPlugins.length} 可用或覆盖</strong></div>
             <div><span>定时任务</span><strong>{importedAutomations.length} 个已保留</strong></div>
+            <div><span>协作服务</span><strong>{!collaborationService ? '读取中' : collaborationService.state === 'running' ? '正常' : collaborationService.state === 'starting' ? '启动中' : '异常'}</strong></div>
           </section>
+
+          {collaborationService && collaborationService.state !== 'running' && (
+            <Alert
+              className="capability-alert"
+              type={collaborationService.state === 'starting' ? 'info' : 'error'}
+              showIcon
+              title={collaborationService.state === 'starting' ? '协作服务正在启动' : '协作服务不可用'}
+              description={collaborationService.detail}
+              action={(
+                <Button
+                  size="small"
+                  icon={<ReloadOutlined />}
+                  aria-label="重试协作服务"
+                  loading={busyKey === 'collaboration-service'}
+                  onClick={() => void retryCollaboration()}
+                >
+                  重试
+                </Button>
+              )}
+            />
+          )}
 
           {(error || loadErrors.length > 0) && (
             <Alert
