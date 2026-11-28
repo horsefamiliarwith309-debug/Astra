@@ -102,6 +102,11 @@ try {
   if (!settingsText.includes(expectedText)) throw new Error(`设置页未显示预期构建信息：${expectedText}`)
   await screenshot('settings-1440', 1440, 900)
 
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false })
+  await waitFor(`(() => {
+    const drawer = document.querySelector('.ant-drawer-open .ant-drawer-content-wrapper').getBoundingClientRect()
+    return Math.abs(drawer.left) < 0.5 && Math.abs(drawer.right - 390) < 0.5
+  })()`, '窄屏设置抽屉未完成展开。')
   await screenshot('settings-390', 390, 844)
   const narrow = await evaluate(`(() => {
     const drawer = document.querySelector('.ant-drawer-open .ant-drawer-content-wrapper').getBoundingClientRect()
