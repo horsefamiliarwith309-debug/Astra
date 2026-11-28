@@ -164,9 +164,9 @@ async function connect(target) {
     await writeFile(path.join(evidenceDir, `${name}.png`), Buffer.from(result.data, 'base64'))
   }
   const clickButton = async (text) => {
+    await waitFor(`[...document.querySelectorAll('.update-settings button')].some((button) => button.textContent.trim() === ${JSON.stringify(text)} && !button.disabled)`, `按钮不可用：${text}`)
     await evaluate(`(() => {
       const button = [...document.querySelectorAll('.update-settings button')].find((item) => item.textContent.trim() === ${JSON.stringify(text)})
-      if (!button) throw new Error('未找到按钮：${text}')
       button.click()
     })()`)
   }

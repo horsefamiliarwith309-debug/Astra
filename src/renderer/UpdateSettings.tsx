@@ -63,6 +63,7 @@ export function UpdateSettings({ value, feedUrl, onSaveFeedUrl, onCheck, onDownl
   } else if (value.phase === 'downloaded') {
     primaryAction = (
       <Popconfirm
+        trigger="click"
         title="安装更新并重启？"
         description="Astra Desktop 将关闭并安装已下载的版本，未发送的输入会保留。"
         okText="安装并重启"
