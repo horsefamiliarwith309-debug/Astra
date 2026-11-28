@@ -6,6 +6,8 @@ import path from 'node:path'
 import type { VoiceInputLocale, VoiceInputResult, VoiceInputState } from '../shared/types'
 
 export const SPEECH_HELPER_NAME = 'astra-speech'
+export const SPEECH_HELPER_BUNDLE_NAME = 'astra-speech.app'
+const SPEECH_HELPER_RELATIVE_PATH = path.join(SPEECH_HELPER_BUNDLE_NAME, 'Contents', 'MacOS', SPEECH_HELPER_NAME)
 export const MAX_RECORDING_MS = 10 * 60 * 1_000
 export const FAKE_SPEECH_TRANSCRIPT = '这是一段用于验证桌面语音输入功能的确定性中文转写文本。它包含标点、数字 2026 和中英文混合的 Astra Desktop，方便测试长文本在停止录音后完整返回，同时不会访问麦克风，也不会把音频发送到云端。'
 
@@ -141,10 +143,10 @@ export function resolveSpeechHelperPath(options: SpeechServiceOptions = {}): str
   if (platform !== 'darwin') return ''
   if (options.packaged) {
     const resourcesPath = options.resourcesPath ?? process.resourcesPath
-    return resourcesPath ? path.join(resourcesPath, 'app.asar.unpacked', 'main', SPEECH_HELPER_NAME) : ''
+    return resourcesPath ? path.join(resourcesPath, 'app.asar.unpacked', 'out', 'main', SPEECH_HELPER_RELATIVE_PATH) : ''
   }
   const mainDirectory = options.mainDirectory ?? (typeof __dirname === 'string' ? __dirname : path.join(process.cwd(), 'out', 'main'))
-  return path.join(mainDirectory, SPEECH_HELPER_NAME)
+  return path.join(mainDirectory, SPEECH_HELPER_RELATIVE_PATH)
 }
 
 class HelperRunner implements SpeechRunner {
