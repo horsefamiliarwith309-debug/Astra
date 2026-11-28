@@ -92,6 +92,13 @@ describe('local wall-clock occurrences', () => {
     expect(latestOccurrence(schedule, '2026-01-05T13:00:00')).toBe('2026-01-05T13:00:00.000Z')
     expect(latestOccurrence(schedule, '2026-01-04T07:00:00')).toBe('2025-12-29T13:00:00.000Z')
   })
+
+  it('preserves local midnight across leap-day and year boundaries', () => {
+    const schedule: ScheduledTaskSchedule = { kind: 'daily', time: '00:00' }
+    expect(nextRunAfter(schedule, '2028-02-28T05:00:00Z')).toBe('2028-02-29T05:00:00.000Z')
+    expect(nextRunAfter(schedule, '2028-02-29T05:00:00Z')).toBe('2028-03-01T05:00:00.000Z')
+    expect(nextRunAfter(schedule, '2026-12-31T05:00:00Z')).toBe('2027-01-01T05:00:00.000Z')
+  })
 })
 
 describe('anchored intervals', () => {
@@ -170,6 +177,16 @@ describe('missed-slot summaries and coalescing', () => {
       action: 'skip',
       missedCount: 0,
     })
+  })
+
+  it('includes the exact 24-hour catch-up boundary but excludes older slots', () => {
+    const atBoundary = {
+      count: 1,
+      first: '2026-01-01T02:00:00.000Z',
+      last: '2026-01-01T02:00:00.000Z',
+    }
+    expect(coalesceMissedOccurrences(atBoundary, '2026-01-02T02:00:00.000Z').action).toBe('run')
+    expect(coalesceMissedOccurrences(atBoundary, '2026-01-02T02:00:00.001Z').action).toBe('skip')
   })
 
   it('describes every supported schedule without cron', () => {

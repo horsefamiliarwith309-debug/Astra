@@ -51,6 +51,7 @@ import { activeWorkspaceConversationIds, applyWorkspaceMetadata, normalizeWorksp
 import { WorkspaceMemoryStore } from './workspace-memory'
 import { buildWorkspaceBriefing, conversationReference, readProjectKnowledge, shouldSeedWorkspaceContext, workspaceContinuationPrompt } from './workspace-briefing'
 import { collaborationContinuationPrompt, collaborationInstructionPrompt, collaborationInstructions, conversationListItem, conversationReadout, ConversationCollaborationServer, ensureCollaborationCli, referencedConversationsPrompt, validateCollaborationDispatch, type CollaborationRequest } from './conversation-collaboration'
+import { interruptRecoveredConversationRuntime, planCollaborationRecovery } from './collaboration-recovery'
 import { buildInfo } from './build-info'
 import { DesktopNotificationCenter } from './notification-center'
 import { captureWorkspaceTree, createWorkspaceChangeSet, readWorkspaceChangeSetPatch, undoWorkspaceChangeSet, type WorkspaceTreeSnapshot } from './change-set'
@@ -67,6 +68,7 @@ import type {
   AuthInfo,
   AutomationState,
   CollaborationTask,
+  CollaborationServiceStatus,
   ChatMessage,
   CodexImportResult,
   CapabilityCenterSnapshot,
@@ -103,6 +105,12 @@ let capabilityEvents: CapabilityEventStore | null = null
 let collaborationServer: ConversationCollaborationServer | null = null
 let collaborationSocket = ''
 let collaborationCli = ''
+let collaborationServerStart: Promise<void> | null = null
+let collaborationServiceStatus: CollaborationServiceStatus = {
+  state: 'starting',
+  detail: '协作服务正在启动。',
+  updatedAt: new Date().toISOString(),
+}
 const singleInstanceLock = app.requestSingleInstanceLock()
 let window: BrowserWindow | null = null
 let browserManager: BrowserManager | null = null
@@ -145,6 +153,8 @@ const TURN_STALL_TIMEOUT_MS = Number(process.env.ASTRA_DESKTOP_TURN_STALL_MS) ||
 const TURN_STALL_CHECK_MS = 15_000
 const conversationCreations = new Map<string, Promise<Conversation>>()
 const liveProcesses = new Set<AstraProcess>()
+const collaborationSessions = new Map<string, { token: string; process: AstraProcess }>()
+const pendingCollaborationDispatches = new Map<string, Promise<CollaborationTask>>()
 const automationProcesses = new Map<string, AstraProcess>()
 const approvals = new Map<string, { approval: Approval; process: AstraProcess }>()
 const hydratedCodexConversations = new Set<string>()
@@ -432,6 +442,9 @@ async function findExecutable(): Promise<string> {
 
 async function stopProcessInstance(current: AstraProcess): Promise<void> {
   liveProcesses.delete(current)
+  for (const [conversationId, session] of collaborationSessions) {
+    if (session.process === current) collaborationSessions.delete(conversationId)
+  }
   for (const [conversationId, process] of automationProcesses) {
     if (process === current) {
       automationProcesses.delete(conversationId)
@@ -449,6 +462,7 @@ async function startProcess(workspace: Workspace, conversationId = '', execution
   const data = await store.load()
   const scheduled = Boolean(execution?.scheduledRunId)
   const model = execution?.model || data.settings.model
+  const collaborationToken = !scheduled && conversationId && collaborationServer ? crypto.randomUUID() : ''
   const extraDirectories = scheduled ? [] : [attachmentRoot(), automationRoot()]
   await Promise.all(extraDirectories.map((directory) => mkdir(directory, { recursive: true })))
   const binDirectory = path.dirname(automationWrapperPath())
@@ -458,6 +472,7 @@ async function startProcess(workspace: Workspace, conversationId = '', execution
       ASTRA_DESKTOP_CONVERSATION_ID: conversationId,
       ASTRA_DESKTOP_COLLABORATION_SOCKET: collaborationSocket,
       ASTRA_DESKTOP_COLLABORATION_CLI: collaborationCli,
+      ASTRA_DESKTOP_COLLABORATION_TOKEN: collaborationToken,
     } : {},
   }, scheduled ? {} : {
     PATH: [binDirectory, process.env.PATH || ''].filter(Boolean).join(path.delimiter),
@@ -467,6 +482,7 @@ async function startProcess(workspace: Workspace, conversationId = '', execution
   try {
     await current.start()
     liveProcesses.add(current)
+    if (collaborationToken) collaborationSessions.set(conversationId, { token: collaborationToken, process: current })
     if (!scheduled && conversationId) automationProcesses.set(conversationId, current)
     return current
   } catch (error) {
@@ -1427,12 +1443,38 @@ async function dispatchConversationInstruction(
   requestId?: string,
   retryOf?: string,
 ): Promise<CollaborationTask> {
+  const pendingKey = requestId ? `${originConversationId}:${requestId}` : ''
+  if (pendingKey) {
+    const pending = pendingCollaborationDispatches.get(pendingKey)
+    if (pending) return pending
+  }
+  const operation = performCollaborationDispatch(originConversationId, targetConversationId, instruction, requestId, retryOf)
+  if (pendingKey) pendingCollaborationDispatches.set(pendingKey, operation)
+  try {
+    return await operation
+  } finally {
+    if (pendingKey && pendingCollaborationDispatches.get(pendingKey) === operation) {
+      pendingCollaborationDispatches.delete(pendingKey)
+    }
+  }
+}
+
+async function performCollaborationDispatch(
+  originConversationId: string,
+  targetConversationId: string,
+  instruction: string,
+  requestId?: string,
+  retryOf?: string,
+): Promise<CollaborationTask> {
   await hydrateConversations()
   const data = await store.load()
   if (requestId && !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,99}$/.test(requestId)) throw new Error('协作请求 ID 格式不正确。')
   if (requestId) {
-    const existing = data.collaborationTasks.find((task) => task.id === requestId && task.originConversationId === originConversationId)
-    if (existing) return existing
+    const existing = data.collaborationTasks.find((task) => task.id === requestId)
+    if (existing) {
+      if (existing.originConversationId !== originConversationId) throw new Error('协作请求 ID 已属于其他来源对话。')
+      return existing
+    }
   }
   const origin = data.conversations.find((item) => item.id === originConversationId)
   const target = data.conversations.find((item) => item.id === targetConversationId)
@@ -1568,6 +1610,10 @@ async function continueCollaborationTask(taskId: string): Promise<Conversation> 
 }
 
 async function handleCollaborationRequest(request: CollaborationRequest): Promise<unknown> {
+  const session = collaborationSessions.get(request.originConversationId)
+  if (!session || session.token !== request.sessionToken) {
+    throw new Error('协作身份验证失败，请使用当前对话提供的协作命令。')
+  }
   await hydrateConversations()
   const data = await store.load()
   const origin = data.conversations.find((item) => item.id === request.originConversationId)
@@ -1597,10 +1643,79 @@ async function handleCollaborationRequest(request: CollaborationRequest): Promis
 }
 
 async function startCollaborationServer(): Promise<void> {
-  collaborationSocket = path.join(app.getPath('userData'), 'conversation-collaboration.sock')
-  collaborationCli = await ensureCollaborationCli(app.getPath('userData'))
-  collaborationServer = new ConversationCollaborationServer(collaborationSocket, handleCollaborationRequest)
-  await collaborationServer.start()
+  if (collaborationServer) return
+  if (collaborationServerStart) return collaborationServerStart
+  collaborationServiceStatus = { state: 'starting', detail: '协作服务正在启动。', updatedAt: new Date().toISOString() }
+  const operation = (async () => {
+    const socketPath = path.join(app.getPath('userData'), 'conversation-collaboration.sock')
+    const cli = await ensureCollaborationCli(app.getPath('userData'))
+    const server = new ConversationCollaborationServer(socketPath, handleCollaborationRequest, (error) => {
+      collaborationServiceStatus = { state: 'error', detail: errorText(error), updatedAt: new Date().toISOString() }
+      collaborationSocket = ''
+      collaborationCli = ''
+      if (collaborationServer === server) collaborationServer = null
+      void server.stop()
+      void broadcast()
+    })
+    try {
+      await server.start()
+    } catch (error) {
+      collaborationServiceStatus = { state: 'error', detail: errorText(error), updatedAt: new Date().toISOString() }
+      collaborationServer = null
+      collaborationSocket = ''
+      collaborationCli = ''
+      throw error
+    }
+    collaborationSocket = socketPath
+    collaborationCli = cli
+    collaborationServer = server
+    collaborationServiceStatus = { state: 'running', detail: '本机协作服务运行正常。', updatedAt: new Date().toISOString() }
+  })()
+  collaborationServerStart = operation
+  try {
+    await operation
+  } finally {
+    if (collaborationServerStart === operation) collaborationServerStart = null
+  }
+}
+
+async function retryCollaborationService(): Promise<CapabilityCenterSnapshot> {
+  const server = collaborationServer
+  collaborationServer = null
+  collaborationSocket = ''
+  collaborationCli = ''
+  if (server) await server.stop()
+  await startCollaborationServer()
+  await capabilityEventStore().append({
+    source: '协作服务',
+    action: '重新启动',
+    status: 'success',
+    detail: '本机协作服务已恢复。',
+  })
+  await broadcast()
+  return getCapabilityCenter()
+}
+
+async function recoverCollaborationTasksAfterRestart(): Promise<void> {
+  await hydrateConversations()
+  const data = await store.load()
+  for (const conversation of data.conversations) {
+    if (interruptRecoveredConversationRuntime(conversation)) await persistConversationSnapshot(conversation)
+  }
+  const plan = planCollaborationRecovery(data.conversations, data.collaborationTasks)
+  for (const task of plan.interruptTasks) {
+    await finishCollaborationTask(task.taskId, 'interrupted', undefined, task.reason)
+  }
+  if (plan.resumeConversationIds.length > 0) {
+    await capabilityEventStore().append({
+      source: '协作服务',
+      action: '恢复排队任务',
+      status: 'success',
+      detail: `发现 ${plan.resumeConversationIds.length} 个包含未开始协作任务的目标对话。`,
+    })
+  }
+  if (!executable) return
+  await Promise.allSettled(plan.resumeConversationIds.map((conversationId) => drainQueuedMessages(conversationId)))
 }
 
 async function createConversation(): Promise<Conversation> {
@@ -2339,7 +2454,8 @@ async function openExternalUrl(value: string): Promise<void> {
 async function getCapabilityCenter(): Promise<CapabilityCenterSnapshot> {
   const data = await store.load()
   const operationLogs = await capabilityEventStore().list()
-  return readCapabilityCenter(executable, activeWorkspace().path, [...data.conversations, ...data.subagents], operationLogs, codexImportRoot())
+  const center = await readCapabilityCenter(executable, activeWorkspace().path, [...data.conversations, ...data.subagents], operationLogs, codexImportRoot())
+  return { ...center, collaborationService: { ...collaborationServiceStatus } }
 }
 
 async function activateMainWindow(): Promise<void> {
@@ -2557,6 +2673,7 @@ function registerIpc(): void {
     },
     getExternalCapabilities: async () => getExternalCapabilities(activeWorkspace().path),
     getCapabilityCenter,
+    retryCollaborationService,
     configureWechatMcp: async (token) => {
       try {
         const result = await configureWechatMcp(executable, activeWorkspace().path, app.getPath('userData'), String(token || ''))
@@ -3161,11 +3278,7 @@ if (!singleInstanceLock) {
 
   app.whenReady().then(async () => {
     registerAttachmentProtocol()
-    await startCollaborationServer().catch(() => {
-      collaborationServer = null
-      collaborationSocket = ''
-      collaborationCli = ''
-    })
+    await startCollaborationServer().catch(() => undefined)
     registerIpc()
     await setupFeatureServices()
     await createWindow()
@@ -3197,6 +3310,7 @@ if (!singleInstanceLock) {
     } catch (error) {
       auth = { signedIn: false, summary: errorText(error) }
     }
+    await recoverCollaborationTasksAfterRestart()
     await scheduledTaskService?.start()
     await broadcast()
   }).catch((error) => {

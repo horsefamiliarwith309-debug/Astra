@@ -11,6 +11,7 @@ export type CollaborationCommand = 'list' | 'read' | 'send' | 'status'
 
 export interface CollaborationRequest {
   originConversationId: string
+  sessionToken: string
   command: CollaborationCommand
   args: string[]
   requestId: string
@@ -136,6 +137,7 @@ export class ConversationCollaborationServer {
   constructor(
     readonly socketPath: string,
     private readonly handler: CollaborationHandler,
+    private readonly onError: (error: Error) => void = () => undefined,
   ) {}
 
   async start(): Promise<void> {
@@ -144,7 +146,7 @@ export class ConversationCollaborationServer {
     await unlink(this.socketPath).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT') throw error
     })
-    this.server = net.createServer((socket) => {
+    const server = net.createServer((socket) => {
       let buffer = ''
       socket.setEncoding('utf8')
       socket.on('data', (chunk: string) => {
@@ -161,17 +163,31 @@ export class ConversationCollaborationServer {
       })
       socket.on('error', () => undefined)
     })
+    this.server = server
+    server.on('error', this.onError)
     await new Promise<void>((resolve, reject) => {
-      this.server!.once('error', reject)
-      this.server!.listen(this.socketPath, () => resolve())
+      server.once('error', reject)
+      server.listen(this.socketPath, () => resolve())
+    }).catch(async (error) => {
+      this.server = null
+      if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()))
+      await unlink(this.socketPath).catch(() => undefined)
+      throw error
     })
-    await chmod(this.socketPath, 0o600)
+    try {
+      await chmod(this.socketPath, 0o600)
+    } catch (error) {
+      this.server = null
+      if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()))
+      await unlink(this.socketPath).catch(() => undefined)
+      throw error
+    }
   }
 
   private async handle(line: string): Promise<{ ok: boolean; data?: unknown; error?: string }> {
     try {
       const request = JSON.parse(line) as CollaborationRequest
-      if (!request.originConversationId || !request.command || !Array.isArray(request.args)) throw new Error('协作请求格式不正确。')
+      if (!request.originConversationId || !request.sessionToken || !request.command || !Array.isArray(request.args)) throw new Error('协作请求格式不正确。')
       return { ok: true, data: await this.handler(request) }
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) }
@@ -192,12 +208,13 @@ const { randomUUID } = require('node:crypto')
 
 const socketPath = process.env.ASTRA_DESKTOP_COLLABORATION_SOCKET
 const originConversationId = process.env.ASTRA_DESKTOP_CONVERSATION_ID
+const sessionToken = process.env.ASTRA_DESKTOP_COLLABORATION_TOKEN
 const [command, ...args] = process.argv.slice(2)
-if (!socketPath || !originConversationId || !command) {
+if (!socketPath || !originConversationId || !sessionToken || !command) {
   console.error('缺少协作命令或当前对话环境。')
   process.exit(1)
 }
-const request = { originConversationId, command, args, requestId: randomUUID() }
+const request = { originConversationId, sessionToken, command, args, requestId: randomUUID() }
 const socket = net.createConnection(socketPath)
 let buffer = ''
 socket.setEncoding('utf8')
