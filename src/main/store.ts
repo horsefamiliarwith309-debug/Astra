@@ -3,6 +3,7 @@ import { access, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { CodexImportSummary, CollaborationTask, Conversation, DesktopSnapshot, PermissionMode, Workspace } from '@shared/types'
 import { VISIBLE_PERMISSION_MODES } from '@shared/types'
+import { DEFAULT_APPEARANCE, normalizeAppearance } from '@shared/appearance'
 import { applyWorkspacePolicy, workspaceDefinition } from './workspace-policy'
 
 interface Store {
@@ -75,6 +76,7 @@ export class DesktopStore {
         settings: {
           model: 'deepseek-v4.1-flash',
           permissionMode: 'prompt',
+          ...DEFAULT_APPEARANCE,
           activeWorkspaceId: workspace.id,
           activeConversationId: null,
         },
@@ -84,6 +86,7 @@ export class DesktopStore {
     if (!(VISIBLE_PERMISSION_MODES as readonly PermissionMode[]).includes(permissionMode)) {
       this.data.settings.permissionMode = permissionMode === 'accept_edits' ? 'auto' : 'prompt'
     }
+    Object.assign(this.data.settings, normalizeAppearance(this.data.settings))
     if (this.data.restrictWorkspaces) {
       const policy = applyWorkspacePolicy(this.data)
       if (policy.changed) {
