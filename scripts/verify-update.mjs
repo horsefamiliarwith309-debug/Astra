@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process'
 import { createReadStream } from 'node:fs'
-import { mkdir, stat, writeFile } from 'node:fs/promises'
+import { mkdir, realpath, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
@@ -9,13 +9,14 @@ import { Transform } from 'node:stream'
 import { installedProcessPattern } from './release-utils.mjs'
 
 const execute = promisify(execFile)
-const appPath = process.env.ASTRA_UPDATE_APP_PATH
+const appPathInput = process.env.ASTRA_UPDATE_APP_PATH
 const feedDir = process.env.ASTRA_UPDATE_FEED_DIR
 const expectedVersion = process.env.ASTRA_UPDATE_EXPECTED_VERSION
 const acceptanceRoot = process.env.ASTRA_UPDATE_ACCEPTANCE_ROOT
-if (!appPath || !feedDir || !expectedVersion || !acceptanceRoot) {
+if (!appPathInput || !feedDir || !expectedVersion || !acceptanceRoot) {
   throw new Error('ASTRA_UPDATE_APP_PATH, ASTRA_UPDATE_FEED_DIR, ASTRA_UPDATE_EXPECTED_VERSION and ASTRA_UPDATE_ACCEPTANCE_ROOT are required.')
 }
+const appPath = await realpath(appPathInput)
 
 const evidenceDir = path.join(acceptanceRoot, 'evidence')
 const stateDir = path.join(acceptanceRoot, 'state')

@@ -1,5 +1,5 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, powerMonitor, protocol, shell } from 'electron'
-import { autoUpdater } from 'electron-updater'
+import electronUpdater from 'electron-updater'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { constants } from 'node:fs'
 import { access, mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
@@ -94,6 +94,8 @@ import type {
   Workspace,
   WorkspaceChangeSet,
 } from '@shared/types'
+
+const { autoUpdater } = electronUpdater
 
 protocol.registerSchemesAsPrivileged([{
   scheme: 'astra-attachment',
