@@ -49,7 +49,7 @@ import { applySubagentInspection, applySubagentStatusToParentStep, isSubagentCon
 import { attachmentRoot, isAttachmentPath, registerAttachmentProtocol, saveFileAttachments } from './attachments'
 import { withFilePrompt } from './file-policy'
 import { fileAccessSnapshot, inspectDocumentsAccess, openFilesAndFoldersSettings } from './file-access'
-import { isAllowedWorkspacePath, selectDesktopWorkspaces, workspaceDefinition } from './workspace-policy'
+import { applyWorkspacePolicy, DESKTOP_WORKSPACES, isAllowedWorkspacePath, workspaceDefinition } from './workspace-policy'
 import { activeWorkspaceConversationIds, applyWorkspaceMetadata, normalizeWorkspaceName, orderWorkspaces } from './workspace-metadata'
 import { WorkspaceMemoryStore } from './workspace-memory'
 import { buildWorkspaceBriefing, conversationReference, readProjectKnowledge, shouldSeedWorkspaceContext, workspaceContinuationPrompt } from './workspace-briefing'
@@ -3207,7 +3207,12 @@ async function addWorkspace(workspacePath: string): Promise<Workspace> {
   }
   const workspace: Workspace = { id: crypto.randomUUID(), path: resolved, name: definition.name, available: true }
   data.workspaces.push(workspace)
-  if (data.restrictWorkspaces) data.workspaces = selectDesktopWorkspaces(data.workspaces)
+  if (data.restrictWorkspaces) {
+    const policy = applyWorkspacePolicy(data)
+    data.workspaces = policy.workspaces
+    data.conversations = policy.conversations
+    data.settings = policy.settings
+  }
   await store.save()
   return workspace
 }
@@ -3215,9 +3220,11 @@ async function addWorkspace(workspacePath: string): Promise<Workspace> {
 async function createWorkspace(name: string): Promise<Workspace> {
   const normalized = normalizeWorkspaceName(name)
   const root = path.join(app.getPath('userData'), 'workspaces')
-  const resolved = path.resolve(root, normalized)
-  if (path.dirname(resolved) !== root) throw new Error('工作区路径无效。')
   const data = await store.load()
+  const definition = DESKTOP_WORKSPACES.find((item) => item.name === normalized || item.directory === normalized)
+  if (data.restrictWorkspaces && !definition) throw new Error('此工作区不在 Astra Desktop 的保留列表中。')
+  const resolved = path.resolve(root, definition?.directory || normalized)
+  if (path.dirname(resolved) !== root) throw new Error('工作区路径无效。')
   const existing = data.workspaces.find((item) => item.path === resolved)
   if (existing) {
     existing.available = true
@@ -3234,7 +3241,12 @@ async function createWorkspace(name: string): Promise<Workspace> {
     managed: true,
   }
   data.workspaces.push(workspace)
-  if (data.restrictWorkspaces) data.workspaces = selectDesktopWorkspaces(data.workspaces)
+  if (data.restrictWorkspaces) {
+    const policy = applyWorkspacePolicy(data)
+    data.workspaces = policy.workspaces
+    data.conversations = policy.conversations
+    data.settings = policy.settings
+  }
   await store.save()
   return workspace
 }

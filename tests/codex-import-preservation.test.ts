@@ -56,6 +56,74 @@ describe('Codex import preservation', () => {
     expect(data.conversations.map((conversation) => conversation.id)).toEqual(['codex:old-import'])
   })
 
+  it('defaults to restricted import and removes archived or disallowed workspaces', async () => {
+    const allowed = path.join(root, 'matirxflow')
+    const disallowed = path.join(root, 'test1127')
+    const archivedOnly = path.join(root, 'sci')
+    await mkdir(allowed, { recursive: true })
+    await mkdir(disallowed, { recursive: true })
+    await mkdir(archivedOnly, { recursive: true })
+    const database = new DatabaseSync(path.join(codexHome, 'state_5.sqlite'))
+    const insert = database.prepare('insert into threads (id, title, cwd, model, created_at, updated_at, rollout_path, first_user_message, preview, archived) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    const now = Date.now()
+    insert.run('allowed-1', '允许导入', allowed, 'test', now, now, '', '允许导入', '', 0)
+    insert.run('blocked-1', '不应导入', disallowed, 'test', now, now, '', '不应导入', '', 0)
+    insert.run('archived-1', '已归档', archivedOnly, 'test', now, now, '', '已归档', '', 1)
+    database.close()
+    const data = {
+      workspaces: [
+        { id: 'blocked', name: 'test1127（Codex 快照）', path: path.join(state.userData, 'workspaces', 'codex', 'blocked'), managed: true, codexSourcePath: disallowed },
+        { id: 'archived', name: 'sci（Codex 快照）', path: path.join(state.userData, 'workspaces', 'codex', 'archived'), managed: true, codexSourcePath: archivedOnly },
+      ],
+      conversations: [
+        { id: 'codex:blocked-old', workspaceId: 'blocked', title: '旧异常会话', model: 'test', messages: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), source: 'codex' as const },
+        { id: 'codex:archived-old', workspaceId: 'archived', title: '旧归档会话', model: 'test', messages: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), source: 'codex' as const, archivedAt: new Date().toISOString() },
+      ],
+      codexImport: null,
+      deletedConversationIds: [] as string[],
+      settings: { model: 'test', permissionMode: 'prompt' as const, activeWorkspaceId: 'blocked', activeConversationId: 'codex:blocked-old' },
+    }
+
+    const result = await importCodexSnapshot(data, async () => {})
+
+    expect(result.imported).toBe(1)
+    expect(data.conversations.map((conversation) => conversation.id)).toEqual(['codex:allowed-1'])
+    expect(data.workspaces).toHaveLength(1)
+    expect(data.workspaces[0]).toMatchObject({ name: 'matirxflow', managed: true, codexSourcePath: await realpath(allowed) })
+    expect(isCodexWorkspacePath(data.workspaces[0].path)).toBe(true)
+    expect(data.settings.activeWorkspaceId).toBe(data.workspaces[0].id)
+  })
+
+  it('merges an existing native workspace into the private Codex copy during restricted import', async () => {
+    const source = path.join(root, 'A to A')
+    await mkdir(source, { recursive: true })
+    const resolvedSource = await realpath(source)
+    const now = new Date().toISOString()
+    const database = new DatabaseSync(path.join(codexHome, 'state_5.sqlite'))
+    database.prepare('insert into threads (id, title, cwd, model, created_at, updated_at, rollout_path, first_user_message, preview, archived) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('ata-1', '导入会话', source, 'test', Date.now(), Date.now(), '', '导入会话', '', 0)
+    database.close()
+    const data = {
+      workspaces: [{ id: 'native', name: 'A to A', path: source }],
+      conversations: [{
+        id: 'astra:native', workspaceId: 'native', title: '原生会话', model: 'test', messages: [],
+        createdAt: now, updatedAt: now, source: 'astra' as const,
+      }],
+      codexImport: null,
+      restrictWorkspaces: true,
+      deletedConversationIds: [] as string[],
+      settings: { model: 'test', permissionMode: 'prompt' as const, activeWorkspaceId: 'native', activeConversationId: 'astra:native' },
+    }
+
+    await importCodexSnapshot(data, async () => {})
+
+    expect(data.workspaces).toHaveLength(1)
+    expect(data.workspaces[0]).toMatchObject({ name: 'A to A', managed: true, codexSourcePath: resolvedSource })
+    expect(isCodexWorkspacePath(data.workspaces[0].path)).toBe(true)
+    expect(data.conversations.map((conversation) => conversation.workspaceId)).toEqual([data.workspaces[0].id, data.workspaces[0].id])
+    expect(data.conversations.find((conversation) => conversation.id === 'astra:native')?.title).toBe('原生会话')
+  })
+
   it('runs imported conversations from a private copy without changing a shared source workspace', async () => {
     const source = path.join(root, 'project')
     const sessions = path.join(codexHome, 'sessions')

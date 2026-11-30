@@ -35,17 +35,19 @@ async function defaultWorkspace(): Promise<Workspace> {
 
 async function archiveWorkspaces(workspaces: Workspace[], conversations: Conversation[]): Promise<void> {
   if (workspaces.length === 0 && conversations.length === 0) return
-  const file = path.join(app.getPath('userData'), 'workspace-archive.json')
   const serialized = `${JSON.stringify({
     archivedAt: new Date().toISOString(),
     workspaces,
     conversations: conversations.map((conversation) => ({ ...conversation, messages: [] })),
   }, null, 2)}\n`
+  let file = path.join(app.getPath('userData'), 'workspace-archive.json')
   await mkdir(path.dirname(file), { recursive: true })
   try {
     await writeFile(file, serialized, { encoding: 'utf8', flag: 'wx' })
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    file = path.join(app.getPath('userData'), `workspace-archive-${Date.now()}.json`)
+    await writeFile(file, serialized, { encoding: 'utf8', flag: 'wx' })
   }
 }
 
@@ -66,7 +68,7 @@ export class DesktopStore {
         scheduledTasks: Array.isArray(stored.scheduledTasks) ? stored.scheduledTasks : [],
         scheduledRuns: Array.isArray(stored.scheduledRuns) ? stored.scheduledRuns : [],
         fileAccessGuideCompleted: stored.fileAccessGuideCompleted !== false,
-        restrictWorkspaces: stored.restrictWorkspaces === true,
+        restrictWorkspaces: stored.restrictWorkspaces !== false || Boolean(stored.codexImport),
         deletedConversationIds: Array.isArray(stored.deletedConversationIds) ? stored.deletedConversationIds : [],
       }
     } catch {
@@ -99,18 +101,28 @@ export class DesktopStore {
     }
     Object.assign(this.data.settings, normalizeAppearance(this.data.settings))
     Object.assign(this.data.settings, normalizeNotificationPreferences(this.data.settings))
+    let policyChanged = false
     if (this.data.restrictWorkspaces) {
       const policy = applyWorkspacePolicy(this.data)
       if (policy.changed) {
+        policyChanged = true
         await archiveWorkspaces(policy.archivedWorkspaces, policy.archivedConversations)
+        const remap = <T extends { workspaceId: string }>(item: T): T => {
+          const workspaceId = policy.workspaceIdMap.get(item.workspaceId)
+          return workspaceId ? { ...item, workspaceId } : item
+        }
+        const keep = <T extends { workspaceId: string }>(item: T): boolean => (
+          policy.workspaces.some((workspace) => workspace.id === item.workspaceId)
+          || policy.workspaceIdMap.has(item.workspaceId)
+        )
         this.data = {
           workspaces: policy.workspaces,
           conversations: policy.conversations,
-          collaborationTasks: this.data.collaborationTasks,
-          subagents: this.data.subagents.filter((conversation) => policy.workspaces.some((workspace) => workspace.id === conversation.workspaceId)),
-          works: this.data.works.filter((work) => policy.workspaces.some((workspace) => workspace.id === work.workspaceId)),
-          scheduledTasks: this.data.scheduledTasks.filter((task) => policy.workspaces.some((workspace) => workspace.id === task.workspaceId)),
-          scheduledRuns: this.data.scheduledRuns.filter((run) => policy.workspaces.some((workspace) => workspace.id === run.workspaceId)),
+          collaborationTasks: this.data.collaborationTasks.filter(keep).map(remap),
+          subagents: this.data.subagents.filter(keep).map(remap),
+          works: this.data.works.filter(keep).map(remap),
+          scheduledTasks: this.data.scheduledTasks.filter(keep).map(remap),
+          scheduledRuns: this.data.scheduledRuns.filter(keep).map(remap),
           codexImport: this.data.codexImport,
           fileAccessGuideCompleted: this.data.fileAccessGuideCompleted,
           settings: policy.settings,
@@ -137,6 +149,7 @@ export class DesktopStore {
         conversation.subagent.error = 'Astra Desktop 已关闭，子智能体状态未完成。'
       }
     }
+    if (policyChanged) await this.save()
     return this.data
   }
 

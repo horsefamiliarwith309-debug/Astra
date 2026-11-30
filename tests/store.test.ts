@@ -45,7 +45,7 @@ describe('DesktopStore conversation metadata', () => {
     expect((await store.load()).settings.notificationDoNotDisturb).toBe(false)
   })
 
-  it('keeps all workspaces when the legacy restriction flag is missing', async () => {
+  it('defaults a missing legacy restriction flag to enabled and archives extra workspaces', async () => {
     const allowed = path.join(root, 'matirxflow')
     const other = path.join(root, 'other-project')
     await writeFile(path.join(root, 'workspace.json'), JSON.stringify({
@@ -62,11 +62,67 @@ describe('DesktopStore conversation metadata', () => {
     }))
     const store = new DesktopStore()
     const data = await store.load()
-    expect(data.restrictWorkspaces).toBe(false)
-    expect(data.workspaces.map((workspace) => workspace.id)).toEqual(['allowed', 'other'])
-    expect(data.conversations.map((conversation) => conversation.id)).toEqual(['allowed-chat', 'other-chat'])
-    expect(data.settings.activeWorkspaceId).toBe('other')
-    await expect(readFile(path.join(root, 'workspace-archive.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(data.restrictWorkspaces).toBe(true)
+    expect(data.workspaces.map((workspace) => workspace.id)).toEqual(['allowed'])
+    expect(data.conversations.map((conversation) => conversation.id)).toEqual(['allowed-chat'])
+    expect(data.settings.activeWorkspaceId).toBe('allowed')
+    const archived = JSON.parse(await readFile(path.join(root, 'workspace-archive.json'), 'utf8'))
+    expect(archived.workspaces.map((workspace: { id: string }) => workspace.id)).toEqual(['other'])
+    const persisted = JSON.parse(await readFile(path.join(root, 'workspace.json'), 'utf8'))
+    expect(persisted.restrictWorkspaces).toBe(true)
+    expect(persisted.workspaces.map((workspace: { id: string }) => workspace.id)).toEqual(['allowed'])
+  })
+
+  it('re-enables the workspace policy for legacy Codex imports even when the flag was false', async () => {
+    const allowed = path.join(root, 'matirxflow')
+    const other = path.join(root, 'test1127')
+    await writeFile(path.join(root, 'workspace.json'), JSON.stringify({
+      workspaces: [
+        { id: 'allowed', path: allowed, name: 'matirxflow' },
+        { id: 'other', path: other, name: 'test1127', managed: true, codexSourcePath: other },
+      ],
+      conversations: [],
+      codexImport: { importedAt: new Date().toISOString(), conversations: 1, fullConversations: 1, metadataOnlyConversations: 0, workspaces: 2, automations: 0, memories: 0, skills: 0, mcpServers: 0, plugins: 0, unavailableWorkspaces: 0 },
+      settings: { model: 'test', permissionMode: 'prompt', activeWorkspaceId: 'other', activeConversationId: null },
+      restrictWorkspaces: false,
+    }))
+    const store = new DesktopStore()
+    const data = await store.load()
+    expect(data.restrictWorkspaces).toBe(true)
+    expect(data.workspaces.map((workspace) => workspace.id)).toEqual(['allowed'])
+  })
+
+  it('remaps related records when duplicate workspaces are merged', async () => {
+    const source = path.join(root, 'A to A')
+    const copy = path.join(root, 'workspaces', 'codex', 'copy')
+    const now = new Date().toISOString()
+    await writeFile(path.join(root, 'workspace.json'), JSON.stringify({
+      workspaces: [
+        { id: 'native', path: source, name: 'A to A' },
+        { id: 'copy', path: copy, name: 'A to A（Codex 快照）', managed: true, codexSourcePath: source },
+      ],
+      conversations: [
+        { id: 'native-chat', workspaceId: 'native', title: 'Native', model: 'test', messages: [], createdAt: now, updatedAt: now },
+        { id: 'codex-chat', workspaceId: 'copy', title: 'Codex', model: 'test', messages: [], createdAt: now, updatedAt: now, source: 'codex' },
+      ],
+      subagents: [{ id: 'subagent', workspaceId: 'native', title: 'Subagent', model: 'test', messages: [], createdAt: now, updatedAt: now, sideTask: true }],
+      collaborationTasks: [{ id: 'collaboration', originConversationId: 'native-chat', targetConversationId: 'codex-chat', workspaceId: 'native', instruction: 'test', status: 'completed', depth: 0, createdAt: now, updatedAt: now }],
+      works: [{ id: 'work', workspaceId: 'native', goal: 'test', doneWhen: [], status: 'ready_for_review', tasks: [], artifacts: [], createdAt: now, updatedAt: now }],
+      scheduledTasks: [{ id: 'task', workspaceId: 'native', name: 'test', prompt: 'test', model: 'test', permissionMode: 'prompt', schedule: { kind: 'daily', time: '09:00' }, enabled: true, nextRunAt: now, createdAt: now, updatedAt: now }],
+      scheduledRuns: [{ id: 'run', taskId: 'task', workspaceId: 'native', model: 'test', permissionMode: 'prompt', trigger: 'manual', status: 'completed', createdAt: now, finishedAt: now }],
+      codexImport: { importedAt: now, conversations: 1, fullConversations: 1, metadataOnlyConversations: 0, workspaces: 1, automations: 0, memories: 0, skills: 0, mcpServers: 0, plugins: 0, unavailableWorkspaces: 0 },
+      settings: { model: 'test', permissionMode: 'prompt', activeWorkspaceId: 'native', activeConversationId: 'native-chat' },
+      restrictWorkspaces: false,
+    }))
+    const store = new DesktopStore()
+    const data = await store.load()
+    expect(data.workspaces.map((workspace) => workspace.id)).toEqual(['copy'])
+    expect(data.conversations.every((conversation) => conversation.workspaceId === 'copy')).toBe(true)
+    expect(data.subagents[0].workspaceId).toBe('copy')
+    expect(data.collaborationTasks[0].workspaceId).toBe('copy')
+    expect(data.works[0].workspaceId).toBe('copy')
+    expect(data.scheduledTasks[0].workspaceId).toBe('copy')
+    expect(data.scheduledRuns[0].workspaceId).toBe('copy')
   })
 
   it('still applies an explicitly enabled legacy workspace restriction', async () => {
