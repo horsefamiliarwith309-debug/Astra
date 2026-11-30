@@ -577,11 +577,12 @@ function DataImportView({
   detecting: boolean
   importing: boolean
   onBack: () => void
-  onDetect: () => void
+  onDetect: (includeArchived?: boolean) => void
   onImportAstra: () => void
-  onImportCodex: () => void
+  onImportCodex: (includeArchived?: boolean) => void
   onOpenFolder: () => void
 }) {
+  const [includeArchived, setIncludeArchived] = useState(false)
   const codexItems = detection ? [
     ['对话', `${detection.allowedConversations} 条属于保留工作区 · 源数据 ${detection.conversations} 条`],
     ['工作区', `${detection.allowedWorkspaces} 个保留工作区 · 源数据 ${detection.workspaces} 个`],
@@ -598,7 +599,7 @@ function DataImportView({
           <Button type="text" icon={<ArrowLeftOutlined />} aria-label="返回聊天" onClick={onBack} />
           <div><h1>数据导入</h1><div className="header-subtitle">从其他应用导入新增内容</div></div>
         </div>
-        <Button icon={<ReloadOutlined />} loading={detecting} onClick={onDetect}>重新检测</Button>
+        <Button icon={<ReloadOutlined />} loading={detecting} onClick={() => onDetect(includeArchived)}>重新检测</Button>
       </header>
       <div className="import-scroll">
         <div className="import-intro">
@@ -622,14 +623,15 @@ function DataImportView({
                 <div className="source-logo codex-logo"><CodeOutlined /></div>
                 <div className="source-copy"><strong>Codex</strong><span>{detection?.available === false ? '未检测到本地 Codex 数据' : '本地会话、工作区与资源快照'}</span></div>
                 <span className="source-selection">已选择 {detection ? 7 : 0} 项</span>
-                <Button type="primary" loading={importing} disabled={!detection?.available} onClick={onImportCodex}>导入数据</Button>
+                <Button type="primary" loading={importing} disabled={!detection?.available} onClick={() => onImportCodex(includeArchived)}>导入数据</Button>
               </div>
               <div className="codex-import-grid">
                 {codexItems.map(([label, detail]) => (
                   <div className="codex-import-item" key={label}><CheckCircleFilled /><span><strong>{label}</strong><small>{detail}</small></span></div>
                 ))}
               </div>
-              <div className="source-detail"><CheckCircleFilled /><span>仅导入左侧保留的 7 个工作区；已归档会话不统计，对话副本保存到 Astra Desktop 自有目录。Skill 会自动注册，MCP 无凭据配置会自动启用。</span></div>
+              <div className="source-detail"><Checkbox checked={includeArchived} onChange={(event) => { setIncludeArchived(event.target.checked); onDetect(event.target.checked) }}>同时导入 Codex 已归档会话</Checkbox><span>默认仅导入活跃会话；勾选后本次导入包含归档副本，不会改变 Codex 的归档状态。</span></div>
+              <div className="source-detail"><CheckCircleFilled /><span>优先读取 Codex 历史库，缺失时读取 rollout；仅导入左侧保留的 7 个工作区。对话副本保存到 Astra Desktop 自有目录，Skill 会自动注册，MCP 无凭据配置会自动启用。</span></div>
               {detection && detection.metadataOnlyConversations > 0 && (
                 <div className="source-detail warning"><span>源数据中有 {detection.metadataOnlyConversations} 条记录仅有 Codex 元数据；保留工作区内的此类记录只导入标题与摘要。</span></div>
               )}
@@ -1174,11 +1176,11 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
     })
   }, [execute, groupTarget, groupValue, metadataBusy])
 
-  const detectCodex = useCallback(async () => {
+  const detectCodex = useCallback(async (includeArchived = false) => {
     setDetecting(true)
     setError('')
     try {
-      setDetection(await window.astraDesktop.detectCodex())
+      setDetection(await window.astraDesktop.detectCodex({ includeArchived }))
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
@@ -1626,14 +1628,14 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
             detecting={detecting}
             importing={codexImporting}
             onBack={() => setView('chat')}
-            onDetect={() => void detectCodex()}
+            onDetect={(includeArchived) => void detectCodex(includeArchived)}
             onImportAstra={() => setAstraImportOpen(true)}
-            onImportCodex={() => {
+            onImportCodex={(includeArchived) => {
               setCodexImporting(true)
               void execute(async () => {
-                const result = await window.astraDesktop.importCodex()
+                const result = await window.astraDesktop.importCodex({ includeArchived })
                 message.success(`Codex 快照已导入：新增 ${result.imported}，更新 ${result.updated}，未变化 ${result.unchanged}${result.failed ? `，失败 ${result.failed}` : ''}${result.resources ? `；激活 ${result.resources.skills.activated} 个 Skill、${result.resources.mcpServers.activated} 个 MCP` : ''}`)
-                await detectCodex()
+                await detectCodex(includeArchived)
               }).finally(() => setCodexImporting(false))
             }}
             onOpenFolder={() => void execute(() => window.astraDesktop.openCodexImport())}

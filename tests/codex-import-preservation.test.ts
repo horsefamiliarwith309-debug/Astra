@@ -10,7 +10,7 @@ vi.mock('electron', () => ({
   app: { getPath: (name: string) => name === 'userData' ? state.userData : '/tmp' },
 }))
 
-import { importCodexSnapshot, migrateCodexWorkspacePaths } from '../src/main/codex-import'
+import { importCodexSnapshot, migrateCodexWorkspacePaths, recoverCodexImportMetadata } from '../src/main/codex-import'
 import { isCodexWorkspacePath } from '../src/main/codex-workspace'
 
 describe('Codex import preservation', () => {
@@ -25,7 +25,7 @@ describe('Codex import preservation', () => {
     await mkdir(codexHome, { recursive: true })
     vi.stubEnv('CODEX_HOME', codexHome)
     const database = new DatabaseSync(path.join(codexHome, 'state_5.sqlite'))
-    database.exec('create table threads (id text, title text, cwd text, model text, created_at integer, updated_at integer, rollout_path text, first_user_message text, preview text)')
+    database.exec('create table threads (id text, title text, cwd text, model text, created_at integer, updated_at integer, rollout_path text, first_user_message text, preview text, archived integer)')
     database.close()
   })
 
@@ -107,6 +107,75 @@ describe('Codex import preservation', () => {
     await rm(source, { recursive: true, force: true })
     expect(await readFile(path.join(importedWorkspace.path, 'README.md'), 'utf8')).toBe('Astra version\n')
     expect(await readdir(importedWorkspace.path)).toContain('README.md')
+  })
+
+  it('restores consolidated conversations from the read-only history database and imports archived sessions only on request', async () => {
+    const source = path.join(root, 'history-project')
+    await mkdir(source, { recursive: true })
+    const history = new DatabaseSync(path.join(codexHome, 'thread_history_1.sqlite'))
+    history.exec(`create table thread_items (
+      thread_id text, turn_id text, item_id text, rollout_ordinal integer,
+      created_at_ms integer, item_json text, item_type text, updated_at_ordinal integer
+    )`)
+    const insert = history.prepare('insert into thread_items values (?, ?, ?, ?, ?, ?, ?, ?)')
+    const now = Date.now()
+    insert.run('history-1', 'turn', 'user', 1, now, JSON.stringify({ type: 'userMessage', content: [{ type: 'input_text', text: '恢复这条历史' }] }), 'userMessage', 1)
+    insert.run('history-1', 'turn', 'agent', 2, now + 1, JSON.stringify({ type: 'agentMessage', text: '历史内容已恢复' }), 'agentMessage', 2)
+    insert.run('archived-1', 'turn', 'user', 1, now, JSON.stringify({ type: 'userMessage', content: [{ type: 'input_text', text: '归档内容' }] }), 'userMessage', 1)
+    history.close()
+    const state = new DatabaseSync(path.join(codexHome, 'state_5.sqlite'))
+    const insertThread = state.prepare('insert into threads (id, title, cwd, model, created_at, updated_at, rollout_path, first_user_message, preview, archived) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    insertThread.run('history-1', '历史', source, 'test', now, now, '', '', '', 0)
+    insertThread.run('archived-1', '归档', source, 'test', now, now, '', '', '', 1)
+    state.close()
+    const data = { workspaces: [], conversations: [] as Conversation[], codexImport: null, restrictWorkspaces: false, deletedConversationIds: [] as string[] }
+
+    await importCodexSnapshot(data, async () => {})
+    expect(data.conversations.map((conversation) => conversation.id)).toEqual(['codex:history-1'])
+    expect(data.conversations[0].messages.map((message) => message.text)).toEqual(['恢复这条历史', '历史内容已恢复'])
+    expect(data.codexImport?.fullConversations).toBe(1)
+    expect(data.codexImport?.metadataOnlyConversations).toBe(0)
+
+    await importCodexSnapshot(data, async () => {}, { includeArchived: true })
+    expect(data.conversations.map((conversation) => conversation.id).sort()).toEqual(['codex:archived-1', 'codex:history-1'])
+    expect(data.codexImport?.conversations).toBe(2)
+  })
+
+  it('does not count conversations whose workspace could not be imported', async () => {
+    const database = new DatabaseSync(path.join(codexHome, 'state_5.sqlite'))
+    database.prepare('insert into threads (id, title, cwd, model, created_at, updated_at, rollout_path, first_user_message, preview, archived) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('failed-1', '失败', '/', 'test', Date.now(), Date.now(), '', '内容', '', 0)
+    database.close()
+    const data = { workspaces: [], conversations: [] as Conversation[], codexImport: null, restrictWorkspaces: false, deletedConversationIds: [] as string[] }
+    const result = await importCodexSnapshot(data, async () => {})
+    expect(result.failed).toBe(1)
+    expect(result.fullConversations + result.metadataOnlyConversations).toBe(0)
+    expect(result.conversations).toBe(0)
+  })
+
+  it('reconciles orphan snapshots even when prior import metadata exists', async () => {
+    const source = path.join(root, 'orphan-project')
+    await mkdir(source, { recursive: true })
+    const state = new DatabaseSync(path.join(codexHome, 'state_5.sqlite'))
+    state.prepare('insert into threads (id, title, cwd, model, created_at, updated_at, rollout_path, first_user_message, preview, archived) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('orphan-1', '孤立快照', source, 'test', Date.now(), Date.now(), '', '', '', 0)
+    state.close()
+    const snapshotPath = path.join(root, 'app', 'imports', 'codex', 'conversations', 'orphan.json')
+    await mkdir(path.dirname(snapshotPath), { recursive: true })
+    await writeFile(snapshotPath, JSON.stringify({
+      source: 'codex', sourceId: 'orphan-1', workspacePath: source, title: '孤立快照', model: 'test',
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      messages: [{ id: 'm1', role: 'user', text: '不要丢失', createdAt: new Date().toISOString(), tools: [] }],
+    }))
+    const data = {
+      workspaces: [], conversations: [] as Conversation[],
+      codexImport: { importedAt: new Date().toISOString(), conversations: 0, fullConversations: 0, metadataOnlyConversations: 0, workspaces: 0, automations: 0, memories: 0, skills: 0, mcpServers: 0, plugins: 0, unavailableWorkspaces: 0 },
+      restrictWorkspaces: false, deletedConversationIds: [] as string[],
+    }
+    expect(await recoverCodexImportMetadata(data)).toBe(true)
+    expect(data.conversations[0].id).toBe('codex:orphan-1')
+    expect(data.conversations[0].messages[0].text).toBe('不要丢失')
+    expect(await recoverCodexImportMetadata(data)).toBe(false)
   })
 
   it('migrates old Codex conversations and resets runtimes that used the source cwd', async () => {
