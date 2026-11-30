@@ -6,11 +6,11 @@ import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { DatabaseSync } from 'node:sqlite'
 import TOML from '@iarna/toml'
-import type { ChatMessage, CodexDetection, CodexImportResult, CodexImportSummary, Conversation, Workspace } from '@shared/types'
+import type { ChatMessage, CodexDetection, CodexImportResult, CodexImportSummary, Conversation, DesktopSnapshot, Workspace } from '@shared/types'
 import { parseCodexJournal } from './codex-journal'
 import { readCodexHistoryFingerprint, readCodexHistoryThread } from './codex-history'
 import { copyCodexWorkspace, isCodexWorkspacePath } from './codex-workspace'
-import { isAllowedWorkspacePath, selectDesktopWorkspaces, workspaceDefinition } from './workspace-policy'
+import { applyWorkspacePolicy, isAllowedWorkspacePath, workspaceDefinition } from './workspace-policy'
 import { activateImportedResources, importCodexWorkspaceSkills } from './imported-resources'
 
 interface CodexThread {
@@ -74,6 +74,7 @@ type CodexImportData = {
   codexImport: CodexImportSummary | null
   restrictWorkspaces?: boolean
   deletedConversationIds?: string[]
+  settings?: DesktopSnapshot['settings']
 }
 
 export function codexImportRoot(): string {
@@ -353,7 +354,16 @@ export async function importCodexSnapshot(
   const workspacePaths = new Map([...importedWorkspaces].map(([sourcePath, entry]) => [path.resolve(sourcePath), entry.workspace.path]))
   const resources = await importResources(codexHome, snapshotRoot, workspacePaths)
   const resourceActivation = await activateImportedResources(snapshotRoot, codexHome).catch(() => undefined)
-  if (restrictWorkspaces) data.workspaces = selectDesktopWorkspaces(data.workspaces)
+  if (restrictWorkspaces) {
+    const policy = applyWorkspacePolicy({
+      workspaces: data.workspaces,
+      conversations: data.conversations,
+      settings: data.settings || { model: 'unknown', permissionMode: 'prompt', activeWorkspaceId: '', activeConversationId: null },
+    })
+    data.workspaces = policy.workspaces
+    data.conversations = policy.conversations
+    if (data.settings) data.settings = policy.settings
+  }
   const summary: CodexImportSummary = {
     importedAt: nextManifest.importedAt,
     conversations: threads.length - failed - skippedEmpty,

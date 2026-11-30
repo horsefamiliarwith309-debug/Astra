@@ -79,18 +79,64 @@ describe('workspace policy', () => {
     expect(result.settings).toEqual(settings)
   })
 
-  it('keeps app-managed workspaces alongside the seven named workspaces', () => {
+  it('removes workspaces outside the seven-project allowlist, including unmarked managed entries', () => {
     const managed = { ...workspace('managed', 'my-miniprogram'), managed: true }
+    const snapshot = { ...workspace('snapshot', 'test1127（Codex 快照）'), managed: true, codexSourcePath: '/Projects/test1127' }
     const result = applyWorkspacePolicy({
-      workspaces: [workspace('matrix', 'matirxflow'), managed],
-      conversations: [conversation('conversation-managed', 'managed')],
+      workspaces: [workspace('matrix', 'matirxflow'), managed, snapshot],
+      conversations: [conversation('conversation-managed', 'managed'), conversation('conversation-snapshot', 'snapshot')],
       settings: {
-        model: 'test', permissionMode: 'prompt', activeWorkspaceId: 'managed', activeConversationId: 'conversation-managed',
+        model: 'test', permissionMode: 'prompt', activeWorkspaceId: 'snapshot', activeConversationId: 'conversation-snapshot',
       },
     })
-    expect(result.workspaces.map((item) => item.name)).toEqual(['matirxflow', 'my-miniprogram'])
+    expect(result.workspaces.map((item) => item.name)).toEqual(['matirxflow'])
+    expect(result.archivedWorkspaces.map((item) => item.id)).toEqual(['managed', 'snapshot'])
+    expect(result.archivedConversations.map((item) => item.id)).toEqual(['conversation-managed', 'conversation-snapshot'])
+    expect(result.settings.activeWorkspaceId).toBe('matrix')
+  })
+
+  it('prefers the private Codex copy and merges a duplicate native workspace into it', () => {
+    const native = workspace('ata', 'A to A')
+    const managed = {
+      ...workspace('ata-copy', 'A to A（Codex 快照）'),
+      managed: true,
+      codexSourcePath: native.path,
+      path: '/Astra/workspaces/codex/ata/repository',
+    }
+    const nativeConversation = conversation('native-chat', native.id)
+    const codexConversation = { ...conversation('codex-chat', managed.id), source: 'codex' as const }
+    const result = applyWorkspacePolicy({
+      workspaces: [native, managed],
+      conversations: [nativeConversation, codexConversation],
+      settings: { model: 'test', permissionMode: 'prompt', activeWorkspaceId: native.id, activeConversationId: nativeConversation.id },
+    })
+
+    expect(result.workspaces).toHaveLength(1)
+    expect(result.workspaces[0]).toMatchObject({ id: managed.id, name: 'A to A', path: managed.path, managed: true })
+    expect(result.conversations.map((item) => item.workspaceId)).toEqual([managed.id, managed.id])
     expect(result.archivedWorkspaces).toEqual([])
-    expect(result.settings.activeWorkspaceId).toBe('managed')
+    expect(result.archivedConversations).toEqual([])
+    expect(result.workspaceIdMap.get(native.id)).toBe(managed.id)
+    expect(result.settings.activeWorkspaceId).toBe(managed.id)
+    expect(result.settings.activeConversationId).toBe(nativeConversation.id)
+  })
+
+  it('removes Codex workspaces whose conversations are all archived', () => {
+    const managed = {
+      ...workspace('sci-copy', 'sci（Codex 快照）'),
+      managed: true,
+      codexSourcePath: '/Projects/sci',
+    }
+    const archived = { ...conversation('archived-chat', managed.id), archivedAt: '2026-11-30T00:00:00.000Z' }
+    const result = applyWorkspacePolicy({
+      workspaces: [managed],
+      conversations: [archived],
+      settings: { model: 'test', permissionMode: 'prompt', activeWorkspaceId: managed.id, activeConversationId: archived.id },
+    })
+
+    expect(result.workspaces).toEqual([])
+    expect(result.archivedWorkspaces.map((item) => item.id)).toEqual([managed.id])
+    expect(result.archivedConversations.map((item) => item.id)).toEqual([archived.id])
   })
 
   it('preserves custom names and appearance while keeping pinned workspaces first', () => {
