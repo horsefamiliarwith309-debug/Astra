@@ -37,7 +37,20 @@ export function isCodexWorkspacePath(workspacePath: string): boolean {
   return isInside(codexWorkspaceRoot(), path.resolve(workspacePath))
 }
 
+const workspaceImports = new Map<string, Promise<CodexWorkspaceCopy>>()
+
 export async function copyCodexWorkspace(sourcePath: string): Promise<CodexWorkspaceCopy> {
+  const key = await canonicalPath(path.resolve(sourcePath))
+  const active = workspaceImports.get(key)
+  if (active) return active
+  const pending = copyCodexWorkspaceUnlocked(sourcePath).finally(() => {
+    if (workspaceImports.get(key) === pending) workspaceImports.delete(key)
+  })
+  workspaceImports.set(key, pending)
+  return pending
+}
+
+async function copyCodexWorkspaceUnlocked(sourcePath: string): Promise<CodexWorkspaceCopy> {
   const requested = await canonicalPath(path.resolve(sourcePath))
   const codexHome = await canonicalPath(path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), '.codex')))
   const root = await canonicalPath(codexWorkspaceRoot())
@@ -118,6 +131,13 @@ export async function copyCodexWorkspace(sourcePath: string): Promise<CodexWorks
     return { path: path.join(container, marker.projectPath), sourcePath: resolvedSource, sourceAvailable }
   } catch (error) {
     await rm(temporary, { recursive: true, force: true })
+    const completed = await readMarker(markerPath)
+    if (completed?.sourcePath === resolvedSource) {
+      const projectPath = path.resolve(container, completed.projectPath || 'project')
+      if (isInside(container, projectPath)) {
+        return { path: projectPath, sourcePath: resolvedSource, sourceAvailable: completed.sourceAvailable }
+      }
+    }
     throw error
   }
 }

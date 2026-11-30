@@ -44,6 +44,7 @@ export class BrowserManager {
   private view: WebContentsView | null = null
   private bounds = INITIAL_BOUNDS
   private attached = false
+  private visibilityVersion = 0
   private error = ''
   private queue: Promise<unknown> = Promise.resolve()
   private pendingDownload: PendingDownload | null = null
@@ -52,8 +53,10 @@ export class BrowserManager {
   constructor(private readonly owner: BrowserWindow) {}
 
   async open(url = DEFAULT_BROWSER_URL, signal?: AbortSignal, options: BrowserActionOptions = {}): Promise<BrowserSnapshot> {
+    const visibilityVersion = this.visibilityVersion
     return this.exclusive(async () => {
       throwIfAborted(signal)
+      if (options.visible !== false && visibilityVersion !== this.visibilityVersion) return this.state()
       this.ensureView()
       if (options.visible !== false) this.attach()
       const contents = this.view!.webContents
@@ -76,6 +79,7 @@ export class BrowserManager {
   }
 
   async close(): Promise<void> {
+    this.visibilityVersion += 1
     if (!this.view) return
     if (!this.owner.isDestroyed() && this.owner.contentView.children.includes(this.view)) {
       this.owner.contentView.removeChildView(this.view)
@@ -92,8 +96,10 @@ export class BrowserManager {
   }
 
   async navigateAndWait(value: string, signal?: AbortSignal, options: BrowserActionOptions = {}): Promise<BrowserSnapshot> {
+    const visibilityVersion = this.visibilityVersion
     return this.exclusive(async () => {
       throwIfAborted(signal)
+      if (options.visible !== false && visibilityVersion !== this.visibilityVersion) return this.state()
       const url = normalizeBrowserUrl(value)
       const contents = this.activeContents(options.visible !== false)
       this.error = ''

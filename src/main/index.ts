@@ -19,6 +19,7 @@ import { isCodexWorkspacePath } from './codex-workspace'
 import { isAstraConversationPath, readAstraConversationSnapshot, saveAstraConversationSnapshot } from './astra-conversations'
 import { canRestartUnrestorableThread, codexContinuationPrompt, findEmptyConversation, normalizeEmptyConversations, sideTaskContinuationPrompt } from './conversation-context'
 import { BrowserManager } from './browser'
+import { snapshotConversations } from './conversation-snapshot'
 import { AutomationBridge } from './automation-bridge'
 import { automationInstructions } from './automation-instructions'
 import { automationRoot, automationWrapperPath } from './automation-paths'
@@ -365,8 +366,8 @@ async function snapshot(): Promise<DesktopSnapshot> {
     astraPath: executable,
     models,
     workspaces: orderWorkspaces(data.workspaces),
-    conversations: data.conversations,
-    subagents: data.subagents,
+    conversations: snapshotConversations(data.conversations, data.settings.activeConversationId),
+    subagents: snapshotConversations(data.subagents, data.settings.activeConversationId, (conversation) => conversation.parentId === data.settings.activeConversationId),
     works: data.works,
     scheduledTasks: data.scheduledTasks || [],
     scheduledRuns: data.scheduledRuns || [],
