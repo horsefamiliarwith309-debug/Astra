@@ -10,7 +10,7 @@ import { AstraProcess, turnParams } from './astra-process'
 import { AppCloseGuard } from './app-close-guard'
 import { describeTurnError, delay, isIntentionalInterruption, withActiveRunRetry } from './turn-recovery'
 import { pauseRunningTurns } from './turn-shutdown'
-import { readAuth, readModels, runCli } from './cli'
+import { readAuth, readModels, refreshCredentials, runCli, startThreadWithAuthRecovery } from './cli'
 import { DesktopStore } from './store'
 import { findAstraJournal, isAstraJournalPath, listAstraJournals, readAstraJournal, resolveAstraJournalSelection } from './journal'
 import { codexImportRoot, detectCodexResources, importCodexSnapshot, isCodexImportConversationPath, migrateCodexWorkspacePaths, readCodexConversationSnapshot, recoverCodexImportMetadata } from './codex-import'
@@ -501,13 +501,24 @@ async function startProcess(workspace: Workspace, conversationId = '', execution
 async function startNativeThreadId(workspace: Workspace, execution?: TurnExecutionContext): Promise<string> {
   const current = await startProcess(workspace, '', execution)
   try {
-    const result = await current.request('thread/start', {})
+    const result = await startThread(current, workspace)
     const id = (result.thread as { id?: string })?.id || ''
     if (!id) throw new Error('Astra did not return a session ID.')
     return id
   } finally {
     await stopProcessInstance(current)
   }
+}
+
+async function startThread(current: AstraProcess, workspace: Workspace): Promise<Record<string, unknown>> {
+  return startThreadWithAuthRecovery(current, async () => {
+    try {
+      await refreshCredentials(executable, workspace.path)
+    } finally {
+      auth = await readAuth(executable)
+      await broadcast()
+    }
+  })
 }
 
 const TERMINAL_SCHEDULED_STATUSES = new Set<ScheduledTaskRunStatus>([
@@ -722,7 +733,7 @@ async function bindConversation(
   let restartedRuntime = false
   try {
     if (freshRuntime || (conversation.source === 'codex' && !conversation.runtimeId) || (conversation.branchSeed && !conversation.contextSeeded && !conversation.runtimeId)) {
-      const result = await current.request('thread/start', {})
+      const result = await startThread(current, workspace)
       threadId = (result.thread as { id?: string })?.id || ''
       if (!threadId) throw new Error('Astra did not return a session ID.')
       conversation.runtimeId = threadId
@@ -733,7 +744,7 @@ async function bindConversation(
         await current.request('thread/resume', { threadId })
       } catch (error) {
         if (!canRestartUnrestorableThread(errorText(error))) throw error
-        const result = await current.request('thread/start', {})
+        const result = await startThread(current, workspace)
         threadId = (result.thread as { id?: string })?.id || ''
         if (!threadId) throw new Error('Astra did not return a session ID.')
         conversation.runtimeId = threadId
@@ -2252,7 +2263,7 @@ async function startSideTask(id: string): Promise<Conversation> {
   const current = await startProcess(workspace)
   let threadId = ''
   try {
-    const result = await current.request('thread/start', {})
+    const result = await startThread(current, workspace)
     threadId = (result.thread as { id?: string })?.id || ''
     if (!threadId) throw new Error('Astra did not return a session ID.')
   } finally {

@@ -9,6 +9,10 @@ export interface CliResult {
   stderr: string
 }
 
+interface ThreadProcess {
+  request(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>>
+}
+
 export function runCli(executable: string, args: string[], cwd?: string, timeout = 15_000): Promise<CliResult> {
   return execute(executable, args, { cwd, timeout, maxBuffer: 4 * 1024 * 1024 })
 }
@@ -19,6 +23,34 @@ export function cliError(error: unknown): Error {
     : ''
   const message = stderr.trim() || (error instanceof Error ? error.message : 'Astra command failed.')
   return new Error(message)
+}
+
+export function isProfileLoginError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+  return /profile '[^']+' is not logged in/i.test(message)
+}
+
+export async function refreshCredentials(executable: string, cwd: string): Promise<void> {
+  try {
+    await runCli(executable, ['refresh'], cwd, 35_000)
+  } catch (error) {
+    throw cliError(error)
+  }
+}
+
+export async function startThreadWithAuthRecovery(
+  current: ThreadProcess,
+  refresh: () => Promise<void>,
+): Promise<Record<string, unknown>> {
+  try {
+    return await current.request('thread/start', {})
+  } catch (error) {
+    if (!isProfileLoginError(error)) throw error
+    // This error occurs before remote thread creation when a native token
+    // rotation is pending. The refresh command waits for that rotation.
+    await refresh()
+    return current.request('thread/start', {})
+  }
 }
 
 export async function readAuth(executable: string): Promise<AuthInfo> {
