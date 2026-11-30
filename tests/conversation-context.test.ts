@@ -20,43 +20,21 @@ function message(id: string, role: 'user' | 'assistant', text: string): Conversa
 }
 
 describe('Unrestorable thread recovery', () => {
-  it('restarts an empty native conversation with no canonical server state', () => {
-    const empty = { ...conversation([]), source: 'astra' as const }
-    expect(canRestartUnrestorableThread(empty, 'selected Server session has no restorable canonical state')).toBe(true)
+  it('recognizes missing canonical server state', () => {
+    expect(canRestartUnrestorableThread('selected Server session has no restorable canonical state')).toBe(true)
   })
 
-  it('does not silently replace native conversation history', () => {
-    const populated = { ...conversation([message('1', 'user', 'Keep this history')]), source: 'astra' as const }
-    expect(canRestartUnrestorableThread(populated, 'selected Server session has no restorable canonical state')).toBe(false)
+  it('recognizes a server session that no longer exists', () => {
+    expect(canRestartUnrestorableThread('Explicit session missing cannot be resumed: the server reports it does not exist.')).toBe(true)
   })
 
-  it('allows restarting when only the pending turn messages exist', () => {
-    const pending = {
-      ...conversation([
-        message('pending-user', 'user', 'Start this task'),
-        { ...message('pending-assistant', 'assistant', ''), status: 'streaming' as const },
-      ]),
-      source: 'astra' as const,
-    }
-    expect(canRestartUnrestorableThread(
-      pending,
-      'selected Server session has no restorable canonical state',
-      ['pending-user', 'pending-assistant'],
-    )).toBe(true)
+  it('recognizes other recoverable session restoration failures', () => {
+    expect(canRestartUnrestorableThread('The session could not be restored.')).toBe(true)
+    expect(canRestartUnrestorableThread('resume authentication failed')).toBe(true)
   })
 
-  it('allows replacing a runtime when prior history will be seeded again', () => {
-    const resend = {
-      ...conversation([message('prior', 'assistant', 'Keep this context')]),
-      source: 'astra' as const,
-      branchSeed: true,
-      contextSeeded: false,
-    }
-    expect(canRestartUnrestorableThread(
-      resend,
-      'selected Server session has no restorable canonical state',
-      ['pending-user', 'pending-assistant'],
-    )).toBe(true)
+  it('does not restart for unrelated errors', () => {
+    expect(canRestartUnrestorableThread('permission denied')).toBe(false)
   })
 })
 
