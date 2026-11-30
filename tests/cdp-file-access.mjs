@@ -102,7 +102,7 @@ const dismissed = await evaluate('window.astraDesktop.getSnapshot()')
 if (dismissed.fileAccess.showGuide) throw new Error('Dismissing the guide did not persist in the snapshot.')
 
 await viewport(1440, 900)
-await evaluate('document.querySelector(".rail-settings-button").click()')
+await evaluate('document.querySelector(".account-row").click()')
 await waitFor('Boolean(document.querySelector(".ant-drawer-open .file-access-control"))')
 await waitFor('!document.querySelector(".ant-drawer-open .file-access-actions .ant-btn-loading")')
 await evaluate('document.querySelector(".ant-drawer-open .file-access-control").closest(".settings-section").scrollIntoView({ block: "start" })')

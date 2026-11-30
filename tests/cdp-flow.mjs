@@ -141,7 +141,7 @@ await waitFor('!document.querySelector(".ant-drawer-open")')
 
 await screenshot('desktop-390-chat', 390, 844)
 await clickText('.mobile-menu', '')
-await waitFor('Boolean(document.querySelector(".ant-drawer-open .workspace-rail"))')
+await waitFor('Boolean(document.querySelector(".ant-drawer-open .workspace-group-list"))')
 await screenshot('desktop-390-navigation', 390, 844)
 
 const snapshot = await api('window.astraDesktop.getSnapshot()', apiContext)

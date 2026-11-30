@@ -76,3 +76,12 @@ export function buildConversationGroups(
   }
   return groups
 }
+
+export function buildWorkspaceConversationItems(
+  conversations: Conversation[],
+  workspaceId: string,
+): Conversation[] {
+  const workspaceConversations = conversations.filter((conversation) => conversation.workspaceId === workspaceId)
+  return buildConversationGroups(workspaceConversations, workspaceId, '', false)
+    .flatMap((group) => group.items)
+}

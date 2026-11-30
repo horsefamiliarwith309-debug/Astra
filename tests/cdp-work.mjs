@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdir, writeFile } from 'node:fs/promises'
+import { openAppNavigation } from './cdp-navigation.mjs'
 
 const repo = process.env.QA_REPO
 const evidence = process.env.QA_EVIDENCE
@@ -91,8 +92,8 @@ const initial = await evaluate('window.astraDesktop.getSnapshot()')
 let workspace = initial.workspaces.find((item) => item.path === repo)
 if (!workspace) workspace = await evaluate(`window.astraDesktop.addWorkspace(${JSON.stringify(repo)})`)
 await evaluate(`window.astraDesktop.activateWorkspace(${JSON.stringify(workspace.id)})`)
-await waitFor('Boolean(document.querySelector(\'[aria-label="打开目标与任务"]\'))', 15_000, 'Work navigation button')
-await evaluate('document.querySelector(\'[aria-label="打开目标与任务"]\').click()')
+await waitFor('Boolean(document.querySelector(\'[aria-label="打开应用功能"]\'))', 15_000, 'App navigation button')
+await openAppNavigation(evaluate, waitFor, '目标与任务')
 await waitFor('Boolean(document.querySelector(".work-view"))')
 await waitFor('document.querySelector(".work-empty")?.textContent.includes("还没有持久目标")')
 await screenshot('work-empty-1440')
