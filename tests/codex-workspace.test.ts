@@ -110,6 +110,38 @@ describe('copyCodexWorkspace', () => {
     expect((await lstat(path.join(source, 'linked.txt'))).isSymbolicLink()).toBe(true)
   })
 
+  it('refreshes source availability without replacing the Astra-owned mirror', async () => {
+    const copy = await copyCodexWorkspace(source)
+    await writeFile(path.join(copy.path, 'local.txt'), 'Astra work\n')
+    await rm(source, { recursive: true })
+    expect((await copyCodexWorkspace(source)).sourceAvailable).toBe(false)
+    await mkdir(source, { recursive: true })
+    const restored = await copyCodexWorkspace(source)
+    expect(restored.sourceAvailable).toBe(true)
+    expect(restored.path).toBe(copy.path)
+    expect(await readFile(path.join(restored.path, 'local.txt'), 'utf8')).toBe('Astra work\n')
+  })
+
+  it('copies Codex-managed worktrees without modifying their source', async () => {
+    const worktree = path.join(codexHome, 'worktrees', 'task', 'project')
+    await mkdir(worktree, { recursive: true })
+    await writeFile(path.join(worktree, 'file.txt'), 'source work\n')
+    const copy = await copyCodexWorkspace(worktree)
+    expect(copy.sourceAvailable).toBe(true)
+    expect(isCodexWorkspacePath(copy.path)).toBe(true)
+    await writeFile(path.join(copy.path, 'file.txt'), 'Astra work\n')
+    expect(await readFile(path.join(worktree, 'file.txt'), 'utf8')).toBe('source work\n')
+  })
+
+  it('does not copy the system temporary directory as a project', async () => {
+    const copy = await copyCodexWorkspace(os.tmpdir())
+    expect(copy.sourceAvailable).toBe(false)
+    expect(await readdir(copy.path)).toEqual([])
+    const systemTemporary = await copyCodexWorkspace('/tmp')
+    expect(systemTemporary.sourceAvailable).toBe(false)
+    expect(await readdir(systemTemporary.path)).toEqual([])
+  })
+
   it('rejects Codex home and creates an empty isolated workspace for a missing source', async () => {
     await expect(copyCodexWorkspace(codexHome)).rejects.toThrow('Codex 配置目录')
     const missing = path.join(root, 'missing-project')

@@ -1294,9 +1294,9 @@ async function importHistory(sourcePaths: string[]): Promise<{ imported: number;
   return { imported, updated }
 }
 
-async function importCodex(): Promise<CodexImportResult> {
+async function importCodex(options: { includeArchived?: boolean } = {}): Promise<CodexImportResult> {
   const data = await store.load()
-  const result = await importCodexSnapshot(data, () => store.save())
+  const result = await importCodexSnapshot(data, () => store.save(), options)
   try {
     const imported = JSON.parse(await readFile(path.join(codexImportRoot(), 'memories.json'), 'utf8')) as {
       memories?: Array<{ threadId?: unknown; memory?: unknown }>
@@ -2982,8 +2982,8 @@ function registerIpc(): void {
     continueCollaborationTask,
     importHistory,
     listAstraHistory,
-    importCodex,
-    detectCodex: async () => detectCodexResources((await store.load()).restrictWorkspaces),
+    importCodex: (options) => importCodex(options),
+    detectCodex: async (options) => detectCodexResources((await store.load()).restrictWorkspaces, options?.includeArchived),
     openCodexImport: async () => {
       await shell.openPath(codexImportRoot())
     },

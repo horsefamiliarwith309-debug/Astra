@@ -739,6 +739,10 @@ export interface CodexImportSummary {
   resources?: CodexResourceActivation
 }
 
+export interface CodexImportOptions {
+  includeArchived?: boolean
+}
+
 export interface CodexImportResult extends CodexImportSummary {
   imported: number
   updated: number
@@ -919,8 +923,8 @@ export type DesktopApi = {
   continueCollaborationTask(taskId: string): Promise<Conversation>
   listAstraHistory(): Promise<AstraHistoryItem[]>
   importHistory(sourcePaths: string[]): Promise<{ imported: number; updated: number }>
-  importCodex(): Promise<CodexImportResult>
-  detectCodex(): Promise<CodexDetection>
+  importCodex(options?: CodexImportOptions): Promise<CodexImportResult>
+  detectCodex(options?: CodexImportOptions): Promise<CodexDetection>
   openCodexImport(): Promise<void>
   selectConversation(id: string): Promise<void>
   openNotification(id: string): Promise<void>
