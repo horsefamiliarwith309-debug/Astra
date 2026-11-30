@@ -13,6 +13,12 @@ if (args[0] === 'auth' && args[1] === 'status') {
   console.log('Signed in to MOI.')
   process.exit(0)
 }
+if (args[0] === 'refresh') {
+  if (process.env.ASTRA_FAKE_PROFILE_LOG) appendFileSync(process.env.ASTRA_FAKE_PROFILE_LOG, 'refresh\n')
+  if (process.env.ASTRA_FAKE_PROFILE_STATE) writeFileSync(process.env.ASTRA_FAKE_PROFILE_STATE, 'ready')
+  console.log('MOI credential is ready')
+  process.exit(0)
+}
 if (args[0] === 'model' && args[1] === 'list') {
   console.log(JSON.stringify({ items: [
     { name: 'test-model', description: 'Deterministic acceptance model', context_window: 128000, is_active: true },
@@ -124,6 +130,13 @@ input.on('line', (line) => {
   if (!line.trim()) return
   const frame = JSON.parse(line)
   if (frame.method === 'thread/start') {
+    const profileState = process.env.ASTRA_FAKE_PROFILE_STATE
+    if (profileState && existsSync(profileState) && readFileSync(profileState, 'utf8') === 'pending') {
+      if (process.env.ASTRA_FAKE_PROFILE_LOG) appendFileSync(process.env.ASTRA_FAKE_PROFILE_LOG, 'rejected\n')
+      send({ jsonrpc: '2.0', id: frame.id, error: { message: "profile 'moi-test-ext_account' is not logged in" } })
+      return
+    }
+    if (process.env.ASTRA_FAKE_PROFILE_LOG) appendFileSync(process.env.ASTRA_FAKE_PROFILE_LOG, 'started\n')
     send({ jsonrpc: '2.0', id: frame.id, result: { thread: { id: `fake-thread-${randomUUID()}` } } })
     return
   }
