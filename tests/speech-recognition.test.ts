@@ -18,6 +18,7 @@ import type { SpeechHelperProcess, VoiceInputState } from '../src/main/speech-re
 
 class FakeSpeechProcess extends EventEmitter implements SpeechHelperProcess {
   stdout = new PassThrough()
+  stderr = new PassThrough()
   stdin = new PassThrough()
   commands: object[] = []
   killed = false
@@ -99,6 +100,10 @@ describe('speech helper protocol', () => {
     expect(parseSpeechHelperEvent('{"type":"error","code":"speech_denied","message":"Denied"}')).toMatchObject({
       type: 'error', code: 'speech_denied', message: 'Denied',
     })
+    expect(parseSpeechHelperEvent('{"type":"permissions","microphone":"granted","speech":"notDetermined"}')).toEqual({
+      type: 'permissions', microphone: 'granted', speech: 'notDetermined',
+    })
+    expect(parseSpeechHelperEvent('{"type":"permissions","microphone":"yes","speech":"granted"}')).toBeNull()
     expect(parseSpeechHelperEvent('not json')).toBeNull()
     expect(parseSpeechHelperEvent('{"type":"result","text":4}')).toBeNull()
     expect(parseSpeechHelperEvent('{"type":"state","status":"idle","locale":"en-US"}')).toBeNull()
@@ -175,6 +180,78 @@ describe('VoiceInputService native protocol', () => {
     const starting = service.start()
     processes[0]!.emit('close')
     await expect(starting).rejects.toMatchObject({ code: 'audio_failed' })
+    service.dispose()
+  })
+
+  it('includes the helper exit signal and last stderr line in premature failures', async () => {
+    const { service, processes } = withRealHelper()
+    const starting = service.start()
+    processes[0]!.stderr.write('TCC denied speech recognition\n')
+    processes[0]!.emit('close', null, 'SIGABRT')
+    await expect(starting).rejects.toMatchObject({
+      code: 'audio_failed',
+      message: expect.stringContaining('SIGABRT'),
+    })
+    await expect(starting).rejects.toThrow('TCC denied speech recognition')
+    service.dispose()
+  })
+
+  it('cancels while the system helper is still launching without sending a late start', async () => {
+    const fixture = helperFixture()
+    let resolveProcess!: (process: FakeSpeechProcess) => void
+    const pendingProcess = new Promise<FakeSpeechProcess>(resolve => { resolveProcess = resolve })
+    const service = new VoiceInputService({
+      ...fixture,
+      env: {},
+      spawnProcess: () => pendingProcess,
+    })
+    const starting = service.start()
+    const rejection = expect(starting).rejects.toMatchObject({ code: 'cancelled' })
+    await service.cancel()
+    const child = new FakeSpeechProcess()
+    resolveProcess(child)
+    await rejection
+    expect(child.commands).toEqual([])
+    expect(child.killed).toBe(true)
+    expect(service.snapshot()).toEqual({ status: 'idle', locale: 'zh-CN', elapsedMs: 0 })
+    service.dispose()
+  })
+
+  it('checks and requests macOS voice permissions without starting a recording', async () => {
+    const { service, processes } = withRealHelper()
+    const checking = service.checkPermissions()
+    expect(processes[0]!.commands).toEqual([{ type: 'permissions' }])
+    processes[0]!.event({ type: 'permissions', microphone: 'granted', speech: 'denied' })
+    await expect(checking).resolves.toEqual({
+      supported: true,
+      microphone: 'granted',
+      speech: 'denied',
+      dictation: 'unknown',
+      ready: false,
+    })
+
+    const requesting = service.requestPermissions()
+    expect(processes[1]!.commands).toEqual([{ type: 'requestPermissions' }])
+    processes[1]!.event({ type: 'permissions', microphone: 'granted', speech: 'granted' })
+    await expect(requesting).resolves.toMatchObject({ ready: true, microphone: 'granted', speech: 'granted' })
+    await vi.waitFor(() => expect(processes.every(child => child.killed)).toBe(true))
+    service.dispose()
+  })
+
+  it('keeps dictation disabled visible after a recognition failure', async () => {
+    const { service, processes } = withRealHelper()
+    const starting = service.start()
+    processes[0]!.event({ type: 'recording', locale: 'zh-CN', elapsedMs: 0 })
+    await starting
+    const stopping = service.stop()
+    const rejection = expect(stopping).rejects.toMatchObject({ code: 'dictation_disabled' })
+    processes[0]!.event({ type: 'error', code: 'dictation_disabled', message: 'Siri and Dictation are disabled' })
+    await rejection
+    expect(service.snapshot()).toMatchObject({ code: 'dictation_disabled' })
+
+    const checking = service.checkPermissions()
+    processes[1]!.event({ type: 'permissions', microphone: 'granted', speech: 'granted' })
+    await expect(checking).resolves.toMatchObject({ dictation: 'disabled', ready: false })
     service.dispose()
   })
 
@@ -296,7 +373,9 @@ describe('privacy settings', () => {
     const opener = vi.fn(async () => {})
     await openVoicePrivacySettings('microphone', opener)
     await openVoicePrivacySettings('speech', opener)
+    await openVoicePrivacySettings('dictation', opener)
     expect(opener.mock.calls[0]?.[0]).toContain('Privacy_Microphone')
     expect(opener.mock.calls[1]?.[0]).toContain('Privacy_SpeechRecognition')
+    expect(opener.mock.calls[2]?.[0]).toContain('Keyboard-Settings.extension')
   })
 })

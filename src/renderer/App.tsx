@@ -90,6 +90,7 @@ import { NotificationButton, NotificationSettings } from './NotificationCenter'
 import { WorkCenter } from './WorkCenter'
 import { ScheduledTasksCenter } from './ScheduledTasksCenter'
 import { VoiceInput } from './VoiceInput'
+import { VoicePermissionModal } from './VoicePermissionModal'
 import { insertVoiceTranscript } from './voice-input'
 import { createAntTheme } from './theme'
 import './styles.css'
@@ -701,6 +702,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   const [workspaceMetadataBusy, setWorkspaceMetadataBusy] = useState(false)
   const [externalCapabilities, setExternalCapabilities] = useState<ExternalCapabilities | null>(null)
   const [fileAccessBusy, setFileAccessBusy] = useState(false)
+  const [voicePermissionOpen, setVoicePermissionOpen] = useState(false)
   const [externalLoading, setExternalLoading] = useState(false)
   const [wechatToken, setWechatToken] = useState('')
   const [configuringWechat, setConfiguringWechat] = useState(false)
@@ -1996,6 +1998,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
                 <Tooltip title="添加文件（图片也可直接粘贴）"><Button type="text" size="small" icon={<UploadOutlined />} aria-label="添加文件" disabled={pendingFiles.length >= MAX_FILE_ATTACHMENTS} onClick={() => fileInputRef.current?.click()} /></Tooltip>
                 <VoiceInput
                   disabled={sending}
+                  onConfigurePermissions={() => setVoicePermissionOpen(true)}
                   onTranscript={(text) => {
                     const textarea = inputRef.current?.resizableTextArea?.textArea
                     const start = textarea?.selectionStart ?? draft.length
@@ -2253,6 +2256,12 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
         />
       </Modal>
 
+      <VoicePermissionModal
+        open={voicePermissionOpen}
+        initialDictation={snapshot.voice?.code === 'dictation_disabled' ? 'disabled' : 'unknown'}
+        onClose={() => setVoicePermissionOpen(false)}
+      />
+
       <WorkspaceAppearanceModal
         workspace={workspaceAppearanceTarget}
         busy={workspaceMetadataBusy}
@@ -2451,6 +2460,11 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
               />
             </section>
           )}
+          <section className="settings-section">
+            <h3>语音输入</h3>
+            <Button icon={<SettingOutlined />} onClick={() => setVoicePermissionOpen(true)}>语音权限配置</Button>
+            <p className="settings-help">一键检查麦克风、语音识别和听写状态；权限只用于你主动发起的语音输入。</p>
+          </section>
           <section className="settings-section">
             <h3>项目目录</h3>
             <div className="settings-workspaces">

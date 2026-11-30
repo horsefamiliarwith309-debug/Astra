@@ -674,6 +674,23 @@ button:focus-visible, textarea:focus-visible { outline: 2px solid var(--color-ac
 .file-access-control > .settings-help { margin: 0; }
 .file-access-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 .file-access-dismiss { margin-right: auto; padding-inline: 0; }
+.voice-permission-control { display: flex; flex-direction: column; gap: 16px; }
+.voice-permission-summary { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 12px; }
+.voice-permission-summary > .anticon { margin-top: 2px; color: var(--color-accent); font-size: 22px; }
+.voice-permission-copy { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.voice-permission-copy strong { color: var(--color-text); font-size: 14px; font-weight: 600; }
+.voice-permission-copy span { color: var(--color-muted); font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
+.voice-permission-list { display: flex; flex-direction: column; border: 1px solid var(--color-border); border-radius: var(--radius-panel); }
+.voice-permission-list > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; color: var(--color-muted); font-size: 12px; }
+.voice-permission-list > div + div { border-top: 1px solid var(--color-border); }
+.voice-permission-list .ant-tag { margin: 0; }
+.voice-permission-control > .settings-help { margin: 0; }
+.voice-permission-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.voice-permission-actions > .ant-btn:first-child { margin-right: auto; }
+@media (max-width: 520px) {
+  .voice-permission-actions > .ant-btn { flex: 1 1 auto; }
+  .voice-permission-actions > .ant-btn:first-child { margin-right: 0; }
+}
 .workspace-create-button { margin-top: 12px; }
 .workspace-appearance-preview { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 8px 0 20px; border-bottom: 1px solid var(--color-border); text-align: center; }
 .workspace-appearance-preview strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 600; }

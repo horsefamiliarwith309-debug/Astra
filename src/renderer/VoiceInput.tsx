@@ -1,15 +1,17 @@
 import { useEffect, useState } from 'react'
 import { App as AntApp, Button, Select, Tooltip } from 'antd'
-import { AudioOutlined, CloseOutlined, LoadingOutlined, StopOutlined } from '@ant-design/icons'
+import { AudioOutlined, CloseOutlined, LoadingOutlined, SettingOutlined, StopOutlined } from '@ant-design/icons'
 import type { VoiceInputLocale, VoiceInputState } from '@shared/types'
 
 const initialState: VoiceInputState = { status: 'idle', locale: 'zh-CN', elapsedMs: 0 }
 
 export function VoiceInput({
   disabled,
+  onConfigurePermissions,
   onTranscript,
 }: {
   disabled?: boolean
+  onConfigurePermissions: () => void
   onTranscript: (text: string) => void
 }) {
   const { message } = AntApp.useApp()
@@ -64,10 +66,7 @@ export function VoiceInput({
     }
   }
 
-  const openSettings = () => {
-    const section = state.code === 'speech_denied' ? 'speech' : 'microphone'
-    void window.astraDesktop.openVoicePrivacySettings(section).catch((cause) => message.error(cause instanceof Error ? cause.message : String(cause)))
-  }
+  const permissionError = state.code === 'microphone_denied' || state.code === 'speech_denied' || state.code === 'dictation_disabled' || state.code === 'recognizer_unavailable'
 
   if (state.status === 'recording' || state.status === 'requesting' || state.status === 'transcribing') {
     const recording = state.status === 'recording'
@@ -95,10 +94,11 @@ export function VoiceInput({
         onChange={(locale: VoiceInputLocale) => setState((current) => ({ ...current, locale }))}
       />
       <Tooltip title="语音输入（本地转文字）"><Button type="text" size="small" icon={<AudioOutlined />} aria-label="开始语音输入" disabled={disabled || busy} loading={busy} onClick={() => void start()} /></Tooltip>
+      <Tooltip title="语音权限配置"><Button type="text" size="small" icon={<SettingOutlined />} aria-label="语音权限配置" disabled={disabled || busy} onClick={onConfigurePermissions} /></Tooltip>
       {state.status === 'error' && (
         <span className="voice-error" role="alert">
           {state.error || '语音输入不可用'}
-          {(state.code === 'microphone_denied' || state.code === 'speech_denied') && <Button type="link" size="small" onClick={openSettings}>打开设置</Button>}
+          {permissionError && <Button type="link" size="small" onClick={onConfigurePermissions}>一键配置</Button>}
         </span>
       )}
     </div>

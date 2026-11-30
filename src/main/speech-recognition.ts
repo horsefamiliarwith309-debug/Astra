@@ -1,9 +1,10 @@
-import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import type { EventEmitter } from 'node:events'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import type { VoiceInputLocale, VoiceInputResult, VoiceInputState } from '../shared/types'
+import { launchSpeechHelperProcess } from './speech-helper-process'
+import type { SpeechApplicationLauncher } from './speech-helper-process'
+import type { VoiceDictationStatus, VoiceInputLocale, VoiceInputResult, VoiceInputState, VoicePermissionSnapshot, VoicePermissionStatus } from '../shared/types'
 
 export const SPEECH_HELPER_NAME = 'astra-speech'
 export const SPEECH_HELPER_BUNDLE_NAME = 'astra-speech.app'
@@ -16,6 +17,7 @@ export const SPEECH_ERROR_CODES = [
   'speech_denied',
   'offline_unavailable',
   'recognizer_unavailable',
+  'dictation_disabled',
   'helper_missing',
   'audio_failed',
   'empty_transcript',
@@ -28,6 +30,7 @@ export type SpeechHelperEvent =
   | { type: 'ready' | 'cancelled' }
   | { type: 'recording'; locale: VoiceInputLocale; elapsedMs: number }
   | { type: 'state'; status: 'requesting' | 'recording' | 'transcribing'; locale: VoiceInputLocale; elapsedMs: number }
+  | { type: 'permissions'; microphone: VoicePermissionStatus; speech: VoicePermissionStatus }
   | { type: 'result'; text: string; durationMs: number }
   | { type: 'error'; code: string; message: string; status?: 'error'; locale?: VoiceInputLocale; elapsedMs?: number }
 
@@ -43,6 +46,10 @@ export class SpeechInputError extends Error {
 
 export function isSpeechErrorCode(value: unknown): value is SpeechErrorCode {
   return typeof value === 'string' && (SPEECH_ERROR_CODES as readonly string[]).includes(value)
+}
+
+export function isVoicePermissionStatus(value: unknown): value is VoicePermissionStatus {
+  return value === 'unknown' || value === 'granted' || value === 'denied' || value === 'notDetermined' || value === 'restricted' || value === 'unavailable'
 }
 
 export function normalizeSpeechError(code: unknown, message?: unknown): SpeechInputError {
@@ -71,6 +78,10 @@ export function parseSpeechHelperEvent(line: string): SpeechHelperEvent | null {
         (event.locale !== 'zh-CN' && event.locale !== 'en-US')) return null
     return { type: 'state', status: event.status, locale: event.locale, elapsedMs: nonNegativeInteger(event.elapsedMs) }
   }
+  if (event.type === 'permissions') {
+    if (!isVoicePermissionStatus(event.microphone) || !isVoicePermissionStatus(event.speech)) return null
+    return { type: 'permissions', microphone: event.microphone, speech: event.speech }
+  }
   if (event.type === 'result') {
     if (typeof event.text !== 'string' || typeof event.durationMs !== 'number' || !Number.isFinite(event.durationMs)) return null
     return { type: 'result', text: event.text, durationMs: Math.max(0, Math.round(event.durationMs)) }
@@ -94,9 +105,13 @@ function nonNegativeInteger(value: unknown): number {
 
 export interface SpeechHelperProcess extends EventEmitter {
   stdout?: {
-    setEncoding?(encoding: string): unknown
+    setEncoding?(encoding: BufferEncoding): unknown
     on(event: 'data', listener: (chunk: string) => void): unknown
     on(event: 'error', listener: (error: Error) => void): unknown
+  }
+  stderr?: {
+    setEncoding?(encoding: BufferEncoding): unknown
+    on(event: 'data', listener: (chunk: string) => void): unknown
   }
   stdin: {
     write(chunk: string): unknown
@@ -109,8 +124,8 @@ export interface SpeechHelperProcess extends EventEmitter {
 export type SpeechProcessFactory = (
   command: string,
   args: readonly string[],
-  options: { env: NodeJS.ProcessEnv; stdio: ['pipe', 'pipe', 'ignore'] },
-) => SpeechHelperProcess
+  options: { env: NodeJS.ProcessEnv; stdio: ['pipe', 'pipe', 'pipe'] },
+) => SpeechHelperProcess | Promise<SpeechHelperProcess>
 
 interface SpeechRunner {
   stop(): Promise<VoiceInputResult>
@@ -127,6 +142,7 @@ export interface SpeechServiceOptions {
   resourcesPath?: string
   mainDirectory?: string
   spawnProcess?: SpeechProcessFactory
+  launchApplication?: SpeechApplicationLauncher
   tempRoot?: string
   initialLocale?: VoiceInputLocale
 }
@@ -160,42 +176,79 @@ class HelperRunner implements SpeechRunner {
   private constructing = true
   private pendingEvents: SpeechHelperEvent[] = []
 
+  private stderr = ''
+
   constructor(
-    helperPath: string,
+    createProcess: () => SpeechHelperProcess | Promise<SpeechHelperProcess>,
     locale: VoiceInputLocale,
-    env: NodeJS.ProcessEnv,
-    spawnProcess: SpeechProcessFactory,
     private readonly callbacks: RunnerCallbacks,
+    private readonly initialCommand: object = { type: 'start', locale },
   ) {
     try {
-      this.child = spawnProcess(helperPath, [], { env, stdio: ['pipe', 'pipe', 'ignore'] })
-    } catch {
-      callbacks.onError(new SpeechInputError('The speech helper could not start.', 'helper_missing'))
-      callbacks.onExit()
+      const process = createProcess()
+      if (process && typeof (process as Promise<SpeechHelperProcess>).then === 'function') {
+        void Promise.resolve(process).then(child => this.attach(child), error => this.failStart(error))
+      } else {
+        this.attach(process as SpeechHelperProcess)
+      }
+    } catch (error) {
+      this.failStart(error)
+    }
+  }
+
+  private attach(child: SpeechHelperProcess): void {
+    this.child = child
+    if (this.closed) {
+      try { child.stdin.end() } catch { /* Already closed. */ }
+      child.kill('SIGTERM')
       return
     }
-    this.child.stdout?.setEncoding?.('utf8')
-    this.child.stdout?.on('data', (chunk: string) => this.consume(chunk))
-    this.child.stdout?.on('error', () => this.failStream())
-    this.child.stdin.on?.('error', () => this.failStream())
-    this.child.on('error', () => {
+    child.stdout?.setEncoding?.('utf8')
+    child.stdout?.on('data', (chunk: string) => this.consume(chunk))
+    child.stdout?.on('error', () => this.failStream())
+    child.stderr?.setEncoding?.('utf8')
+    child.stderr?.on('data', (chunk: string) => {
+      this.stderr = (this.stderr + chunk).slice(-8_192)
+    })
+    child.stdin.on?.('error', () => this.failStream())
+    child.on('error', () => {
       if (this.settled) return
       const error = new SpeechInputError('The speech helper is missing or could not start.', 'helper_missing')
       this.finish(error)
       this.callbacks.onError(error)
       this.callbacks.onExit()
     })
-    this.child.on('close', () => {
+    child.on('close', (code?: number | null, signal?: NodeJS.Signals | null, stderr?: string) => {
       this.closed = true
       const completed = this.settled
-      this.finish(new SpeechInputError('The speech helper exited before completing recognition.', 'audio_failed'))
-      if (!completed) this.callbacks.onExit()
+      const detail = (stderr || this.stderr).trim().split('\n').at(-1)?.slice(0, 500)
+      const exit = signal ? ` (${signal})` : typeof code === 'number' ? ` (exit ${code})` : ''
+      const error = new SpeechInputError(`The speech helper exited before completing recognition.${exit}${detail ? ` ${detail}` : ''}`, 'audio_failed')
+      this.finish(error)
+      if (!completed) {
+        this.callbacks.onError(error)
+        this.callbacks.onExit()
+      }
     })
-    this.send({ type: 'start', locale })
+    try {
+      this.send(this.initialCommand)
+    } catch (error) {
+      this.failStart(error)
+      return
+    }
     this.constructing = false
     queueMicrotask(() => {
       for (const event of this.pendingEvents.splice(0)) this.consumeEvent(event)
     })
+  }
+
+  private failStart(error: unknown): void {
+    if (this.settled) return
+    const message = error instanceof Error ? error.message : 'The speech helper could not start.'
+    const failure = new SpeechInputError(message, 'helper_missing')
+    this.finish(failure)
+    this.callbacks.onError(failure)
+    this.callbacks.onExit()
   }
 
   stop(): Promise<VoiceInputResult> {
@@ -325,8 +378,8 @@ export class VoiceInputService {
   private startingRunner?: SpeechRunner
   private generation = 0
   private disposed = false
+  private dictation: VoiceDictationStatus = 'unknown'
   private readonly options: SpeechServiceOptions
-  private readonly spawnProcess: SpeechProcessFactory
   private readonly env: NodeJS.ProcessEnv
 
   constructor(options: SpeechServiceOptions = {}) {
@@ -334,7 +387,6 @@ export class VoiceInputService {
     this.locale = options.initialLocale ?? 'zh-CN'
     this.state = { status: 'idle', locale: this.locale, elapsedMs: 0 }
     this.env = options.env ?? process.env
-    this.spawnProcess = options.spawnProcess ?? ((command, args, spawnOptions) => spawn(command, [...args], spawnOptions))
   }
 
   snapshot(): VoiceInputState {
@@ -432,7 +484,8 @@ export class VoiceInputService {
           },
         }
         try {
-          runner = new HelperRunner(helperPath, locale, this.env, this.spawnProcess, callbacks)
+          const createProcess = this.createHelperProcess(helperPath)
+          runner = new HelperRunner(createProcess, locale, callbacks)
           if (!settled) this.startingRunner = runner
         } catch (error) {
           fail(error)
@@ -449,6 +502,74 @@ export class VoiceInputService {
       if (generation === this.generation && !this.disposed) this.fail(failure)
       throw failure
     }
+  }
+
+  async checkPermissions(): Promise<VoicePermissionSnapshot> {
+    return this.inspectPermissions(false)
+  }
+
+  async requestPermissions(): Promise<VoicePermissionSnapshot> {
+    return this.inspectPermissions(true)
+  }
+
+  private async inspectPermissions(request: boolean): Promise<VoicePermissionSnapshot> {
+    const supported = (this.options.platform ?? process.platform) === 'darwin'
+    const unavailable: VoicePermissionSnapshot = {
+      supported,
+      microphone: supported ? 'unknown' : 'unavailable',
+      speech: supported ? 'unknown' : 'unavailable',
+      dictation: this.dictation,
+      ready: false,
+    }
+    if (!supported) return unavailable
+    if (this.session || this.startingRunner) throw new Error('Voice input is already active.')
+    const helperPath = resolveSpeechHelperPath(this.options)
+    if (!helperPath || !existsSync(helperPath)) {
+      return { ...unavailable, microphone: 'unavailable', speech: 'unavailable', error: 'The native speech helper is missing. Rebuild Astra Desktop.' }
+    }
+    return new Promise<VoicePermissionSnapshot>(resolve => {
+      let runner: HelperRunner | undefined
+      let finished = false
+      const complete = (snapshot: VoicePermissionSnapshot): void => {
+        if (finished) return
+        finished = true
+        resolve(snapshot)
+        queueMicrotask(() => runner?.dispose())
+      }
+      const callbacks: RunnerCallbacks = {
+        onEvent: event => {
+          if (event.type !== 'permissions') return
+          complete({
+            supported,
+            microphone: event.microphone,
+            speech: event.speech,
+            dictation: this.dictation,
+            ready: event.microphone === 'granted' && event.speech === 'granted' && this.dictation !== 'disabled',
+          })
+        },
+        onError: error => complete({ ...unavailable, error: error.message }),
+        onExit: () => complete({ ...unavailable, error: 'The speech helper exited before completing the permission check.' }),
+      }
+      try {
+        runner = new HelperRunner(
+          this.createHelperProcess(helperPath),
+          this.locale,
+          callbacks,
+          { type: request ? 'requestPermissions' : 'permissions' },
+        )
+      } catch (error) {
+        complete({ ...unavailable, error: error instanceof Error ? error.message : String(error) })
+      }
+    })
+  }
+
+  private createHelperProcess(helperPath: string): () => SpeechHelperProcess | Promise<SpeechHelperProcess> {
+    return this.options.spawnProcess
+      ? () => this.options.spawnProcess!(helperPath, [], { env: this.env, stdio: ['pipe', 'pipe', 'pipe'] })
+      : () => launchSpeechHelperProcess(helperPath, {
+          tempRoot: this.options.tempRoot,
+          launchApplication: this.options.launchApplication,
+        })
   }
 
   async stop(): Promise<VoiceInputResult> {
@@ -544,6 +665,7 @@ export class VoiceInputService {
   }
 
   private finishSuccess(_result: VoiceInputResult): void {
+    this.dictation = 'enabled'
     const session = this.session
     this.session = undefined
     session?.dispose()
@@ -551,6 +673,7 @@ export class VoiceInputService {
   }
 
   private fail(error: SpeechInputError): void {
+    if (error.code === 'dictation_disabled') this.dictation = 'disabled'
     const session = this.session
     this.session = undefined
     session?.dispose()
@@ -571,13 +694,23 @@ export class VoiceInputService {
 }
 
 export async function openVoicePrivacySettings(
-  section: 'microphone' | 'speech',
+  section: 'microphone' | 'speech' | 'dictation',
   opener?: (url: string) => Promise<void>,
 ): Promise<void> {
   const open = opener ?? (async (url: string) => {
     const { shell } = await import('electron')
     await shell.openExternal(url)
   })
+  if (section === 'dictation') {
+    const modern = 'x-apple.systempreferences:com.apple.Keyboard-Settings.extension'
+    const legacy = 'x-apple.systempreferences:com.apple.preference.keyboard'
+    try {
+      await open(modern)
+    } catch {
+      await open(legacy)
+    }
+    return
+  }
   await open(section === 'microphone'
     ? 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone'
     : 'x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition')

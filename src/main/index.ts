@@ -2656,6 +2656,14 @@ function registerIpc(): void {
       await voiceInputService?.cancel()
     },
     getVoiceInputState: async () => voiceInputService?.snapshot() || { status: 'idle', locale: 'zh-CN', elapsedMs: 0 },
+    checkVoicePermissions: async () => {
+      if (!voiceInputService) throw new Error('语音输入服务尚未就绪。')
+      return voiceInputService.checkPermissions()
+    },
+    requestVoicePermissions: async () => {
+      if (!voiceInputService) throw new Error('语音输入服务尚未就绪。')
+      return voiceInputService.requestPermissions()
+    },
     openVoicePrivacySettings: (section) => openVoicePrivacySettings(section, (url) => shell.openExternal(url)),
     checkForUpdates: () => requireUpdateService().check(),
     downloadUpdate: () => requireUpdateService().download(),
