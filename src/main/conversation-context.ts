@@ -52,17 +52,8 @@ export function sideTaskContinuationPrompt(parent: Conversation, prompt: string)
   ].join('\n\n')
 }
 
-export function canRestartUnrestorableThread(
-  conversation: Conversation,
-  error: string,
-  pendingMessageIds: readonly string[] = [],
-): boolean {
-  if (conversation.branchSeed && !conversation.contextSeeded && /no restorable canonical state/i.test(error)) return true
-  if (conversation.source === 'codex') {
-    return /could not be restored|resume authentication failed|session.*not found|cannot be resumed.*does not exist/i.test(error)
-  }
-  const hasPriorMessages = conversation.messages.some((message) => !pendingMessageIds.includes(message.id))
-  return !hasPriorMessages && /no restorable canonical state/i.test(error)
+export function canRestartUnrestorableThread(error: string): boolean {
+  return /no restorable canonical state|could not be restored|resume authentication failed|session.*not found|cannot be resumed.*does not exist/i.test(error)
 }
 
 export function findEmptyConversation(

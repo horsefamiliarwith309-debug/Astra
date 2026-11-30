@@ -698,10 +698,9 @@ function conversationChangeSet(conversationId: string, messageId: string): { con
 
 async function bindConversation(
   conversation: Conversation,
-  pendingMessageIds: readonly string[] = [],
   freshRuntime = false,
   execution?: TurnExecutionContext,
-): Promise<{ current: AstraProcess; threadId: string }> {
+): Promise<{ current: AstraProcess; threadId: string; restartedRuntime: boolean }> {
   const workspace = workspaceForConversation(conversation)
   const current = await startProcess(workspace, conversation.id, execution)
   current.events.on('notification', (method: string, params: Record<string, unknown>) => {
@@ -720,6 +719,7 @@ async function bindConversation(
     }
   })
   let threadId = conversation.runtimeId || conversation.id
+  let restartedRuntime = false
   try {
     if (freshRuntime || (conversation.source === 'codex' && !conversation.runtimeId) || (conversation.branchSeed && !conversation.contextSeeded && !conversation.runtimeId)) {
       const result = await current.request('thread/start', {})
@@ -732,12 +732,13 @@ async function bindConversation(
       try {
         await current.request('thread/resume', { threadId })
       } catch (error) {
-        if (!canRestartUnrestorableThread(conversation, errorText(error), pendingMessageIds)) throw error
+        if (!canRestartUnrestorableThread(errorText(error))) throw error
         const result = await current.request('thread/start', {})
         threadId = (result.thread as { id?: string })?.id || ''
         if (!threadId) throw new Error('Astra did not return a session ID.')
         conversation.runtimeId = threadId
         conversation.contextSeeded = false
+        restartedRuntime = true
         await store.save()
       }
     }
@@ -746,7 +747,7 @@ async function bindConversation(
     throw error
   }
   conversation.resumeUnavailable = false
-  return { current, threadId }
+  return { current, threadId, restartedRuntime }
 }
 
 function streamingMessage(conversation: Conversation): ChatMessage {
@@ -1836,7 +1837,7 @@ async function startTurn(
         : briefing
           ? workspaceContinuationPrompt(briefing, conversation.references || [], requestText)
           : requestText
-    const turnText = withFilePrompt(contextualPrompt, attachments)
+    let turnText = withFilePrompt(contextualPrompt, attachments)
     const now = new Date().toISOString()
     const workspace = workspaceForConversation(conversation)
     const changeBaseline = await captureWorkspaceTree(workspace.path).catch(() => null)
@@ -1901,13 +1902,24 @@ async function startTurn(
     await broadcast()
 
     let turnId = ''
+    let historyReseeded = false
     await withActiveRunRetry(async () => {
       if (current) {
         await stopProcessInstance(current)
         current = null
       }
-      const bound = await bindConversation(conversation, [pendingUserMessageId, assistantMessageId].filter((id): id is string => Boolean(id)), freshRuntime, effectiveExecution)
+      const bound = await bindConversation(conversation, freshRuntime, effectiveExecution)
       current = bound.current
+      const priorMessages = conversation.messages.filter((message) => message.id !== pendingUserMessageId && message.id !== assistantMessageId)
+      if (bound.restartedRuntime && priorMessages.length > 0 && !codexSeed && !branchSeed && !sideTaskParent) {
+        const historyPrompt = codexContinuationPrompt({ ...conversation, messages: priorMessages }, requestText)
+        turnText = withFilePrompt(workspaceSeed && briefing
+          ? workspaceContinuationPrompt(briefing, conversation.references || [], historyPrompt)
+          : referenceSeed
+            ? referencedConversationsPrompt(conversation.references || [], historyPrompt)
+            : historyPrompt, attachments)
+        historyReseeded = true
+      }
       if (effectiveExecution.scheduledRunId) await assertScheduledRunActive(effectiveExecution.scheduledRunId)
       const result = await current.request('turn/start', turnParams(bound.threadId, turnText, {
         model: effectiveExecution.model,
@@ -1938,7 +1950,7 @@ async function startTurn(
     })
     const runningCheckpoint = conversation.checkpoints?.find((item) => item.id === turnCheckpointId)
     if (runningCheckpoint) runningCheckpoint.runtimeId = conversation.runtimeId
-    if (codexSeed || branchSeed || sideTaskParent) {
+    if (codexSeed || branchSeed || sideTaskParent || historyReseeded) {
       conversation.contextSeeded = true
     }
     if (workspaceSeed) {
@@ -1946,7 +1958,7 @@ async function startTurn(
       if (conversation.references?.length) conversation.referencesSeeded = true
     }
     if (referenceSeed) conversation.referencesSeeded = true
-    if (codexSeed || branchSeed || sideTaskParent || workspaceSeed || referenceSeed) await store.save()
+    if (codexSeed || branchSeed || sideTaskParent || historyReseeded || workspaceSeed || referenceSeed) await store.save()
     setRunning()
     void broadcast()
   } catch (error) {
