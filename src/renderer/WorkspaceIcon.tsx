@@ -3,10 +3,10 @@ import type { Workspace } from '@shared/types'
 
 type WorkspaceIconProps = {
   workspace: Pick<Workspace, 'emoji' | 'color' | 'shape'>
-  size?: 'rail' | 'list' | 'composer' | 'preview'
+  size?: 'list' | 'composer' | 'preview'
 }
 
-export function WorkspaceIcon({ workspace, size = 'rail' }: WorkspaceIconProps) {
+export function WorkspaceIcon({ workspace, size = 'list' }: WorkspaceIconProps) {
   const color = workspace.color || 'terracotta'
   const shape = workspace.shape || 'rounded'
   return (

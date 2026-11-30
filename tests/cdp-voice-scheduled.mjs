@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { openAppNavigation } from './cdp-navigation.mjs'
 
 const repo = process.env.QA_REPO
 const evidence = process.env.QA_EVIDENCE
@@ -137,7 +138,7 @@ assert(voiceDraft.startsWith('语音前缀'))
 assert(voiceDraft.includes('Astra Desktop'))
 await screenshot('voice-transcript-1440')
 
-await evaluate('document.querySelector(\'[aria-label="打开定时任务"]\').click()')
+await openAppNavigation(evaluate, waitFor, '定时任务')
 await waitFor('Boolean(document.querySelector(".scheduled-tasks-center"))')
 await screenshot('scheduled-empty-1440')
 await clickButton('新建任务')

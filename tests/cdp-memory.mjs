@@ -1,4 +1,5 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { openAppNavigation } from './cdp-navigation.mjs'
 
 const port = process.env.CDP_PORT || '9334'
 const currentWorkspace = process.env.TEST_WORKSPACE
@@ -114,7 +115,7 @@ await evaluate(`window.astraDesktop.activateWorkspace(${JSON.stringify(current.i
 await evaluate('window.astraDesktop.newConversation()')
 await waitFor('Boolean(document.querySelector(".welcome-layout"))')
 
-await click('button[aria-label="打开记忆中心"]')
+await openAppNavigation(evaluate, waitFor, '记忆中心')
 await waitFor('Boolean(document.querySelector(".memory-view"))')
 await screenshot('memory-empty-1440')
 await clickText('.ant-tabs-tab', '待确认')

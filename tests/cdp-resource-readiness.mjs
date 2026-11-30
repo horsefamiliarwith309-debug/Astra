@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import http from 'node:http'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { openAppNavigation } from './cdp-navigation.mjs'
 
 const profile = process.env.QA_PROFILE
 const stateRoot = process.env.QA_STATE_ROOT
@@ -131,7 +132,7 @@ try {
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] })
   await waitFor('Boolean(document.querySelector(".desktop-shell") && window.astraDesktop)')
   await evaluate(`Array.from(document.querySelectorAll('button')).find((button) => button.textContent.trim() === '稍后设置')?.click()`)
-  await evaluate(`document.querySelector('[aria-label="打开能力中心"]').click()`)
+  await openAppNavigation(evaluate, waitFor, '能力中心')
   await waitFor('Boolean(document.querySelector(".capability-view"))')
 
   await clickButton('button', '添加 MCP')

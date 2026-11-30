@@ -1,4 +1,5 @@
 import { mkdir, writeFile } from 'node:fs/promises'
+import { openAppNavigation } from './cdp-navigation.mjs'
 
 const repo = process.env.QA_REPO
 const evidence = process.env.QA_EVIDENCE
@@ -103,7 +104,7 @@ assert(capability.resourceActivation.mcpServers.activated === 1, 'MCP activation
 assert(!capability.skills.some((skill) => skill.id === 'qa-workspace-skill'), 'Workspace skill leaked into the global workspace.')
 
 await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
-await evaluate('document.querySelector(\'[aria-label="打开能力中心"]\').click()')
+await openAppNavigation(evaluate, waitFor, '能力中心')
 await waitFor('Boolean(document.querySelector(".capability-view"))')
 await waitFor('document.querySelectorAll(".capability-summary strong")[1]?.textContent.includes("55")')
 await screenshot('imported-capability-1440', 1440, 900)

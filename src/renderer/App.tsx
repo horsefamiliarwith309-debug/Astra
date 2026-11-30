@@ -18,6 +18,7 @@ import {
   CopyOutlined,
   DeleteOutlined,
   DesktopOutlined,
+  DownOutlined,
   DownloadOutlined,
   EditOutlined,
   ExportOutlined,
@@ -43,6 +44,7 @@ import {
   PieChartOutlined,
   PlayCircleOutlined,
   ReloadOutlined,
+  RightOutlined,
   RollbackOutlined,
   SaveOutlined,
   SearchOutlined,
@@ -72,7 +74,7 @@ import { CapabilityCenter } from './CapabilityCenter'
 import { DocumentPanel } from './DocumentPanel'
 import { MessageView } from './ChatContent'
 import { isExternalLink, resolveDocumentPath, type LinkAction, type LinkActionContext } from './links'
-import { buildConversationGroups } from './conversation-groups'
+import { buildConversationGroups, buildWorkspaceConversationItems } from './conversation-groups'
 import { UsageDashboard } from './UsageDashboard'
 import { WorkspaceAppearanceModal } from './WorkspaceAppearanceModal'
 import { WorkspaceIcon } from './WorkspaceIcon'
@@ -168,146 +170,16 @@ async function readAttachment(file: File): Promise<FileAttachmentInput> {
 
 type WorkspaceAction = 'pin' | 'rename' | 'appearance' | 'open' | 'archive' | 'remove'
 
-function WorkspaceRail({
-  snapshot,
-  activeWorkspace,
-  panelOpen,
-  onTogglePanel,
-  onWorkspace,
-  onAdd,
-  onOpenImport,
-  onOpenCapabilities,
-  onOpenCollaboration,
-  onOpenUsage,
-  onOpenMemory,
-  onOpenWork,
-  onOpenScheduled,
-  onSettings,
-  onAction,
-}: {
-  snapshot: DesktopSnapshot
-  activeWorkspace?: Workspace
-  panelOpen: boolean
-  onTogglePanel: () => void
-  onWorkspace: (id: string) => void
-  onAdd: () => void
-  onOpenImport: () => void
-  onOpenCapabilities: () => void
-  onOpenCollaboration: () => void
-  onOpenUsage: () => void
-  onOpenMemory: () => void
-  onOpenWork: () => void
-  onOpenScheduled: () => void
-  onSettings: () => void
-  onAction: (workspace: Workspace, action: WorkspaceAction) => void
-}) {
-  const [openMenuId, setOpenMenuId] = useState<string | null>(null)
-  return (
-    <aside className="workspace-rail" aria-label="工作区导航">
-      <div className="rail-window-space" aria-hidden="true" />
-      <Tooltip title={panelOpen ? '收起对话面板' : '展开对话面板'} placement="right">
-        <Button
-          type="text"
-          shape="circle"
-          icon={panelOpen ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
-          aria-label={panelOpen ? '收起对话面板' : '展开对话面板'}
-          aria-expanded={panelOpen}
-          onClick={onTogglePanel}
-          className="rail-button rail-panel-toggle"
-        />
-      </Tooltip>
-      <nav className="workspace-list" aria-label="工作区列表">
-        {snapshot.workspaces.map((workspace) => {
-          const active = workspace.id === activeWorkspace?.id
-          const unavailable = workspace.available === false
-          const running = snapshot.runningConversationIds.some((id) => snapshot.conversations.find((conversation) => conversation.id === id)?.workspaceId === workspace.id)
-          const hasActiveConversations = snapshot.conversations.some((conversation) => conversation.workspaceId === workspace.id && !conversation.archivedAt)
-          const menuItems: MenuProps['items'] = [
-            { key: 'pin', label: workspace.pinned ? '取消置顶' : '置顶', icon: <PushpinOutlined /> },
-            { key: 'rename', label: '重命名', icon: <EditOutlined /> },
-            { key: 'appearance', label: '设置表情与外观', icon: <SmileOutlined /> },
-            { key: 'open', label: '在 Finder 中显示', icon: <FolderOpenOutlined />, disabled: unavailable },
-            { type: 'divider' },
-            { key: 'archive', label: '归档工作区内会话', icon: <InboxOutlined />, disabled: running || !hasActiveConversations },
-            { key: 'remove', label: '移除工作区', icon: <DeleteOutlined />, danger: true, disabled: running || snapshot.workspaces.length <= 1 },
-          ]
-          return (
-            <Dropdown
-              key={workspace.id}
-              open={openMenuId === workspace.id}
-              onOpenChange={(open) => setOpenMenuId(open ? workspace.id : null)}
-              trigger={['contextMenu']}
-              placement="rightTop"
-              classNames={{ root: `workspace-menu-overlay workspace-menu-${workspace.id}` }}
-              menu={{ items: menuItems, onClick: ({ key }) => {
-                setOpenMenuId(null)
-                onAction(workspace, key as WorkspaceAction)
-              } }}
-            >
-              <span className="workspace-rail-item" data-workspace-id={workspace.id} onContextMenu={(event) => { event.preventDefault(); setOpenMenuId(workspace.id) }}>
-                <Tooltip
-                  placement="right"
-                  title={<span><strong>{workspace.name}</strong><br />{unavailable ? '目录不可用 · ' : ''}{workspace.path}</span>}
-                >
-                  <Button
-                    type="text"
-                    shape="circle"
-                    icon={<WorkspaceIcon workspace={workspace} />}
-                    aria-label={`切换工作区 ${workspace.name}${unavailable ? '，目录不可用' : ''}`}
-                    aria-current={active ? 'page' : undefined}
-                    aria-haspopup="menu"
-                    aria-expanded={openMenuId === workspace.id}
-                    onClick={() => onWorkspace(workspace.id)}
-                    onKeyDown={(event) => {
-                      if (event.shiftKey && event.key === 'F10') {
-                        event.preventDefault()
-                        setOpenMenuId(workspace.id)
-                      }
-                    }}
-                    className={`rail-button workspace-rail-button ${active ? 'active' : ''}`}
-                  />
-                </Tooltip>
-                {workspace.pinned && <PushpinOutlined className="workspace-pinned" aria-label="已置顶" />}
-                {unavailable && <WarningFilled className="workspace-unavailable" aria-label="目录不可用" />}
-              </span>
-            </Dropdown>
-          )
-        })}
-      </nav>
-      <Tooltip title="添加或新建工作区" placement="right">
-        <Button type="text" shape="circle" icon={<PlusOutlined />} aria-label="添加或新建工作区" onClick={onAdd} className="rail-button rail-add-workspace" />
-      </Tooltip>
-      <div className="rail-footer">
-        <Tooltip title="目标与任务" placement="right">
-          <Button type="text" shape="circle" icon={<FlagOutlined />} aria-label="打开目标与任务" onClick={onOpenWork} className="rail-button" />
-        </Tooltip>
-        <Tooltip title="定时任务" placement="right">
-          <Button type="text" shape="circle" icon={<ClockCircleOutlined />} aria-label="打开定时任务" onClick={onOpenScheduled} className="rail-button" />
-        </Tooltip>
-        <Tooltip title="记忆中心" placement="right">
-          <Button type="text" shape="circle" icon={<BookOutlined />} aria-label="打开记忆中心" onClick={onOpenMemory} className="rail-button" />
-        </Tooltip>
-        <Tooltip title="数据导入" placement="right">
-          <Button type="text" shape="circle" icon={<ImportOutlined />} aria-label="打开数据导入" onClick={onOpenImport} className="rail-button" />
-        </Tooltip>
-        <Tooltip title="能力中心" placement="right">
-          <Button type="text" shape="circle" icon={<AppstoreOutlined />} aria-label="打开能力中心" onClick={onOpenCapabilities} className="rail-button" />
-        </Tooltip>
-        <Tooltip title="协作中心" placement="right">
-          <Button type="text" shape="circle" icon={<TeamOutlined />} aria-label="打开协作中心" onClick={onOpenCollaboration} className="rail-button" />
-        </Tooltip>
-        <Tooltip title="Token 用量" placement="right">
-          <Button type="text" shape="circle" icon={<BarChartOutlined />} aria-label="打开用量看板" onClick={onOpenUsage} className="rail-button" />
-        </Tooltip>
-        <Tooltip title={snapshot.auth.signedIn ? 'Astra 已连接 · 打开设置' : 'Astra 未连接 · 打开设置'} placement="right">
-          <Button type="text" shape="circle" aria-label="打开设置" onClick={onSettings} className="rail-button rail-settings-button">
-            <span className={`account-dot ${snapshot.auth.signedIn ? 'online' : ''}`} />
-            <SettingOutlined />
-          </Button>
-        </Tooltip>
-      </div>
-    </aside>
-  )
+const WORKSPACE_CONVERSATION_PREVIEW_COUNT = 5
+
+type SidebarDisplayGroup = {
+  key: string
+  label: string
+  items: Conversation[]
+  workspace?: Workspace
+  totalItems?: number
+  collapsed?: boolean
+  showAll?: boolean
 }
 
 function Sidebar({
@@ -317,9 +189,17 @@ function Sidebar({
   batchMode,
   selectedIds,
   onSelect,
+  onWorkspace,
+  onAdd,
   onNew,
   onImport,
   onOpenImport,
+  onOpenCapabilities,
+  onOpenCollaboration,
+  onOpenUsage,
+  onOpenMemory,
+  onOpenWork,
+  onOpenScheduled,
   onSettings,
   onCollapse,
   onClose,
@@ -334,6 +214,7 @@ function Sidebar({
   onSideTask,
   onDelegate,
   onCopyId,
+  onWorkspaceAction,
 }: {
   snapshot: DesktopSnapshot
   activeWorkspace?: Workspace
@@ -341,9 +222,17 @@ function Sidebar({
   batchMode: boolean
   selectedIds: string[]
   onSelect: (id: string) => void
+  onWorkspace: (id: string) => void
+  onAdd: () => void
   onNew: () => void
   onImport: () => void
   onOpenImport: () => void
+  onOpenCapabilities: () => void
+  onOpenCollaboration: () => void
+  onOpenUsage: () => void
+  onOpenMemory: () => void
+  onOpenWork: () => void
+  onOpenScheduled: () => void
   onSettings: () => void
   onCollapse: () => void
   onClose?: () => void
@@ -358,10 +247,14 @@ function Sidebar({
   onSideTask: (id: string) => void
   onDelegate: (conversation: Conversation) => void
   onCopyId: (id: string) => void
+  onWorkspaceAction: (workspace: Workspace, action: WorkspaceAction) => void
 }) {
   const [query, setQuery] = useState('')
   const [archivedView, setArchivedView] = useState(false)
   const [openMenuId, setOpenMenuId] = useState<string | null>(null)
+  const [openWorkspaceMenuId, setOpenWorkspaceMenuId] = useState<string | null>(null)
+  const [collapsedWorkspaceIds, setCollapsedWorkspaceIds] = useState<Set<string>>(new Set())
+  const [expandedWorkspaceIds, setExpandedWorkspaceIds] = useState<Set<string>>(new Set())
   const [searchIds, setSearchIds] = useState<Set<string> | null>(null)
   useEffect(() => {
     const search = query.trim()
@@ -386,25 +279,155 @@ function Sidebar({
     setQuery('')
     setArchivedView(false)
     setOpenMenuId(null)
+    setOpenWorkspaceMenuId(null)
   }, [activeWorkspace?.id])
   const groups = useMemo(() => buildConversationGroups(conversations, activeWorkspace?.id, query, archivedView, searchIds), [conversations, activeWorkspace?.id, query, archivedView, searchIds])
-  const displayedIds = groups.flatMap((group) => group.items.map((conversation) => conversation.id))
+  const groupedView = !query.trim() && !archivedView
+  const displayGroups: SidebarDisplayGroup[] = groupedView
+    ? snapshot.workspaces.map((workspace) => {
+      const allItems = buildWorkspaceConversationItems(conversations, workspace.id)
+      const collapsed = !batchMode && collapsedWorkspaceIds.has(workspace.id)
+      const showAll = batchMode || expandedWorkspaceIds.has(workspace.id)
+      return {
+        key: `workspace:${workspace.id}`,
+        label: workspace.name,
+        workspace,
+        totalItems: allItems.length,
+        collapsed,
+        showAll,
+        items: collapsed ? [] : showAll ? allItems : allItems.slice(0, WORKSPACE_CONVERSATION_PREVIEW_COUNT),
+      }
+    })
+    : groups
+  const displayedIds = displayGroups.flatMap((group) => group.items.map((conversation) => conversation.id))
   const selected = new Set(selectedIds)
   const workspaceNames = new Map(snapshot.workspaces.map((workspace) => [workspace.id, workspace.name]))
   const toggleSelection = (id: string) => {
     onSelectionChange(selected.has(id) ? selectedIds.filter((item) => item !== id) : [...selectedIds, id])
+  }
+  const toggleWorkspaceSet = (setter: typeof setCollapsedWorkspaceIds, id: string) => {
+    setter((current) => {
+      const next = new Set(current)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+  const navigationItems: MenuProps['items'] = [
+    { key: 'work', label: '目标与任务', icon: <FlagOutlined /> },
+    { key: 'scheduled', label: '定时任务', icon: <ClockCircleOutlined /> },
+    { key: 'memory', label: '记忆中心', icon: <BookOutlined /> },
+    { type: 'divider' },
+    { key: 'import', label: '数据导入', icon: <ImportOutlined /> },
+    { key: 'import-astra', label: '导入 Astra 历史', icon: <DownloadOutlined /> },
+    { type: 'divider' },
+    { key: 'capabilities', label: '能力中心', icon: <AppstoreOutlined /> },
+    { key: 'collaboration', label: '协作中心', icon: <TeamOutlined /> },
+    { key: 'usage', label: 'Token 用量', icon: <BarChartOutlined /> },
+  ]
+  const openNavigationItem = (key: string) => {
+    if (key === 'work') onOpenWork()
+    else if (key === 'scheduled') onOpenScheduled()
+    else if (key === 'memory') onOpenMemory()
+    else if (key === 'import') onOpenImport()
+    else if (key === 'import-astra') onImport()
+    else if (key === 'capabilities') onOpenCapabilities()
+    else if (key === 'collaboration') onOpenCollaboration()
+    else if (key === 'usage') onOpenUsage()
+  }
+  const renderWorkspaceHeader = (workspace: Workspace, collapsed: boolean) => {
+    const active = workspace.id === activeWorkspace?.id
+    const unavailable = workspace.available === false
+    const running = snapshot.runningConversationIds.some((id) => snapshot.conversations.find((conversation) => conversation.id === id)?.workspaceId === workspace.id)
+    const hasActiveConversations = snapshot.conversations.some((conversation) => conversation.workspaceId === workspace.id && !conversation.archivedAt)
+    const menuItems: MenuProps['items'] = [
+      { key: 'pin', label: workspace.pinned ? '取消置顶' : '置顶', icon: <PushpinOutlined /> },
+      { key: 'rename', label: '重命名', icon: <EditOutlined /> },
+      { key: 'appearance', label: '设置表情与外观', icon: <SmileOutlined /> },
+      { key: 'open', label: '在 Finder 中显示', icon: <FolderOpenOutlined />, disabled: unavailable },
+      { type: 'divider' },
+      { key: 'archive', label: '归档工作区内会话', icon: <InboxOutlined />, disabled: running || !hasActiveConversations },
+      { key: 'remove', label: '移除工作区', icon: <DeleteOutlined />, danger: true, disabled: running || snapshot.workspaces.length <= 1 },
+    ]
+    return (
+      <Dropdown
+        open={openWorkspaceMenuId === workspace.id}
+        onOpenChange={(open) => setOpenWorkspaceMenuId(open ? workspace.id : null)}
+        trigger={['contextMenu']}
+        placement="bottomLeft"
+        classNames={{ root: `workspace-menu-overlay workspace-menu-${workspace.id}` }}
+        menu={{ items: menuItems, onClick: ({ key }) => {
+          setOpenWorkspaceMenuId(null)
+          onWorkspaceAction(workspace, key as WorkspaceAction)
+        } }}
+      >
+        <div
+          className={`workspace-group-header ${active ? 'active' : ''} ${openWorkspaceMenuId === workspace.id ? 'menu-open' : ''}`}
+          data-workspace-id={workspace.id}
+          onContextMenu={(event) => { event.preventDefault(); setOpenWorkspaceMenuId(workspace.id) }}
+        >
+          <Tooltip title={<span><strong>{workspace.name}</strong><br />{unavailable ? '目录不可用 · ' : ''}{workspace.path}</span>}>
+            <Button
+              type="text"
+              icon={<WorkspaceIcon workspace={workspace} />}
+              aria-label={`切换工作区 ${workspace.name}${unavailable ? '，目录不可用' : ''}`}
+              aria-current={active ? 'page' : undefined}
+              onClick={() => onWorkspace(workspace.id)}
+              onKeyDown={(event) => {
+                if (event.shiftKey && event.key === 'F10') {
+                  event.preventDefault()
+                  setOpenWorkspaceMenuId(workspace.id)
+                }
+              }}
+              className="workspace-group-select"
+            >
+              <span className="workspace-group-name">{workspace.name}</span>
+            </Button>
+          </Tooltip>
+          <span className="workspace-group-status">
+            {workspace.pinned && <PushpinOutlined aria-label="已置顶" />}
+            {unavailable && <WarningFilled aria-label="目录不可用" />}
+          </span>
+          <Button
+            type="text"
+            size="small"
+            icon={<MoreOutlined />}
+            aria-label={`工作区菜单 ${workspace.name}`}
+            aria-haspopup="menu"
+            aria-expanded={openWorkspaceMenuId === workspace.id}
+            className="workspace-group-menu-button"
+            onClick={() => setOpenWorkspaceMenuId(workspace.id)}
+          />
+          <Button
+            type="text"
+            size="small"
+            icon={collapsed ? <RightOutlined /> : <DownOutlined />}
+            aria-label={`${collapsed ? '展开' : '收起'}工作区 ${workspace.name}`}
+            aria-expanded={!collapsed}
+            className="workspace-group-toggle"
+            onClick={() => toggleWorkspaceSet(setCollapsedWorkspaceIds, workspace.id)}
+          />
+        </div>
+      </Dropdown>
+    )
   }
 
   return (
     <aside className="sidebar">
       <div className="sidebar-brand">
         <button type="button" className="brand-mark brand-mark-button" aria-label="Astra 标记" onClick={onLogo}><AstraMark size={22} /></button>
-        <div className="sidebar-workspace-copy">
-          <strong>{activeWorkspace?.name || '选择工作区'}</strong>
-          <Tooltip title={activeWorkspace?.path || '尚未选择项目目录'}>
-            <span>{activeWorkspace?.path || '从左侧添加或选择一个项目'}</span>
-          </Tooltip>
+        <div className="sidebar-brand-copy">
+          <strong>Astra</strong>
+          <span>{activeWorkspace?.name || '选择工作区'}</span>
         </div>
+        <Dropdown
+          trigger={['click']}
+          placement="bottomLeft"
+          classNames={{ root: 'app-navigation-menu' }}
+          menu={{ items: navigationItems, onClick: ({ key }) => openNavigationItem(key) }}
+        >
+          <Tooltip title="应用功能"><Button type="text" icon={<AppstoreOutlined />} aria-label="打开应用功能" className="sidebar-app-menu" /></Tooltip>
+        </Dropdown>
         {onClose
           ? <Button type="text" icon={<CloseOutlined />} aria-label="关闭导航" onClick={onClose} className="mobile-close" />
           : <Tooltip title="收起对话面板"><Button type="text" icon={<MenuFoldOutlined />} aria-label="收起对话面板" onClick={onCollapse} className="sidebar-collapse" /></Tooltip>}
@@ -423,13 +446,12 @@ function Sidebar({
         />
       </div>
       <div className="conversation-heading">
-        <span>{archivedView ? '已归档' : query.trim() ? '搜索' : '对话'}</span>
+        <span>{archivedView ? '已归档' : query.trim() ? '搜索' : '项目'}</span>
         <div className="conversation-heading-actions">
-          <span>{displayedIds.length}</span>
+          <span>{groupedView ? snapshot.workspaces.length : displayedIds.length}</span>
           {!archivedView && <Tooltip title="批量操作"><Button type="text" size="small" icon={<CheckSquareOutlined />} aria-label="批量操作" onClick={onToggleBatch} /></Tooltip>}
           <Tooltip title={archivedView ? '返回对话' : '查看已归档'}><Button type="text" size="small" icon={<InboxOutlined />} aria-label={archivedView ? '返回对话' : '查看已归档'} onClick={() => { if (batchMode) onToggleBatch(); setArchivedView((value) => !value); setOpenMenuId(null) }} /></Tooltip>
-          <Tooltip title="选择并导入 Astra CLI 本地 JSONL 历史"><Button type="text" size="small" icon={<DownloadOutlined />} aria-label="导入 Astra 历史" onClick={onImport} /></Tooltip>
-          <Tooltip title="打开数据导入"><Button type="text" size="small" icon={<ImportOutlined />} aria-label="打开数据导入" onClick={onOpenImport} /></Tooltip>
+          {groupedView && <Tooltip title="添加或新建工作区"><Button type="text" size="small" icon={<PlusOutlined />} aria-label="添加或新建工作区" onClick={onAdd} /></Tooltip>}
         </div>
       </div>
       {batchMode && !archivedView && (
@@ -443,10 +465,10 @@ function Sidebar({
           <Button size="small" type="primary" onClick={onToggleBatch}>完成</Button>
         </div>
       )}
-      <nav className="conversation-list" aria-label="会话列表">
-        {groups.filter((group) => group.items.length > 0).map((group) => (
-          <section className="conversation-group" key={group.key} aria-label={group.label}>
-            <h2>{group.label}</h2>
+      <nav className={`conversation-list ${groupedView ? 'workspace-group-list' : ''}`} aria-label={groupedView ? '工作区与会话' : '会话列表'}>
+        {displayGroups.filter((group) => group.workspace || group.items.length > 0).map((group) => (
+          <section className={group.workspace ? `workspace-group ${group.collapsed ? 'is-collapsed' : ''}` : 'conversation-group'} key={group.key} aria-label={group.label}>
+            {group.workspace ? renderWorkspaceHeader(group.workspace, Boolean(group.collapsed)) : <h2>{group.label}</h2>}
             {group.items.map((conversation) => {
               const isRunning = snapshot.runningConversationIds.includes(conversation.id)
               const rowClassName = `conversation-item ${snapshot.settings.activeConversationId === conversation.id ? 'active' : ''} ${isRunning ? 'is-running' : ''} ${selected.has(conversation.id) ? 'is-selected' : ''} ${conversation.unread ? 'is-unread' : ''}`
@@ -486,7 +508,7 @@ function Sidebar({
                     aria-current={snapshot.settings.activeConversationId === conversation.id ? 'page' : undefined}
                   >
                     {conversation.scheduledTaskId ? <ClockCircleOutlined title="定时任务" /> : conversation.sideTask ? <BranchesOutlined /> : <MessageOutlined />}
-                    <span>{conversation.title}</span>
+                    <span className="conversation-title">{conversation.title}</span>
                     {(conversation.pinnedGlobal || conversation.pinnedWorkspace) && <PushpinOutlined className="conversation-pin" />}
                     {conversation.source === 'codex' && <small className="conversation-source">Codex</small>}
                     {conversation.source !== 'codex' && conversation.resumeUnavailable && <small className="conversation-source">只读</small>}
@@ -529,13 +551,21 @@ function Sidebar({
                 </Dropdown>
               )
             })}
+            {group.workspace && !group.collapsed && group.totalItems === 0 && (
+              <div className="workspace-conversation-empty">暂无会话</div>
+            )}
+            {group.workspace && !group.collapsed && !batchMode && (group.totalItems || 0) > WORKSPACE_CONVERSATION_PREVIEW_COUNT && (
+              <button type="button" className="workspace-show-more" onClick={() => toggleWorkspaceSet(setExpandedWorkspaceIds, group.workspace!.id)}>
+                {group.showAll ? '收起' : `展开显示 (${(group.totalItems || 0) - group.items.length})`}
+              </button>
+            )}
           </section>
         ))}
-        {groups.every((group) => group.items.length === 0) && (
+        {!groupedView && groups.every((group) => group.items.length === 0) && (
           <Empty
             className="conversation-empty"
             image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description={query.trim() ? '没有匹配的会话' : archivedView ? '没有已归档会话' : '这个工作区还没有会话'}
+            description={query.trim() ? '没有匹配的会话' : '没有已归档会话'}
           />
         )}
       </nav>
@@ -1612,9 +1642,17 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
       setView('chat')
       void execute(() => window.astraDesktop.selectConversation(id))
     },
+    onWorkspace: selectWorkspace,
+    onAdd: () => setWorkspaceCreatorOpen(true),
     onNew: newConversation,
     onImport: () => setAstraImportOpen(true),
     onOpenImport: openImportView,
+    onOpenCapabilities: openCapabilityView,
+    onOpenCollaboration: openCollaborationView,
+    onOpenUsage: openUsageView,
+    onOpenMemory: openMemoryView,
+    onOpenWork: openWorkView,
+    onOpenScheduled: openScheduledView,
     onSettings: () => setSettingsOpen(true),
     onCollapse: () => setConversationPanelOpen(false),
     onToggleBatch: toggleBatch,
@@ -1633,29 +1671,12 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
       if (conversation && conversation.id !== target.id) setDispatchTarget(target)
     },
     onCopyId: copyConversationId,
-  }
-  const railProps = {
-    snapshot,
-    activeWorkspace,
-    panelOpen: conversationPanelOpen,
-    onTogglePanel: () => setConversationPanelOpen((open) => !open),
-    onWorkspace: selectWorkspace,
-    onAdd: () => setWorkspaceCreatorOpen(true),
-    onOpenImport: openImportView,
-    onOpenCapabilities: openCapabilityView,
-    onOpenCollaboration: openCollaborationView,
-    onOpenUsage: openUsageView,
-    onOpenMemory: openMemoryView,
-    onOpenWork: openWorkView,
-    onOpenScheduled: openScheduledView,
-    onSettings: () => setSettingsOpen(true),
-    onAction: workspaceAction,
+    onWorkspaceAction: workspaceAction,
   }
 
   return (
     <div className="desktop-shell">
       <div className={`desktop-navigation ${conversationPanelOpen ? '' : 'is-collapsed'}`}>
-        <WorkspaceRail {...railProps} />
         <div className="desktop-sidebar"><Sidebar {...sidebarProps} /></div>
       </div>
       <main className="main-panel">
@@ -1714,6 +1735,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
           <>
         <header className="main-header">
           <div className="header-title">
+            {!conversationPanelOpen && <Tooltip title="展开对话面板"><Button type="text" icon={<MenuUnfoldOutlined />} className="desktop-sidebar-reopen" aria-label="展开对话面板" onClick={() => setConversationPanelOpen(true)} /></Tooltip>}
             <Button type="text" icon={<MenuOutlined />} className="mobile-menu" aria-label="打开导航" onClick={() => setNavigationOpen(true)} />
             <div>
               <h1>{conversation?.title || '新会话'}</h1>
@@ -2326,9 +2348,8 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
       </Modal>
       )}
 
-      <Drawer title="导航" open={navigationOpen} onClose={() => setNavigationOpen(false)} placement="left" size={360} className="navigation-drawer">
+      <Drawer open={navigationOpen} onClose={() => setNavigationOpen(false)} placement="left" size={360} closable={false} className="navigation-drawer">
         <div className="drawer-navigation">
-          <WorkspaceRail {...railProps} />
           <Sidebar {...sidebarProps} onClose={() => setNavigationOpen(false)} />
         </div>
       </Drawer>

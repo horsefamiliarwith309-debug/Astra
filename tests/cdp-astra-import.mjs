@@ -7,6 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import electron from 'electron'
+import { openAppNavigation } from './cdp-navigation.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const temporary = await mkdtemp(path.join(os.tmpdir(), 'astra-selective-import-'))
@@ -132,11 +133,7 @@ try {
   assert.deepEqual(emptyResult, { imported: 0, updated: 0 })
   assert.equal((await evaluate('window.astraDesktop.getSnapshot()')).conversations.length, 0)
 
-  await evaluate(`(() => {
-    const trigger = document.querySelector('button[aria-label="导入 Astra 历史"]');
-    trigger.focus();
-    trigger.click();
-  })()`)
+  await openAppNavigation(evaluate, waitFor, '导入 Astra 历史')
   await waitFor('document.querySelectorAll(".astra-import-results .reference-result-row").length === 3')
   const listed = await evaluate('window.astraDesktop.listAstraHistory()')
   assert.equal(listed.length, 3)
@@ -157,11 +154,7 @@ try {
   await waitFor('!document.querySelector(".astra-import-modal")?.getClientRects().length')
   await waitFor('!document.activeElement?.closest(".astra-import-modal")')
 
-  await evaluate(`(() => {
-    const trigger = document.querySelector('button[aria-label="导入 Astra 历史"]');
-    trigger.focus();
-    trigger.click();
-  })()`)
+  await openAppNavigation(evaluate, waitFor, '导入 Astra 历史')
   await waitFor('document.querySelectorAll(".astra-import-results .reference-result-row").length === 3')
   assert.equal(await evaluate('document.querySelector(".astra-import-modal .ant-modal-footer .ant-btn-primary").disabled'), true)
   await clickText('.reference-result-select', '保留这条正常会话')
@@ -190,7 +183,7 @@ try {
   for (const fixture of fixtures) assert.equal(await readFile(fixture.filePath, 'utf8'), fixture.raw)
   assert.equal(await readFile(invalidPath, 'utf8'), '{not-json}\n')
 
-  await evaluate('document.querySelector(\'button[aria-label="打开数据导入"]\').click()')
+  await openAppNavigation(evaluate, waitFor, '数据导入')
   await waitFor('document.querySelector(".import-view")')
   await clickText('.import-source-card button', '选择并导入')
   await waitFor('document.querySelectorAll(".astra-import-results .reference-result-row").length === 3')
