@@ -449,6 +449,17 @@ export type ScheduledTaskPatch = Partial<Omit<ScheduledTaskInput, 'workspaceId'>
 
 export type VoiceInputStatus = 'idle' | 'requesting' | 'recording' | 'transcribing' | 'error'
 export type VoiceInputLocale = 'zh-CN' | 'en-US'
+export type VoicePermissionStatus = 'unknown' | 'granted' | 'denied' | 'notDetermined' | 'restricted' | 'unavailable'
+export type VoiceDictationStatus = 'unknown' | 'enabled' | 'disabled'
+
+export interface VoicePermissionSnapshot {
+  supported: boolean
+  microphone: VoicePermissionStatus
+  speech: VoicePermissionStatus
+  dictation: VoiceDictationStatus
+  ready: boolean
+  error?: string
+}
 
 export interface VoiceInputState {
   status: VoiceInputStatus
@@ -874,7 +885,9 @@ export type DesktopApi = {
   stopVoiceInput(): Promise<VoiceInputResult>
   cancelVoiceInput(): Promise<void>
   getVoiceInputState(): Promise<VoiceInputState>
-  openVoicePrivacySettings(section: 'microphone' | 'speech'): Promise<void>
+  checkVoicePermissions(): Promise<VoicePermissionSnapshot>
+  requestVoicePermissions(): Promise<VoicePermissionSnapshot>
+  openVoicePrivacySettings(section: 'microphone' | 'speech' | 'dictation'): Promise<void>
   checkForUpdates(): Promise<UpdateSnapshot>
   downloadUpdate(): Promise<UpdateSnapshot>
   installUpdate(): Promise<void>
