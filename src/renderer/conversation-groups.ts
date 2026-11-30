@@ -27,12 +27,13 @@ export function buildConversationGroups(
   workspaceId: string | undefined,
   query: string,
   archived: boolean,
+  searchIds?: Set<string> | null,
 ): ConversationGroup[] {
   const search = query.trim().toLocaleLowerCase()
-  const matches = (conversation: Conversation) => !search || (
-    conversation.title.toLocaleLowerCase().includes(search)
-    || conversation.messages.some((message) => message.text.toLocaleLowerCase().includes(search))
-  )
+  const matches = (conversation: Conversation) => !search || (searchIds
+    ? searchIds.has(conversation.id)
+    : conversation.title.toLocaleLowerCase().includes(search)
+      || conversation.messages.some((message) => message.text.toLocaleLowerCase().includes(search)))
   if (archived) {
     const items = sorted(conversations.filter((conversation) => (
       conversation.workspaceId === workspaceId && Boolean(conversation.archivedAt) && matches(conversation)

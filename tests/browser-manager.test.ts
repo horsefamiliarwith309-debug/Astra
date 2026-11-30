@@ -172,6 +172,24 @@ describe('BrowserManager automation lifecycle', () => {
     expect(view.setVisible).toHaveBeenCalledWith(true)
   })
 
+  it('does not reopen a panel when close arrives before a queued open', async () => {
+    const owner = ownerMock()
+    const manager = createManager(owner)
+    let releasePage: (() => void) | undefined
+    electronMock.contents.executeJavaScript.mockImplementation(() => new Promise((resolve) => {
+      releasePage = () => resolve({ url: 'https://example.com', title: 'Example', text: '', truncated: false, links: [], fields: [] })
+    }))
+    const reading = manager.readPage(undefined, { visible: false })
+    await vi.waitFor(() => expect(releasePage).toBeTypeOf('function'))
+    const opening = manager.open('https://example.com')
+    await manager.close()
+    releasePage!()
+    await reading
+    await opening
+    expect(owner.contentView.children).toHaveLength(0)
+    expect(electronMock.contents.loadURL).not.toHaveBeenCalled()
+  })
+
   it('uses in-page clicks for background selector actions', async () => {
     const manager = createManager()
     electronMock.contents.executeJavaScript.mockResolvedValue({ x: 10, y: 20, clicked: true })

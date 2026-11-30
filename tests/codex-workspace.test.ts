@@ -122,6 +122,13 @@ describe('copyCodexWorkspace', () => {
     expect(await readFile(path.join(restored.path, 'local.txt'), 'utf8')).toBe('Astra work\n')
   })
 
+  it('serializes concurrent imports of the same source workspace', async () => {
+    await writeFile(path.join(source, 'file.txt'), 'source\n')
+    const [first, second] = await Promise.all([copyCodexWorkspace(source), copyCodexWorkspace(source)])
+    expect(first.path).toBe(second.path)
+    expect(await readFile(path.join(first.path, 'file.txt'), 'utf8')).toBe('source\n')
+  })
+
   it('copies Codex-managed worktrees without modifying their source', async () => {
     const worktree = path.join(codexHome, 'worktrees', 'task', 'project')
     await mkdir(worktree, { recursive: true })
