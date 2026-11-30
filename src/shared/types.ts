@@ -523,6 +523,9 @@ export interface Conversation {
   titleOverride?: string
   model: string
   messages: ChatMessage[]
+  messageCount?: number
+  preview?: string
+  collaborationNoticeIds?: string[]
   createdAt: string
   updatedAt: string
   source?: ConversationSource

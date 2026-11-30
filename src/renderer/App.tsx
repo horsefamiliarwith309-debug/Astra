@@ -361,12 +361,32 @@ function Sidebar({
   const [query, setQuery] = useState('')
   const [archivedView, setArchivedView] = useState(false)
   const [openMenuId, setOpenMenuId] = useState<string | null>(null)
+  const [searchIds, setSearchIds] = useState<Set<string> | null>(null)
+  useEffect(() => {
+    const search = query.trim()
+    if (!search) {
+      setSearchIds(null)
+      return
+    }
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      void window.astraDesktop.searchConversations(search, true).then((results) => {
+        if (!cancelled) setSearchIds(new Set(results.map((result) => result.conversationId)))
+      }).catch(() => {
+        if (!cancelled) setSearchIds(new Set(conversations.filter((item) => item.title.toLocaleLowerCase().includes(search.toLocaleLowerCase())).map((item) => item.id)))
+      })
+    }, 150)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [query, conversations])
   useEffect(() => {
     setQuery('')
     setArchivedView(false)
     setOpenMenuId(null)
   }, [activeWorkspace?.id])
-  const groups = useMemo(() => buildConversationGroups(conversations, activeWorkspace?.id, query, archivedView), [conversations, activeWorkspace?.id, query, archivedView])
+  const groups = useMemo(() => buildConversationGroups(conversations, activeWorkspace?.id, query, archivedView, searchIds), [conversations, activeWorkspace?.id, query, archivedView, searchIds])
   const displayedIds = groups.flatMap((group) => group.items.map((conversation) => conversation.id))
   const selected = new Set(selectedIds)
   const workspaceNames = new Map(snapshot.workspaces.map((workspace) => [workspace.id, workspace.name]))
@@ -704,6 +724,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   const [checkpointBusy, setCheckpointBusy] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [paletteQuery, setPaletteQuery] = useState('')
+  const [paletteSearch, setPaletteSearch] = useState<Awaited<ReturnType<typeof window.astraDesktop.searchConversations>>>([])
   const [paletteActiveIndex, setPaletteActiveIndex] = useState(0)
   const [slashIndex, setSlashIndex] = useState(0)
   // The browser owns a native child view, so its visibility is coordinated with the React panel.
@@ -769,9 +790,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
 
   useEffect(() => {
     if (!snapshot) return
-    const completed = snapshot.conversations.flatMap((conversation) => conversation.messages.filter((item) => (
-      item.role === 'system' && item.status === 'completed' && item.text.startsWith('协作回传')
-    )).map((item) => item.id))
+    const completed = snapshot.conversations.flatMap((conversation) => conversation.collaborationNoticeIds || [])
     if (collaborationNoticesRef.current === null) {
       collaborationNoticesRef.current = new Set(completed)
       return
@@ -1272,6 +1291,26 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
     return () => window.removeEventListener('keydown', handler)
   }, [newConversation])
 
+  useEffect(() => {
+    const query = paletteQuery.trim()
+    if (!query) {
+      setPaletteSearch([])
+      return
+    }
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      void window.astraDesktop.searchConversations(query, true).then((results) => {
+        if (!cancelled) setPaletteSearch(results)
+      }).catch(() => {
+        if (!cancelled) setPaletteSearch([])
+      })
+    }, 150)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [paletteQuery])
+
   const paletteItems = useMemo<PaletteItem[]>(() => {
     const query = paletteQuery.trim().toLocaleLowerCase()
     const commands: PaletteItem[] = [
@@ -1369,21 +1408,23 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
       run: secrets.openObservatory,
     }] : []
     const workspaceNames = new Map((snapshot?.workspaces || []).map((workspace) => [workspace.id, workspace.name]))
+    const searchById = new Map(paletteSearch.map((result) => [result.conversationId, result]))
     const conversationMatches = (snapshot?.conversations || []).filter((item) => {
       if (!query) return true
-      const haystack = [
+      return searchById.has(item.id) || [
         item.title,
+        item.preview || '',
         workspaceNames.get(item.workspaceId) || '',
-        ...item.messages.map((entry) => entry.text),
-      ].join('\n').toLocaleLowerCase()
-      return haystack.includes(query)
+      ].join('\n').toLocaleLowerCase().includes(query)
     }).sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
       .slice(0, query ? 20 : 6)
       .map((item) => {
-        const matched = query ? item.messages.find((entry) => entry.text.toLocaleLowerCase().includes(query)) : undefined
+        const matched = searchById.get(item.id)
         const detail = matched
-          ? matched.text.replace(/\s+/g, ' ').slice(0, 90)
-          : `${workspaceNames.get(item.workspaceId) || '工作区'} · ${timeLabel(item.updatedAt)}`
+          ? matched.snippet
+          : query
+            ? item.preview || `${workspaceNames.get(item.workspaceId) || '工作区'} · ${timeLabel(item.updatedAt)}`
+            : `${workspaceNames.get(item.workspaceId) || '工作区'} · ${timeLabel(item.updatedAt)}`
         return {
           id: `conversation:${item.id}`,
           section: '会话',
@@ -1405,6 +1446,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
     openScheduledView,
     openCollaborationView,
     paletteQuery,
+    paletteSearch,
     selectConversationById,
     snapshot,
     secrets.openObservatory,
