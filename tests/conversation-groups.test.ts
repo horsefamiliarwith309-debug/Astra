@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Conversation } from '@shared/types'
-import { buildConversationGroups } from '../src/renderer/conversation-groups'
+import { buildConversationGroups, buildWorkspaceConversationItems } from '../src/renderer/conversation-groups'
 
 function conversation(id: string, overrides: Partial<Conversation> = {}): Conversation {
   return {
@@ -70,5 +70,17 @@ describe('conversation grouping', () => {
     const groups = buildConversationGroups([current, match, hidden], 'workspace-a', 'deployment', false)
     expect(groups).toHaveLength(1)
     expect(groups[0].items.map((item) => item.id)).toEqual(['message-match'])
+  })
+
+  it('keeps global pins in their owning workspace without duplicating them', () => {
+    const ownGlobal = conversation('own-global', { pinnedGlobal: true })
+    const own = conversation('own')
+    const otherGlobal = conversation('other-global', { workspaceId: 'workspace-b', pinnedGlobal: true })
+    const archived = conversation('archived', { archivedAt: '2026-11-26T00:00:00.000Z' })
+
+    expect(buildWorkspaceConversationItems([own, otherGlobal, ownGlobal, archived], 'workspace-a').map((item) => item.id))
+      .toEqual(['own-global', 'own'])
+    expect(buildWorkspaceConversationItems([own, otherGlobal, ownGlobal, archived], 'workspace-b').map((item) => item.id))
+      .toEqual(['other-global'])
   })
 })

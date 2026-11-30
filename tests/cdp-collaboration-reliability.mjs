@@ -6,6 +6,7 @@ import net from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import electron from 'electron'
+import { openAppNavigation } from './cdp-navigation.mjs'
 
 const worktree = fileURLToPath(new URL('../', import.meta.url))
 const repo = process.env.QA_REPO
@@ -220,7 +221,7 @@ async function rawCollaborationRequest(request) {
 
 try {
   await launch()
-  await evaluate('document.querySelector(\'[aria-label="打开能力中心"]\').click()')
+  await openAppNavigation(evaluate, waitFor, '能力中心')
   await waitFor('Boolean(document.querySelector(".capability-view"))')
   await waitFor('window.astraDesktop.getCapabilityCenter().then((value) => value.collaborationService.state === "error")', 30_000, 'visible collaboration failure')
   await waitFor('document.querySelector(".capability-view")?.textContent.includes("协作服务不可用")')
@@ -303,7 +304,7 @@ try {
   assert.equal(holdTurnsAfter, 1, 'Running collaboration was replayed after restart.')
   const recoveredTarget = (await snapshot()).conversations.find((conversation) => conversation.id === 'target-c')
   assert.equal(recoveredTarget.messages.some((message) => message.status === 'streaming'), false)
-  await evaluate('document.querySelector(\'[aria-label="打开协作中心"]\').click()')
+  await openAppNavigation(evaluate, waitFor, '协作中心')
   await waitFor('document.querySelector(".collaboration-view")?.textContent.includes("重启后排队")')
   await screenshot('collaboration-restart-recovery-1440')
 

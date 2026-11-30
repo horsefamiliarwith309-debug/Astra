@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
+import { openAppNavigation } from './cdp-navigation.mjs'
 
 const worktreePath = fileURLToPath(new URL('../', import.meta.url))
 const [target] = await fetch('http://127.0.0.1:9222/json/list').then((response) => response.json())
@@ -78,7 +79,7 @@ await evaluate(`window.astraDesktop.saveMcpServer(${JSON.stringify({
   config: JSON.stringify({ type: 'streamable_http', url: 'https://example.invalid/mcp', auth_token: 'visual-secret' }),
   enabled: true,
 })})`, contextId)
-await evaluate('document.querySelector(\'[aria-label="打开能力中心"]\').click()', contextId)
+await openAppNavigation(evaluate, waitFor, '能力中心')
 await waitFor('Boolean(document.querySelector(".capability-view"))')
 await waitFor('document.querySelector(".capability-panel .ant-table-tbody")?.textContent.includes("secure-demo")')
 

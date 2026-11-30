@@ -67,19 +67,20 @@ async function screenshot(name, width, height) {
   await writeFile(new URL(`../test-evidence/${name}.png`, import.meta.url), Buffer.from(result.data, 'base64'))
 }
 
-function railItem(name, drawer = false) {
+function workspaceItem(name, drawer = false) {
   return `(() => {
     const root = ${drawer ? 'document.querySelector(".ant-drawer-open")' : 'document'};
     if (!root) return null;
-    return [...root.querySelectorAll('.workspace-rail-button')]
+    return [...root.querySelectorAll('.workspace-group-select')]
       .find((button) => button.getAttribute('aria-label') === ${JSON.stringify(`切换工作区 ${name}`)} && button.getBoundingClientRect().width > 0)
-      ?.closest('.workspace-rail-item') || null;
+      ?.closest('.workspace-group-header') || null;
   })()`
 }
 
 async function openMenu(name, drawer = false) {
-  const item = railItem(name, drawer)
-  assert(await evaluate(`Boolean(${item})`), `Workspace rail item not found: ${name}`)
+  const item = workspaceItem(name, drawer)
+  await waitFor(`Boolean(${item})`)
+  assert(await evaluate(`Boolean(${item})`), `Workspace group not found: ${name}`)
   menuWorkspaceId = await evaluate(`${item}.getAttribute('data-workspace-id')`)
   await evaluate(`(() => {
     const item = ${item};
@@ -136,6 +137,7 @@ await send('Runtime.enable')
 await send('Page.enable')
 await waitFor('Boolean(document.querySelector(".desktop-shell"))')
 const apiContext = contexts.find((context) => context.isDefault)?.id
+await evaluate('window.astraDesktop.dismissFileAccessGuide()', apiContext)
 
 if (process.env.DEBUG_ONLY) {
   console.log(JSON.stringify({
@@ -170,11 +172,96 @@ await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, dev
 const created = await evaluate('window.astraDesktop.createWorkspace("QA 工作区")', apiContext)
 await evaluate(`window.astraDesktop.activateWorkspace(${JSON.stringify(created.id)})`, apiContext)
 const conversation = await evaluate('window.astraDesktop.newConversation()', apiContext)
-await waitFor(`document.querySelector('.sidebar-workspace-copy strong')?.textContent === 'QA 工作区'`)
+await waitFor(`document.querySelector('.workspace-group-select[aria-current="page"]')?.getAttribute('aria-label') === '切换工作区 QA 工作区'`)
 await evaluate('window.astraDesktop.sendMessage("请只回复 QA，不要使用任何工具。")', apiContext)
 await waitFor(`window.astraDesktop.getSnapshot().then((value) => (value.conversations.find((item) => item.id === ${JSON.stringify(conversation.id)})?.messages.length || 0) > 0)`, 60_000)
 await evaluate('window.astraDesktop.interrupt()', apiContext)
 await waitFor(`window.astraDesktop.getSnapshot().then((value) => !value.runningConversationIds.includes(${JSON.stringify(conversation.id)}))`, 60_000)
+for (let index = 0; index < 5; index += 1) {
+  await evaluate('window.astraDesktop.newConversation()', apiContext)
+  const previewConversation = await evaluate(`window.astraDesktop.getSnapshot().then((value) => value.conversations.find((item) => item.id === value.settings.activeConversationId))`, apiContext)
+  await evaluate(`window.astraDesktop.sendMessage(${JSON.stringify('QA preview conversation')})`, apiContext)
+  await waitFor(`window.astraDesktop.getSnapshot().then((value) => (value.conversations.find((item) => item.id === ${JSON.stringify(previewConversation.id)})?.messages.length || 0) > 0)`, 60_000)
+  await evaluate('window.astraDesktop.interrupt()', apiContext)
+  await waitFor(`window.astraDesktop.getSnapshot().then((value) => !value.runningConversationIds.includes(${JSON.stringify(previewConversation.id)}))`, 60_000)
+}
+await waitFor(`(() => {
+  const header = ${workspaceItem('QA 工作区')};
+  return header?.closest('.workspace-group')?.querySelector('.workspace-show-more')?.textContent.includes('展开显示 (1)');
+})()`)
+const createdGroup = `${workspaceItem('QA 工作区')}.closest('.workspace-group')`
+assert(await evaluate('document.querySelectorAll(".workspace-rail").length === 0'), 'Legacy workspace rail is still rendered.')
+assert(await evaluate(`${createdGroup}.querySelectorAll('.conversation-item').length`) === 5, 'Workspace preview did not limit conversations to five.')
+await evaluate(`${createdGroup}.querySelector('.workspace-show-more').click()`)
+await waitFor(`${createdGroup}.querySelectorAll('.conversation-item').length === 6`)
+await evaluate(`${createdGroup}.querySelector('.workspace-show-more').click()`)
+await waitFor(`${createdGroup}.querySelectorAll('.conversation-item').length === 5`)
+await evaluate(`${createdGroup}.querySelector('button[aria-label="收起工作区 QA 工作区"]').click()`)
+await waitFor(`${createdGroup}.querySelectorAll('.conversation-item').length === 0`)
+await evaluate(`${createdGroup}.querySelector('button[aria-label="展开工作区 QA 工作区"]').click()`)
+await waitFor(`${createdGroup}.querySelectorAll('.conversation-item').length === 5`)
+
+await evaluate('document.querySelector(\'.desktop-sidebar [aria-label="打开应用功能"]\').click()')
+await waitFor('Boolean(document.querySelector(".app-navigation-menu:not(.ant-dropdown-hidden)"))')
+const appMenuText = await evaluate('document.querySelector(".app-navigation-menu:not(.ant-dropdown-hidden)").textContent')
+for (const label of ['目标与任务', '定时任务', '记忆中心', '数据导入', '导入 Astra 历史', '能力中心', '协作中心', 'Token 用量']) {
+  assert(appMenuText.includes(label), `Missing app navigation item: ${label}`)
+}
+await pressKey('Escape', 'Escape', 27)
+await evaluate('document.querySelector(\'button[aria-label="收起对话面板"]\').click()')
+await waitFor('document.querySelector(".desktop-navigation").getBoundingClientRect().width === 0')
+await evaluate('document.querySelector(\'button[aria-label="展开对话面板"]\').click()')
+await waitFor('document.querySelector(".desktop-navigation").getBoundingClientRect().width > 0')
+await evaluate('document.querySelector(\'button[aria-label="批量操作"]\').click()')
+await waitFor(`${createdGroup}.querySelectorAll('.conversation-item').length === 6`)
+assert(await evaluate(`${createdGroup}.querySelector('.workspace-show-more') === null`), 'Batch mode still hides conversations behind preview pagination.')
+await clickButton('.batch-toolbar button', '完成')
+await waitFor(`${createdGroup}.querySelectorAll('.conversation-item').length === 5`)
+await setInput('.conversation-search input', 'QA')
+await waitFor('Boolean(document.querySelector(".desktop-sidebar .conversation-group .conversation-select"))')
+assert(await evaluate('document.querySelectorAll(".desktop-sidebar .workspace-group").length') === 0, 'Search did not switch to flat cross-workspace results.')
+await setInput('.conversation-search input', '')
+await waitFor(`Boolean(${createdGroup})`)
+await screenshot('workspace-groups-1440', 1440, 900)
+const desktopLayout = await evaluate(`(() => ({
+  bodyWidth: document.body.scrollWidth,
+  viewportWidth: innerWidth,
+  navigationWidth: document.querySelector('.desktop-navigation').getBoundingClientRect().width,
+  sidebarWidth: document.querySelector('.desktop-sidebar').getBoundingClientRect().width,
+  workspaceGroups: document.querySelectorAll('.desktop-sidebar .workspace-group').length,
+}))()`)
+assert(desktopLayout.bodyWidth <= desktopLayout.viewportWidth, 'Desktop grouped sidebar caused horizontal overflow.')
+assert(desktopLayout.navigationWidth === desktopLayout.sidebarWidth, 'Navigation still reserves a second rail column.')
+assert(desktopLayout.workspaceGroups >= 2, 'Not all workspaces are represented in the grouped sidebar.')
+await evaluate('window.astraDesktop.updateSettings({ themeMode: "dark" })', apiContext)
+await waitFor('document.documentElement.dataset.themeMode === "dark"')
+await screenshot('workspace-groups-dark-1440', 1440, 900)
+await evaluate('window.astraDesktop.updateSettings({ themeMode: "light" })', apiContext)
+await waitFor('document.documentElement.dataset.themeMode === "light"')
+const longWorkspaceName = 'QA 工作区 with a very long project name 用于验证超长名称不会挤坏分组导航'
+const longConversationTitle = 'QA preview conversation with a very long title 用于验证会话标题截断和悬浮提示是否正常工作'
+const activePreviewId = await evaluate('window.astraDesktop.getSnapshot().then((value) => value.settings.activeConversationId)', apiContext)
+await evaluate(`window.astraDesktop.updateWorkspace(${JSON.stringify(created.id)}, { name: ${JSON.stringify(longWorkspaceName)} })`, apiContext)
+await evaluate(`window.astraDesktop.updateConversationMetadata([${JSON.stringify(activePreviewId)}], { title: ${JSON.stringify(longConversationTitle)} })`, apiContext)
+await waitFor(`document.querySelector('.workspace-group-select[aria-current="page"] .workspace-group-name')?.textContent === ${JSON.stringify(longWorkspaceName)}`)
+const longContentLayout = await evaluate(`(() => {
+  const group = document.querySelector('.workspace-group-select[aria-current="page"]').closest('.workspace-group');
+  const workspaceName = group.querySelector('.workspace-group-name');
+  const conversationTitle = group.querySelector('.conversation-title');
+  const sidebar = document.querySelector('.desktop-sidebar');
+  return {
+    workspaceTruncated: workspaceName.scrollWidth > workspaceName.clientWidth,
+    conversationTruncated: conversationTitle.scrollWidth > conversationTitle.clientWidth,
+    sidebarWidth: sidebar.clientWidth,
+    sidebarContentWidth: sidebar.scrollWidth,
+  };
+})()`)
+assert(longContentLayout.workspaceTruncated && longContentLayout.conversationTruncated, 'Long workspace or conversation content is not using the intended ellipsis strategy.')
+assert(longContentLayout.sidebarContentWidth <= longContentLayout.sidebarWidth, 'Long content overflowed the grouped sidebar.')
+await screenshot('workspace-groups-long-content-1440', 1440, 900)
+await evaluate(`window.astraDesktop.updateWorkspace(${JSON.stringify(created.id)}, { name: "QA 工作区" })`, apiContext)
+await evaluate(`window.astraDesktop.updateConversationMetadata([${JSON.stringify(activePreviewId)}], { title: "QA preview conversation" })`, apiContext)
+await waitFor(`document.querySelector('.workspace-group-select[aria-current="page"]')?.getAttribute('aria-label') === '切换工作区 QA 工作区'`)
 
 await openMenu('QA 工作区')
 const menuText = await evaluate('document.querySelector(".workspace-menu-overlay").textContent')
@@ -234,7 +321,19 @@ await access(removable.path)
 await new Promise((resolve) => setTimeout(resolve, 6000))
 await screenshot('workspace-390-before', 390, 844)
 await evaluate('document.querySelector(".mobile-menu").click()')
-await waitFor('Boolean(document.querySelector(".ant-drawer-open .workspace-rail"))')
+await waitFor('Boolean(document.querySelector(".ant-drawer-open .workspace-group-list"))')
+await waitFor(`(() => {
+  const rect = document.querySelector('.ant-drawer-open .ant-drawer-content-wrapper').getBoundingClientRect();
+  return rect.left >= -1 && rect.right <= innerWidth + 1;
+})()`)
+assert(await evaluate(`getComputedStyle(document.querySelector('.ant-drawer-open .workspace-group-menu-button')).visibility`) === 'visible', 'Workspace menu is not directly available in the mobile drawer.')
+await screenshot('workspace-groups-390', 390, 844)
+const mobileNavigationLayout = await evaluate(`(() => {
+  const drawer = document.querySelector('.ant-drawer-open .ant-drawer-content-wrapper').getBoundingClientRect();
+  return { bodyWidth: document.body.scrollWidth, viewportWidth: innerWidth, drawerLeft: drawer.left, drawerRight: drawer.right };
+})()`)
+assert(mobileNavigationLayout.bodyWidth <= mobileNavigationLayout.viewportWidth, 'Mobile grouped sidebar caused horizontal overflow.')
+assert(mobileNavigationLayout.drawerLeft >= -1 && mobileNavigationLayout.drawerRight <= mobileNavigationLayout.viewportWidth + 1, `Mobile grouped sidebar exceeds the viewport: ${JSON.stringify(mobileNavigationLayout)}`)
 await openMenu('QA 已改名', true)
 await clickMenu('设置表情与外观')
 await waitFor('Boolean(document.querySelector(".workspace-appearance-modal .ant-modal"))')
@@ -252,7 +351,7 @@ await pressKey('Escape', 'Escape', 27)
 await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
 menuWorkspaceId = edited.id
 await evaluate(`(() => {
-  const button = [...document.querySelectorAll('.workspace-rail-button')]
+  const button = [...document.querySelectorAll('.workspace-group-select')]
     .find((candidate) => candidate.getAttribute('aria-label') === '切换工作区 QA 已改名' && candidate.getBoundingClientRect().width > 0);
   if (!button) throw new Error('Keyboard workspace target not found.');
   button.focus();
@@ -266,6 +365,6 @@ const focusLabel = await evaluate('document.activeElement?.getAttribute("aria-la
 assert(focusLabel === '切换工作区 QA 已改名', `Focus did not return to the workspace button: ${focusLabel}`)
 assert(errors.length === 0, `Renderer errors: ${JSON.stringify(errors)}`)
 
-await writeFile(new URL('../test-evidence/workspace-result.json', import.meta.url), `${JSON.stringify({ edited, layout, errors }, null, 2)}\n`)
-console.log(JSON.stringify({ edited, removablePathPreserved: true, layout, errors }, null, 2))
+await writeFile(new URL('../test-evidence/workspace-result.json', import.meta.url), `${JSON.stringify({ edited, desktopLayout, longContentLayout, mobileNavigationLayout, layout, errors }, null, 2)}\n`)
+console.log(JSON.stringify({ edited, removablePathPreserved: true, desktopLayout, longContentLayout, mobileNavigationLayout, layout, errors }, null, 2))
 socket.close()
