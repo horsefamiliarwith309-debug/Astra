@@ -39,7 +39,8 @@ export function workspaceDefinition(workspacePath: string) {
 }
 
 export function isAllowedWorkspacePath(workspacePath: string): boolean {
-  return Boolean(preferredWorkspaceDefinition(workspacePath))
+  const resolved = path.resolve(workspacePath)
+  return resolved !== path.parse(resolved).root
 }
 
 function definitionForWorkspace(workspace: Workspace) {
@@ -53,7 +54,7 @@ function workspaceSource(workspace: Workspace): string {
 
 function definitionIndex(workspace: Workspace): number {
   const definition = preferredWorkspaceDefinition(workspaceSource(workspace)) || definitionForWorkspace(workspace)
-  return definition ? DESKTOP_WORKSPACES.indexOf(definition) : -1
+  return definition ? DESKTOP_WORKSPACES.indexOf(definition) : DESKTOP_WORKSPACES.length
 }
 
 export function selectDesktopWorkspaces(workspaces: Workspace[], conversations: Conversation[] = []): Workspace[] {
@@ -64,8 +65,6 @@ export function selectDesktopWorkspaces(workspaces: Workspace[], conversations: 
   }
   const groups = new Map<string, Workspace[]>()
   for (const workspace of workspaces) {
-    const index = definitionIndex(workspace)
-    if (index < 0) continue
     if (workspace.managed && workspace.codexSourcePath && !isAllowedWorkspacePath(workspace.codexSourcePath)) continue
     const source = workspaceSource(workspace)
     const group = groups.get(source) || []
@@ -75,7 +74,7 @@ export function selectDesktopWorkspaces(workspaces: Workspace[], conversations: 
 
   const preferred: Array<{ workspace: Workspace; index: number }> = []
   for (const [source, group] of groups) {
-    const definition = preferredWorkspaceDefinition(source)!
+    const definition = workspaceDefinition(source)
     const managed = group
       .filter((workspace) => workspace.managed && ((activeCounts.get(workspace.id) || 0) > 0 || !workspace.codexSourcePath))
       .sort((a, b) => Number(b.available !== false) - Number(a.available !== false)
@@ -86,7 +85,7 @@ export function selectDesktopWorkspaces(workspaces: Workspace[], conversations: 
     const workspace = !canonical.nameCustomized && canonical.name !== definition.name
       ? { ...canonical, name: definition.name }
       : canonical
-    preferred.push({ workspace, index: DESKTOP_WORKSPACES.indexOf(definition) })
+    preferred.push({ workspace, index: definitionIndex(canonical) })
   }
 
   return orderWorkspaces(preferred.sort((a, b) => a.index - b.index).map((entry) => entry.workspace))

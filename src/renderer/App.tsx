@@ -674,7 +674,7 @@ function DataImportView({
               <div className="import-source-main">
                 <div className="source-logo codex-logo"><CodeOutlined /></div>
                 <div className="source-copy"><strong>Codex</strong><span>{detection?.available === false ? '未检测到本地 Codex 数据' : '本地会话、工作区与资源快照'}</span></div>
-                <span className="source-selection">已选择 {detection ? 7 : 0} 项</span>
+                <span className="source-selection">已选择 {detection ? codexItems.length : 0} 类内容</span>
                 <Button type="primary" loading={importing} disabled={!detection?.available} onClick={() => onImportCodex({ includeArchived, workspaceMode })}>导入数据</Button>
               </div>
               <div className="codex-import-grid">
@@ -694,7 +694,7 @@ function DataImportView({
                 />
                 <span>{workspaceMode === 'worktree' ? '保留 Git 改动和未跟踪成果，排除运行与 QA 产物。' : '包含忽略文件、依赖和测试产物，同卷 APFS 优先写时复制。'}</span>
               </div>
-              <div className="source-detail"><CheckCircleFilled /><span>优先读取 Codex 历史库，缺失时读取 rollout；仅导入左侧保留的 7 个工作区。对话副本保存到 Astra Desktop 自有目录，Skill 会自动注册，MCP 无凭据配置会自动启用。</span></div>
+              <div className="source-detail"><CheckCircleFilled /><span>优先读取 Codex 历史库，缺失时读取 rollout；按本机 Codex 记录导入实际工作区。对话副本保存到 Astra Desktop 自有目录，Skill 会自动注册，MCP 无凭据配置会自动启用。</span></div>
               {detection && detection.metadataOnlyConversations > 0 && (
                 <div className="source-detail warning"><span>源数据中有 {detection.metadataOnlyConversations} 条记录仅有 Codex 元数据；保留工作区内的此类记录只导入标题与摘要。</span></div>
               )}
