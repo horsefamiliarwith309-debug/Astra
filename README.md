@@ -57,7 +57,9 @@ Astra Desktop 是一个运行在 macOS 上的本地 Agent 工作台。它通过 
 
 - 内置浏览器支持后台读取、点击、输入、截图和下载。
 - macOS 桌面自动化支持人工接管。
-- 导入 Codex/Astra 会话、Skill、MCP 和插件资源，来源保持只读。
+- 导入 Codex/Astra 会话、Skill、MCP 和插件资源。Codex 对话保存为 Astra 快照，普通工作区沿用原项目目录，续聊时的文件改动写入该目录。
+- Codex 会话来自 Git worktree 时，Astra 为该来源创建独立 worktree，共享 Git 对象库，保留暂存、未提交改动和未忽略的成果。未跟踪的常见运行产物和指向外部的符号链接会跳过。
+- 工作目录无法使用时，仍可查看已导入的对话。旧版已存在的 Astra 工作区副本继续可用，重新导入会沿用它们。
 - 插件兼容性按 Skills、MCP、Hooks、Apps 和内置替代能力逐项诊断。
 
 ### MCP 配置

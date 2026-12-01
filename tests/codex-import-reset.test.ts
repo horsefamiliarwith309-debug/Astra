@@ -11,7 +11,7 @@ vi.mock('electron', () => ({
 }))
 
 import { resetCodexImportFiles } from '../src/main/codex-import'
-import { codexWorkspaceRoot, copyCodexWorkspace } from '../src/main/codex-workspace'
+import { codexWorkspaceRoot, prepareCodexWorkspace } from '../src/main/codex-workspace'
 
 const execute = promisify(execFile)
 
@@ -40,7 +40,10 @@ describe('Codex import reset', () => {
     await execute('git', ['-C', source, 'config', 'user.email', 'test@example.invalid'])
     await execute('git', ['-C', source, 'add', '.'])
     await execute('git', ['-C', source, 'commit', '--quiet', '-m', 'Initial'])
-    const copy = await copyCodexWorkspace(source)
+    const linked = path.join(root, 'linked')
+    await execute('git', ['-C', source, 'worktree', 'add', '--detach', linked])
+    const copy = await prepareCodexWorkspace(linked)
+    expect(copy.mode).toBe('worktree')
     await mkdir(path.join(state.userData, 'imports', 'codex', 'conversations'), { recursive: true })
     await writeFile(path.join(state.userData, 'imports', 'codex', 'conversations', 'thread.json'), '{}')
     await writeFile(path.join(state.userData, 'workspace-archive.json'), JSON.stringify({
@@ -55,7 +58,9 @@ describe('Codex import reset', () => {
     expect(failures).toEqual([])
     expect(await readdir(codexWorkspaceRoot())).toEqual([])
     expect(await readdir(path.join(state.userData, 'imports', 'codex'))).toEqual([])
-    expect((await execute('git', ['-C', source, 'worktree', 'list', '--porcelain'])).stdout).not.toContain(copy.path)
+    const worktrees = (await execute('git', ['-C', source, 'worktree', 'list', '--porcelain'])).stdout
+    expect(worktrees).not.toContain(copy.path)
+    expect(worktrees).toContain('linked')
     expect(await readFile(path.join(source, 'tracked.txt'), 'utf8')).toBe('source\n')
     const archive = JSON.parse(await readFile(path.join(state.userData, 'workspace-archive.json'), 'utf8'))
     expect(archive.workspaces.map((workspace: { id: string }) => workspace.id)).toEqual(['native'])
@@ -65,8 +70,9 @@ describe('Codex import reset', () => {
   it('does not report an unborn repository as a worktree removal failure', async () => {
     await writeFile(path.join(source, 'uncommitted.txt'), 'source\n')
     await execute('git', ['init', '--quiet', source])
-    await copyCodexWorkspace(source)
+    expect(await prepareCodexWorkspace(source)).toMatchObject({ mode: 'local', available: true })
     expect(await resetCodexImportFiles()).toEqual([])
-    expect(await readdir(codexWorkspaceRoot())).toEqual([])
+    expect(await readFile(path.join(source, 'uncommitted.txt'), 'utf8')).toBe('source\n')
+    await expect(readdir(codexWorkspaceRoot())).rejects.toMatchObject({ code: 'ENOENT' })
   })
 })
