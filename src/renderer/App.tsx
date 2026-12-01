@@ -720,6 +720,7 @@ function DataImportView({
                 {customSelection && <Button type="text" onClick={() => setCustomSelection(null)}>恢复全部</Button>}
               </div>
               <div className="source-detail"><Button type="text" danger icon={<DeleteOutlined />} onClick={onResetCodex}>清除已导入的 Codex 数据</Button></div>
+              {importing && <div className="source-detail" aria-live="polite"><LoadingOutlined /><span>正在复制并精简工作区，大型项目可能需要几分钟，完成后会自动结束。</span></div>}
               <div className="source-detail"><CheckCircleFilled /><span>优先读取 Codex 历史库，缺失时读取 rollout；按本机 Codex 记录导入实际工作区。对话副本保存到 Astra Desktop 自有目录，Skill 会自动注册，MCP 无凭据配置会自动启用。</span></div>
               {detection && detection.metadataOnlyConversations > 0 && (
                 <div className="source-detail warning"><span>源数据中有 {detection.metadataOnlyConversations} 条记录仅有 Codex 元数据；保留工作区内的此类记录只导入标题与摘要。</span></div>
