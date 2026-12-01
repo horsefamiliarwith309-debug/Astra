@@ -288,6 +288,7 @@ export async function importCodexWorkspaceSkills(sourcePath: string, destination
       imported += 1
     }
   }
+  if (imported === 0 && conflicts.length === 0) return
   await writeJson(markerPath, { version: 1, importedAt: new Date().toISOString(), imported, conflicts })
 }
 

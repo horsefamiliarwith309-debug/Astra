@@ -123,6 +123,14 @@ describe('imported resource activation', () => {
     expect(JSON.parse(await readFile(path.join(destination, '.astra', 'codex-skills-import.json'), 'utf8'))).toMatchObject({ version: 1, imported: 1, conflicts: ['existing-skill'] })
   })
 
+  it('does not create an empty workspace just to record that no skills were found', async () => {
+    const source = path.join(root, 'empty-source')
+    const destination = path.join(root, 'empty-destination')
+    await mkdir(source, { recursive: true })
+    await importCodexWorkspaceSkills(source, destination, snapshotRoot)
+    await expect(readFile(path.join(destination, '.astra', 'codex-skills-import.json'), 'utf8')).rejects.toThrow()
+  })
+
   it('activates an existing snapshot once during startup', async () => {
     await mkdir(path.join(snapshotRoot, 'skills', 'qa-skill'), { recursive: true })
     await writeFile(path.join(snapshotRoot, 'skills', 'qa-skill', 'SKILL.md'), '---\nname: qa-skill\ndescription: QA\n---\nbody\n', 'utf8')
