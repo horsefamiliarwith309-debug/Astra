@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
@@ -103,6 +103,32 @@ describe('copyCodexWorkspace', () => {
     expect((await execute('git', ['-C', source, 'diff', '--cached', '--quiet'])).stdout).toBe('')
     const marker = JSON.parse(await readFile(path.join(path.dirname(copy.path), 'import.json'), 'utf8'))
     expect(marker).toMatchObject({ version: 2, layout: 'worktree', mode: 'git' })
+  })
+
+  it('prunes read-only generated directories without changing the source permissions', async () => {
+    await writeFile(path.join(source, 'tracked.txt'), 'committed\n')
+    await execute('git', ['init', '--quiet', source])
+    await execute('git', ['-C', source, 'config', 'user.name', 'Test'])
+    await execute('git', ['-C', source, 'config', 'user.email', 'test@example.invalid'])
+    await execute('git', ['-C', source, 'add', '.'])
+    await execute('git', ['-C', source, 'commit', '--quiet', '-m', 'Initial'])
+    const evidence = path.join(source, 'moi-automation-migration', 'evidence')
+    const copies = path.join(evidence, 'baseline', 'copies')
+    await mkdir(copies, { recursive: true })
+    await writeFile(path.join(copies, 'result.json'), '{}')
+    await chmod(path.join(copies, 'result.json'), 0o444)
+    await chmod(copies, 0o555)
+    await chmod(path.dirname(copies), 0o555)
+    await chmod(evidence, 0o555)
+
+    const copy = await copyCodexWorkspace(source)
+    await expect(lstat(path.join(copy.path, 'moi-automation-migration', 'evidence'))).rejects.toThrow()
+    expect((await lstat(evidence)).mode & 0o777).toBe(0o555)
+    expect((await lstat(copies)).mode & 0o777).toBe(0o555)
+    expect(await readFile(path.join(copies, 'result.json'), 'utf8')).toBe('{}')
+    await chmod(evidence, 0o755)
+    await chmod(path.dirname(copies), 0o755)
+    await chmod(copies, 0o755)
   })
 
   it('upgrades a legacy full copy without losing its edits or following a newer source HEAD', async () => {

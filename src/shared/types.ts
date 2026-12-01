@@ -770,6 +770,12 @@ export interface CodexImportResult extends CodexImportSummary {
   failed: number
 }
 
+export interface CodexImportResetResult {
+  removedWorkspaces: number
+  removedConversations: number
+  worktreeWarnings: string[]
+}
+
 export type CodexImportProgressPhase = 'preparing' | 'conversations' | 'workspaces' | 'resources' | 'saving' | 'finalizing' | 'completed'
 
 export interface CodexImportProgress {
@@ -957,6 +963,7 @@ export type DesktopApi = {
   listAstraHistory(): Promise<AstraHistoryItem[]>
   importHistory(sourcePaths: string[]): Promise<{ imported: number; updated: number }>
   importCodex(options?: CodexImportOptions): Promise<CodexImportResult>
+  resetCodexImport(): Promise<CodexImportResetResult>
   detectCodex(options?: CodexImportOptions): Promise<CodexDetection>
   openCodexImport(): Promise<void>
   selectConversation(id: string): Promise<void>

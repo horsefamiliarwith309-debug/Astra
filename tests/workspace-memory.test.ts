@@ -100,6 +100,25 @@ describe('WorkspaceMemoryStore', () => {
     expect(store.searchConversations('', null)).toEqual([])
   })
 
+  it('removes stale Codex indexes and imported-workspace data without touching native workspaces', () => {
+    const importedWorkspaces = [...workspaces, { id: 'legacy-import', path: '/tmp/legacy', name: 'Legacy import' }]
+    store.syncConversations([
+      conversation('codex:stale', 'legacy-import', 'stale-imported-content'),
+      conversation('astra:merged', 'workspace-b', 'merged-imported-content'),
+      conversation('astra:native', 'workspace-a', 'native-content'),
+    ], importedWorkspaces)
+    store.createMemory('legacy-import', 'decision', 'Codex imported memory', { conversationId: 'codex:stale' })
+    store.createMemory('workspace-b', 'decision', 'Merged workspace memory', { conversationId: 'astra:merged' })
+    store.createMemory('workspace-a', 'decision', 'Native workspace memory', { conversationId: 'astra:native' })
+
+    store.deleteCodexImportData(new Set(['workspace-b']))
+
+    expect(store.searchConversations('', null).map((result) => result.conversationId)).toEqual(['astra:native'])
+    expect(store.listMemories('legacy-import')).toEqual([])
+    expect(store.listMemories('workspace-b')).toEqual([])
+    expect(store.listMemories('workspace-a').map((memory) => memory.content)).toEqual(['Native workspace memory'])
+  })
+
   it('only extracts explicit durable candidates, not ordinary task instructions', () => {
     expect(extractMemoryCandidates(message('ordinary', '请修复这个测试并运行一次。'))).toEqual([])
     expect(extractMemoryCandidates(message('preference', '以后默认使用 pnpm 运行项目验证。'))).toEqual([

@@ -50,6 +50,25 @@ export function isCodexWorkspacePath(workspacePath: string): boolean {
   return isInside(codexWorkspaceRoot(), path.resolve(workspacePath))
 }
 
+export async function removeAllCodexWorkspaces(): Promise<string[]> {
+  const root = codexWorkspaceRoot()
+  const failures: string[] = []
+  for (const entry of await readdir(root, { withFileTypes: true }).catch(() => [])) {
+    if (!entry.isDirectory()) continue
+    const container = path.join(root, entry.name)
+    const marker = await readMarker(path.join(container, 'import.json'))
+    const repository = path.join(container, 'repository')
+    if (!marker || marker.version !== 2 || marker.mode !== 'git' || marker.layout !== 'worktree') continue
+    if (!await pathExists(path.join(repository, '.git')) || !(await lstat(path.join(repository, '.git'))).isFile() || !await pathExists(marker.sourcePath)) continue
+    await execute('git', ['-C', marker.sourcePath, 'worktree', 'remove', '--force', repository], { timeout: 30_000 })
+      .catch((error) => { failures.push(`${repository}: ${error instanceof Error ? error.message : String(error)}`) })
+  }
+  await makeWritableTree(root).catch(() => undefined)
+  await rm(root, { recursive: true, force: true })
+  await mkdir(root, { recursive: true })
+  return failures
+}
+
 const workspaceImports = new Map<string, Promise<CodexWorkspaceCopy>>()
 
 export async function upgradeLegacyCodexWorkspaces(options: { sourcePaths?: string[] } = {}) {
@@ -207,8 +226,12 @@ async function copyCodexWorkspaceUnlocked(sourcePath: string, options: CodexWork
     if (worktree) {
       await execute('git', ['-C', worktree.source, 'worktree', 'remove', '--force', worktree.target], { timeout: 30_000 }).catch(() => undefined)
     }
+    await makeWritableTree(temporary).catch(() => undefined)
     await rm(temporary, { recursive: true, force: true })
-    if (completedContainer) await rm(container, { recursive: true, force: true })
+    if (completedContainer) {
+      await makeWritableTree(container).catch(() => undefined)
+      await rm(container, { recursive: true, force: true })
+    }
     if (legacyBackup && await pathExists(legacyBackup)) await rename(legacyBackup, container)
     const completed = await readMarker(markerPath)
     if (completed?.sourcePath === resolvedSource) {
@@ -226,7 +249,12 @@ async function overlayLegacyWorkspace(source: string, target: string): Promise<v
   for (const name of EXCLUDED_DIRECTORIES) args.push(`--exclude=${name}`)
   for (const name of EXCLUDED_RESULT_PATHS) args.push(`--exclude=${name}`)
   args.push(`${source}${path.sep}`, `${target}${path.sep}`)
-  await execute('rsync', args, { timeout: 600_000, maxBuffer: 16 * 1024 * 1024 })
+  try {
+    await execute('rsync', args, { timeout: 600_000, maxBuffer: 16 * 1024 * 1024 })
+  } catch {
+    await makeWritableTree(target)
+    await execute('rsync', args, { timeout: 600_000, maxBuffer: 16 * 1024 * 1024 })
+  }
 }
 
 async function copyLegacyGitMetadata(source: string, legacy: string, target: string): Promise<void> {
@@ -239,7 +267,12 @@ async function copyLegacyGitMetadata(source: string, legacy: string, target: str
   } catch {
     await cp(sourceMetadata, targetMetadata, { recursive: true, dereference: true })
   }
-  await execute('rsync', ['-aL', '--checksum', '--delete', `${path.join(legacy, '.git')}${path.sep}`, `${targetMetadata}${path.sep}`], { timeout: 600_000, maxBuffer: 16 * 1024 * 1024 })
+  try {
+    await execute('rsync', ['-aL', '--checksum', '--delete', `${path.join(legacy, '.git')}${path.sep}`, `${targetMetadata}${path.sep}`], { timeout: 600_000, maxBuffer: 16 * 1024 * 1024 })
+  } catch {
+    await makeWritableTree(targetMetadata)
+    await execute('rsync', ['-aL', '--checksum', '--delete', `${path.join(legacy, '.git')}${path.sep}`, `${targetMetadata}${path.sep}`], { timeout: 600_000, maxBuffer: 16 * 1024 * 1024 })
+  }
 }
 
 async function copyWorkingTree(source: string, target: string, astraRoot: string): Promise<'apfs' | 'copy'> {
@@ -249,6 +282,7 @@ async function copyWorkingTree(source: string, target: string, astraRoot: string
     await pruneExcluded(target)
     return 'apfs'
   } catch {
+    await makeWritableTree(target).catch(() => undefined)
     for (const entry of await readdir(target)) {
       await rm(path.join(target, entry), { recursive: true, force: true })
     }
@@ -266,11 +300,16 @@ async function pruneExcluded(root: string, directory = root): Promise<void> {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const entryPath = path.join(directory, entry.name)
     if (isExcluded(root, entryPath)) {
+      await makeWritableTree(entryPath)
       await rm(entryPath, { recursive: true, force: true })
       continue
     }
     if (entry.isDirectory() && !entry.isSymbolicLink()) await pruneExcluded(root, entryPath)
   }
+}
+
+async function makeWritableTree(root: string): Promise<void> {
+  await execute('chmod', ['-R', 'u+rwX', root], { timeout: 120_000 })
 }
 
 function isExcluded(root: string, source: string): boolean {

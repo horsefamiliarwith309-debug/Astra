@@ -262,6 +262,32 @@ export async function ensureImportedResourcesActivated(snapshotRoot: string, cod
   await activateImportedResources(snapshotRoot, codexHome)
 }
 
+export async function resetImportedCodexResources(): Promise<void> {
+  const stateRoot = astraUserStateRoot()
+  const skillsManifest = await readJson(path.join(stateRoot, 'codex-imported-skills.json'))
+  const skillTargets = isRecord(skillsManifest) && isRecord(skillsManifest.targets) ? Object.keys(skillsManifest.targets) : []
+  await Promise.all(skillTargets.map((name) => rm(path.join(stateRoot, 'skills', name), { recursive: true, force: true })))
+
+  const mcpManifest = await readJson(path.join(stateRoot, 'codex-imported-mcp.json'))
+  const managedNames = new Set(isRecord(mcpManifest) && Array.isArray(mcpManifest.names)
+    ? mcpManifest.names.filter((name): name is string => typeof name === 'string')
+    : [])
+  if (managedNames.size > 0) {
+    const configPath = path.join(stateRoot, 'mcp.json')
+    const storedConfig = await readJson(configPath)
+    if (isRecord(storedConfig)) {
+      const currentServers = isRecord(storedConfig.mcpServers) ? { ...storedConfig.mcpServers } : {}
+      for (const name of managedNames) delete currentServers[name]
+      storedConfig.mcpServers = currentServers
+      await writeJson(configPath, storedConfig)
+    }
+  }
+  await Promise.all([
+    rm(path.join(stateRoot, 'codex-imported-skills.json'), { force: true }),
+    rm(path.join(stateRoot, 'codex-imported-mcp.json'), { force: true }),
+  ])
+}
+
 export async function importCodexWorkspaceSkills(sourcePath: string, destinationPath: string, snapshotRoot: string): Promise<void> {
   const markerPath = path.join(destinationPath, '.astra', 'codex-skills-import.json')
   if (await exists(markerPath)) return

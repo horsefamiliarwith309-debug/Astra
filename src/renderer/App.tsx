@@ -651,6 +651,7 @@ function DataImportView({
   onDetect,
   onImportAstra,
   onImportCodex,
+  onResetCodex,
   onOpenFolder,
 }: {
   snapshot: DesktopSnapshot
@@ -662,6 +663,7 @@ function DataImportView({
   onDetect: (includeArchived?: boolean) => void
   onImportAstra: () => void
   onImportCodex: (options: CodexImportOptions) => void
+  onResetCodex: () => void
   onOpenFolder: () => void
 }) {
   const [includeArchived, setIncludeArchived] = useState(false)
@@ -759,6 +761,7 @@ function DataImportView({
                 <span>所有工作区均使用精简导入：保留 Git 改动和未跟踪成果，排除运行与 QA 产物。选择内容后可只导入所需工作区和资源。</span>
                 {customSelection && <Button type="text" onClick={() => setCustomSelection(null)}>恢复全部</Button>}
               </div>
+              <div className="source-detail"><Button type="text" danger icon={<DeleteOutlined />} onClick={onResetCodex}>清除已导入的 Codex 数据</Button></div>
               <div className="source-detail"><CheckCircleFilled /><span>优先读取 Codex 历史库，缺失时读取 rollout；按本机 Codex 记录导入实际工作区。对话副本保存到 Astra Desktop 自有目录，Skill 会自动注册，MCP 无凭据配置会自动启用。</span></div>
               {detection && detection.metadataOnlyConversations > 0 && (
                 <div className="source-detail warning"><span>源数据中有 {detection.metadataOnlyConversations} 条记录仅有 Codex 元数据；保留工作区内的此类记录只导入标题与摘要。</span></div>
@@ -1798,6 +1801,21 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
               }).finally(() => {
                 setCodexImporting(false)
                 setCodexImportProgress(null)
+              })
+            }}
+            onResetCodex={() => {
+              modal.confirm({
+                title: '清除全部 Codex 导入数据？',
+                content: '删除 Astra 中的 Codex 工作区、会话快照和导入资源，不修改 Codex 或来源项目。',
+                okText: '全部清除',
+                cancelText: '取消',
+                okButtonProps: { danger: true },
+                onOk: () => execute(async () => {
+                  const result = await window.astraDesktop.resetCodexImport()
+                  await detectCodex()
+                  if (result.worktreeWarnings.length > 0) message.warning(`导入数据已清除，但有 ${result.worktreeWarnings.length} 个 worktree 需要手动检查。`)
+                  else message.success(`已清除 ${result.removedConversations} 条会话和 ${result.removedWorkspaces} 个 Codex 工作区`)
+                }),
               })
             }}
             onOpenFolder={() => void execute(() => window.astraDesktop.openCodexImport())}

@@ -440,6 +440,22 @@ export class WorkspaceMemoryStore {
     })
   }
 
+  deleteCodexImportData(workspaceIds: ReadonlySet<string>): void {
+    const ids = [...workspaceIds]
+    const workspaceCondition = ids.length > 0 ? ` OR workspace_id IN (${ids.map(() => '?').join(', ')})` : ''
+    const indexed = this.database.prepare(`
+      SELECT conversation_id FROM conversation_index
+      WHERE conversation_id LIKE 'codex:%'${workspaceCondition}
+    `).all(...ids) as unknown as Array<{ conversation_id: string }>
+    this.transaction(() => {
+      for (const row of indexed) {
+        this.deleteChunks(row.conversation_id)
+        this.database.prepare('DELETE FROM conversation_index WHERE conversation_id = ?').run(row.conversation_id)
+      }
+      this.database.prepare(`DELETE FROM workspace_memories WHERE source_conversation_id LIKE 'codex:%'${workspaceCondition}`).run(...ids)
+    })
+  }
+
   private deleteChunks(id: string): void {
     this.database.prepare(`
       INSERT INTO conversation_fts(conversation_fts, rowid, search_text)
