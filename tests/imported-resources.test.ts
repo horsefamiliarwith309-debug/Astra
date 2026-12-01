@@ -136,6 +136,21 @@ describe('imported resource activation', () => {
     expect(await readFile(path.join(stateRoot, 'skills', 'qa-skill', 'SKILL.md'), 'utf8')).toBe('user edited\n')
   })
 
+  it('does not activate or rewrite resource categories that were not selected', async () => {
+    await mkdir(path.join(snapshotRoot, 'skills', 'qa-skill'), { recursive: true })
+    await writeFile(path.join(snapshotRoot, 'skills', 'qa-skill', 'SKILL.md'), 'name: qa-skill\n', 'utf8')
+    await writeJson(path.join(snapshotRoot, 'mcp-servers.json'), { servers: { portable: { url: 'http://127.0.0.1:9527/mcp' } } })
+    await writeJson(path.join(snapshotRoot, 'plugin-config.json'), { plugins: {} })
+
+    const result = await activateImportedResources(snapshotRoot, codexHome, { automations: false, memories: false, skills: false, mcpServers: false, plugins: false })
+    expect(result.skills).toEqual({ total: 0, activated: 0, conflicts: [] })
+    expect(result.mcpServers).toEqual({ total: 0, activated: 0, pending: [], conflicts: [] })
+    expect(result.plugins.total).toBe(0)
+    expect(result.automations.total).toBe(0)
+    await expect(readFile(path.join(stateRoot, 'mcp.json'), 'utf8')).rejects.toThrow()
+    await expect(readFile(path.join(stateRoot, 'skills', 'qa-skill', 'SKILL.md'), 'utf8')).rejects.toThrow()
+  })
+
   it('activates portable plugin resources and reports capability-level diagnostics', async () => {
     await mkdir(path.join(snapshotRoot, 'skills'), { recursive: true })
     const plugin = async (name: string, manifest: Record<string, unknown>) => {

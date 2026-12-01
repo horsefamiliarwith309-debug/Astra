@@ -1310,30 +1310,32 @@ async function importHistory(sourcePaths: string[]): Promise<{ imported: number;
 async function importCodex(options: CodexImportOptions = {}): Promise<CodexImportResult> {
   const data = await store.load()
   const result = await importCodexSnapshot(data, () => store.save(), options)
-  try {
-    const imported = JSON.parse(await readFile(path.join(codexImportRoot(), 'memories.json'), 'utf8')) as {
-      memories?: Array<{ threadId?: unknown; memory?: unknown }>
-    }
-    const existingByWorkspace = new Map<string, Set<string>>()
-    for (const memory of imported.memories || []) {
-      if (typeof memory.threadId !== 'string' || typeof memory.memory !== 'string' || !memory.memory.trim()) continue
-      const conversation = data.conversations.find((item) => item.id === `codex:${memory.threadId}`)
-      if (!conversation) continue
-      let existing = existingByWorkspace.get(conversation.workspaceId)
-      if (!existing) {
-        existing = new Set(workspaceMemories().listMemories(conversation.workspaceId).map((item) => item.content.trim()))
-        existingByWorkspace.set(conversation.workspaceId, existing)
+  if (options.resources?.memories !== false) {
+    try {
+      const imported = JSON.parse(await readFile(path.join(codexImportRoot(), 'memories.json'), 'utf8')) as {
+        memories?: Array<{ threadId?: unknown; memory?: unknown }>
       }
-      const content = memory.memory.trim()
-      if (existing.has(content)) continue
-      workspaceMemories().createMemory(conversation.workspaceId, 'decision', content, {
-        conversationId: conversation.id,
-        candidate: true,
-      })
-      existing.add(content)
+      const existingByWorkspace = new Map<string, Set<string>>()
+      for (const memory of imported.memories || []) {
+        if (typeof memory.threadId !== 'string' || typeof memory.memory !== 'string' || !memory.memory.trim()) continue
+        const conversation = data.conversations.find((item) => item.id === `codex:${memory.threadId}`)
+        if (!conversation) continue
+        let existing = existingByWorkspace.get(conversation.workspaceId)
+        if (!existing) {
+          existing = new Set(workspaceMemories().listMemories(conversation.workspaceId).map((item) => item.content.trim()))
+          existingByWorkspace.set(conversation.workspaceId, existing)
+        }
+        const content = memory.memory.trim()
+        if (existing.has(content)) continue
+        workspaceMemories().createMemory(conversation.workspaceId, 'decision', content, {
+          conversationId: conversation.id,
+          candidate: true,
+        })
+        existing.add(content)
+      }
+    } catch {
+      // Older Codex snapshots may not contain a memory export.
     }
-  } catch {
-    // Older Codex snapshots may not contain a memory export.
   }
   await broadcast()
   return result

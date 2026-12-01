@@ -27,13 +27,13 @@ type WorkspaceMarker = {
   importedAt: string
   mode: 'git' | 'files'
   projectPath: string
-  layout?: 'worktree' | 'full'
+  layout?: 'worktree'
   cloneMethod?: 'apfs' | 'copy'
 }
 
 export type CodexWorkspaceOptions = {
-  workspaceMode?: 'worktree' | 'full'
   upgradeLegacy?: boolean
+  allowCreate?: boolean
 }
 
 export type CodexWorkspaceCopy = {
@@ -52,15 +52,17 @@ export function isCodexWorkspacePath(workspacePath: string): boolean {
 
 const workspaceImports = new Map<string, Promise<CodexWorkspaceCopy>>()
 
-export async function upgradeLegacyCodexWorkspaces(workspaceMode: CodexWorkspaceOptions['workspaceMode'] = 'worktree') {
+export async function upgradeLegacyCodexWorkspaces(options: { sourcePaths?: string[] } = {}) {
   const root = codexWorkspaceRoot()
+  const selectedSources = options.sourcePaths ? new Set(await Promise.all(options.sourcePaths.map(canonicalPath))) : null
   const results: Array<{ sourcePath: string; upgraded: boolean; reason?: string }> = []
   for (const entry of await readdir(root, { withFileTypes: true }).catch(() => [])) {
     if (!entry.isDirectory() || entry.name.startsWith('.')) continue
     const marker = await readMarker(path.join(root, entry.name, 'import.json'))
     if (!marker || marker.version !== 1) continue
+    if (selectedSources && !selectedSources.has(await canonicalPath(marker.sourcePath))) continue
     try {
-      const after = await copyCodexWorkspace(marker.sourcePath, { workspaceMode, upgradeLegacy: true })
+      const after = await copyCodexWorkspace(marker.sourcePath, { upgradeLegacy: true })
       const upgraded = (await readMarker(path.join(root, entry.name, 'import.json')))?.version === 2
       results.push({ sourcePath: after.sourcePath, upgraded })
     } catch (error) {
@@ -118,10 +120,10 @@ async function copyCodexWorkspaceUnlocked(sourcePath: string, options: CodexWork
     }
   }
   if (!legacy && await pathExists(container)) throw new Error('Astra Desktop 导入副本已存在，但来源不匹配。')
+  if (options.allowCreate === false) return { path: path.join(container, 'project'), sourcePath: resolvedSource, sourceAvailable: false }
 
   await mkdir(destinationRoot, { recursive: true })
   const temporary = path.join(destinationRoot, `.${id}-${crypto.randomUUID()}`)
-  const layout = options.workspaceMode === 'full' ? 'full' : 'worktree'
   let worktree: { source: string; target: string } | null = null
   let completedContainer = false
   let legacyBackup = ''
@@ -146,29 +148,36 @@ async function copyCodexWorkspaceUnlocked(sourcePath: string, options: CodexWork
         worktree = { source: gitRoot, target: repositoryPath }
         const gitFile = await readFile(path.join(repositoryPath, '.git'), 'utf8')
         await rm(path.join(repositoryPath, '.git'), { force: true })
-        cloneMethod = await copyWorkingTree(gitRoot, repositoryPath, layout, root)
+        cloneMethod = await copyWorkingTree(gitRoot, repositoryPath, root)
         await rm(path.join(repositoryPath, '.git'), { recursive: true, force: true })
         await writeFile(path.join(repositoryPath, '.git'), gitFile, 'utf8')
         await execute('git', ['-C', repositoryPath, 'read-tree', commit], { timeout: 30_000 })
         if (legacy) {
           const legacyGitRoot = path.resolve(legacy.projectPath, path.relative(resolvedSource, gitRoot))
-          await overlayLegacyWorkspace(legacyGitRoot, repositoryPath, layout)
+          await overlayLegacyWorkspace(legacyGitRoot, repositoryPath)
         }
       } else {
-        if (legacy) throw new Error('旧导入副本没有可用的 Git 提交，已保留原副本。')
-        await cloneGitWorktree(gitRoot, repositoryPath)
-        await removeOrigin(repositoryPath)
-        const gitMetadata = path.join(repositoryPath, '.git')
-        const preservedMetadata = path.join(temporary, '.git-metadata')
-        await rename(gitMetadata, preservedMetadata)
-        cloneMethod = await copyWorkingTree(gitRoot, repositoryPath, layout, root)
-        await rm(gitMetadata, { recursive: true, force: true })
-        await rename(preservedMetadata, gitMetadata)
+        if (legacy) {
+          const legacyGitRoot = path.resolve(legacy.projectPath, path.relative(resolvedSource, gitRoot))
+          cloneMethod = await copyWorkingTree(gitRoot, repositoryPath, root)
+          await overlayLegacyWorkspace(legacyGitRoot, repositoryPath)
+          await copyLegacyGitMetadata(gitRoot, legacyGitRoot, repositoryPath)
+          await removeOrigin(repositoryPath).catch(() => undefined)
+        } else {
+          await cloneGitWorktree(gitRoot, repositoryPath)
+          await removeOrigin(repositoryPath)
+          const gitMetadata = path.join(repositoryPath, '.git')
+          const preservedMetadata = path.join(temporary, '.git-metadata')
+          await rename(gitMetadata, preservedMetadata)
+          cloneMethod = await copyWorkingTree(gitRoot, repositoryPath, root)
+          await rm(gitMetadata, { recursive: true, force: true })
+          await rename(preservedMetadata, gitMetadata)
+        }
       }
     } else {
-      if (sourceAvailable) cloneMethod = await copyWorkingTree(resolvedSource, projectPath, layout, root)
+      if (sourceAvailable) cloneMethod = await copyWorkingTree(resolvedSource, projectPath, root)
       else await mkdir(projectPath, { recursive: true })
-      if (legacy) await overlayLegacyWorkspace(legacy.projectPath, projectPath, layout)
+      if (legacy) await overlayLegacyWorkspace(legacy.projectPath, projectPath)
     }
     const marker: WorkspaceMarker = {
       version: 2,
@@ -177,7 +186,7 @@ async function copyCodexWorkspaceUnlocked(sourcePath: string, options: CodexWork
       importedAt: new Date().toISOString(),
       mode,
       projectPath: path.relative(temporary, projectPath),
-      layout,
+      layout: 'worktree',
       cloneMethod,
     }
     await writeFile(path.join(temporary, 'import.json'), `${JSON.stringify(marker, null, 2)}\n`, 'utf8')
@@ -212,21 +221,32 @@ async function copyCodexWorkspaceUnlocked(sourcePath: string, options: CodexWork
   }
 }
 
-async function overlayLegacyWorkspace(source: string, target: string, layout: 'worktree' | 'full'): Promise<void> {
+async function overlayLegacyWorkspace(source: string, target: string): Promise<void> {
   const args = ['-aL', '--checksum', '--delete', '--exclude=.git']
-  if (layout === 'worktree') {
-    for (const name of EXCLUDED_DIRECTORIES) args.push(`--exclude=${name}`)
-    for (const name of EXCLUDED_RESULT_PATHS) args.push(`--exclude=${name}`)
-  }
+  for (const name of EXCLUDED_DIRECTORIES) args.push(`--exclude=${name}`)
+  for (const name of EXCLUDED_RESULT_PATHS) args.push(`--exclude=${name}`)
   args.push(`${source}${path.sep}`, `${target}${path.sep}`)
   await execute('rsync', args, { timeout: 600_000, maxBuffer: 16 * 1024 * 1024 })
 }
 
-async function copyWorkingTree(source: string, target: string, layout: 'worktree' | 'full', astraRoot: string): Promise<'apfs' | 'copy'> {
+async function copyLegacyGitMetadata(source: string, legacy: string, target: string): Promise<void> {
+  const sourceMetadata = path.join(source, '.git')
+  if (!(await lstat(sourceMetadata)).isDirectory()) throw new Error('无提交仓库的 Git 元数据无法独立复制。')
+  const targetMetadata = path.join(target, '.git')
+  await rm(targetMetadata, { recursive: true, force: true })
+  try {
+    await execute('cp', ['-cRL', sourceMetadata, targetMetadata], { timeout: 120_000 })
+  } catch {
+    await cp(sourceMetadata, targetMetadata, { recursive: true, dereference: true })
+  }
+  await execute('rsync', ['-aL', '--checksum', '--delete', `${path.join(legacy, '.git')}${path.sep}`, `${targetMetadata}${path.sep}`], { timeout: 600_000, maxBuffer: 16 * 1024 * 1024 })
+}
+
+async function copyWorkingTree(source: string, target: string, astraRoot: string): Promise<'apfs' | 'copy'> {
   await mkdir(target, { recursive: true })
   try {
     await execute('cp', ['-cRL', `${source}${path.sep}.`, target], { timeout: 120_000 })
-    if (layout === 'worktree') await pruneExcluded(target)
+    await pruneExcluded(target)
     return 'apfs'
   } catch {
     for (const entry of await readdir(target)) {
@@ -236,7 +256,7 @@ async function copyWorkingTree(source: string, target: string, layout: 'worktree
       recursive: true,
       force: true,
       dereference: true,
-      filter: (entry) => (layout === 'full' || !isExcluded(source, entry)) && !isInside(astraRoot, entry),
+      filter: (entry) => !isExcluded(source, entry) && !isInside(astraRoot, entry),
     })
     return 'copy'
   }

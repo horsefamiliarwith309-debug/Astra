@@ -76,7 +76,7 @@ export function selectDesktopWorkspaces(workspaces: Workspace[], conversations: 
   for (const [source, group] of groups) {
     const definition = workspaceDefinition(source)
     const managed = group
-      .filter((workspace) => workspace.managed && ((activeCounts.get(workspace.id) || 0) > 0 || !workspace.codexSourcePath))
+      .filter((workspace) => workspace.managed && ((activeCounts.get(workspace.id) || 0) > 0 || !workspace.codexSourcePath || workspace.retainEmpty))
       .sort((a, b) => Number(b.available !== false) - Number(a.available !== false)
         || (activeCounts.get(b.id) || 0) - (activeCounts.get(a.id) || 0))
     const native = group.filter((workspace) => !workspace.managed)

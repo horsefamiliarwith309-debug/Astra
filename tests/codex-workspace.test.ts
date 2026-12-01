@@ -148,26 +148,33 @@ describe('copyCodexWorkspace', () => {
     expect(await readdir(codexWorkspaceRoot())).toEqual([id])
   })
 
-  it('keeps generated and ignored files in full-file mode', async () => {
-    await writeFile(path.join(source, 'tracked.txt'), 'committed\n')
+  it('upgrades a legacy repository that has no commit yet', async () => {
+    await writeFile(path.join(source, 'uncommitted.txt'), 'source version\n')
     await execute('git', ['init', '--quiet', source])
-    await execute('git', ['-C', source, 'config', 'user.name', 'Test'])
-    await execute('git', ['-C', source, 'config', 'user.email', 'test@example.invalid'])
-    await execute('git', ['-C', source, 'add', '.'])
-    await execute('git', ['-C', source, 'commit', '--quiet', '-m', 'Initial'])
-    for (const relative of ['.runtime/run.db', 'qa-results/result.json', 'node_modules/package/index.js']) {
-      const filePath = path.join(source, relative)
-      await mkdir(path.dirname(filePath), { recursive: true })
-      await writeFile(filePath, relative)
-    }
+    const resolvedSource = await execute('realpath', [source]).then(({ stdout }) => stdout.trim())
+    const id = createHash('sha256').update(resolvedSource).digest('hex').slice(0, 20)
+    const container = path.join(codexWorkspaceRoot(), id)
+    const legacy = path.join(container, 'repository')
+    await mkdir(container, { recursive: true })
+    await execute('cp', ['-cR', source, legacy])
+    await writeFile(path.join(container, 'import.json'), `${JSON.stringify({
+      version: 1,
+      sourcePath: resolvedSource,
+      sourceAvailable: true,
+      importedAt: new Date().toISOString(),
+      mode: 'git',
+      projectPath: 'repository',
+    })}\n`)
+    await writeFile(path.join(legacy, 'uncommitted.txt'), 'Astra version\n')
+    await mkdir(path.join(legacy, 'qa-results'), { recursive: true })
+    await writeFile(path.join(legacy, 'qa-results', 'result.json'), '{}')
 
-    const copy = await copyCodexWorkspace(source, { workspaceMode: 'full' })
-    for (const relative of ['.runtime/run.db', 'qa-results/result.json', 'node_modules/package/index.js']) {
-      expect(await readFile(path.join(copy.path, relative), 'utf8')).toBe(relative)
-    }
-    expect((await lstat(path.join(copy.path, '.git'))).isFile()).toBe(true)
-    const marker = JSON.parse(await readFile(path.join(path.dirname(copy.path), 'import.json'), 'utf8'))
-    expect(marker).toMatchObject({ version: 2, layout: 'full', mode: 'git' })
+    const copy = await copyCodexWorkspace(source, { upgradeLegacy: true })
+    expect(await readFile(path.join(copy.path, 'uncommitted.txt'), 'utf8')).toBe('Astra version\n')
+    await expect(lstat(path.join(copy.path, 'qa-results'))).rejects.toThrow()
+    expect((await lstat(path.join(copy.path, '.git'))).isDirectory()).toBe(true)
+    expect((await execute('git', ['-C', copy.path, 'status', '--short'])).stdout).toContain('uncommitted.txt')
+    expect(JSON.parse(await readFile(path.join(container, 'import.json'), 'utf8'))).toMatchObject({ version: 2, layout: 'worktree' })
   })
 
   it('copies initialized Git repositories that do not have a first commit', async () => {
@@ -256,5 +263,13 @@ describe('copyCodexWorkspace', () => {
     const copy = await copyCodexWorkspace(missing)
     expect(copy.sourceAvailable).toBe(false)
     expect(await readdir(copy.path)).toEqual([])
+  })
+
+  it('does not recreate a deleted workspace during read-only recovery', async () => {
+    await writeFile(path.join(source, 'file.txt'), 'source\n')
+    const copy = await copyCodexWorkspace(source, { allowCreate: false })
+    expect(copy.sourceAvailable).toBe(false)
+    expect(isCodexWorkspacePath(copy.path)).toBe(true)
+    await expect(lstat(copy.path)).rejects.toThrow()
   })
 })
