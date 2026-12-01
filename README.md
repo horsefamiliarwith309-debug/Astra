@@ -4,6 +4,16 @@ Astra Desktop 是一个运行在 macOS 上的本地 Agent 工作台。它通过 
 
 当前版本：`0.1.2`，仍在快速迭代。源码仓库为私有仓库，暂未选择开源许可证。
 
+## 下载与安装
+
+登录 GitHub 后，从你有访问权限的仓库下载最新版安装包。[Matrix Origin 下载页](https://github.com/matrixorigin/astra-desktop/releases/latest) · [个人私有仓库下载页](https://github.com/horsefamiliarwith309-debug/astra-desktop/releases/latest)
+
+1. 在发布页的 **Assets** 中选择对应的 macOS DMG。M 系列芯片选择 **Apple Silicon（arm64）**，Intel 芯片选择 **Intel（x86_64）**。
+2. 打开 DMG，将 **Astra Desktop** 拖到「应用程序」，再从「应用程序」打开。
+3. 使用对话功能前，请安装 Astra CLI，并配置可用的模型账号或供应商。应用会尝试自动发现 Astra CLI。[运行要求](#运行要求)
+
+0.1.2 的安装包使用临时签名，未通过 Apple 公证。首次打开时，macOS 可能拦截。确认安装包来自上方发布页后，可按 [Apple 的说明](https://support.apple.com/zh-cn/102445)在「系统设置 → 隐私与安全性」中允许打开。
+
 ## 核心能力
 
 ### Agent 工作流
