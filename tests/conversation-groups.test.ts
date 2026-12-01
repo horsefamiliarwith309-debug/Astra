@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Conversation } from '@shared/types'
-import { buildConversationGroups, buildWorkspaceConversationItems } from '../src/renderer/conversation-groups'
+import { buildConversationGroups, buildRecentConversationItems, buildWorkspaceConversationItems } from '../src/renderer/conversation-groups'
 
 function conversation(id: string, overrides: Partial<Conversation> = {}): Conversation {
   return {
@@ -82,5 +82,25 @@ describe('conversation grouping', () => {
       .toEqual(['own-global', 'own'])
     expect(buildWorkspaceConversationItems([own, otherGlobal, ownGlobal, archived], 'workspace-b').map((item) => item.id))
       .toEqual(['other-global'])
+  })
+
+  it('builds a cross-workspace recent list by update time without archived conversations', () => {
+    const older = conversation('older', { updatedAt: '2026-11-25T00:00:00.000Z' })
+    const newest = conversation('newest', { workspaceId: 'workspace-b', updatedAt: '2026-11-28T00:00:00.000Z' })
+    const archived = conversation('archived', { updatedAt: '2026-11-29T00:00:00.000Z', archivedAt: '2026-11-29T01:00:00.000Z' })
+    const middle = conversation('middle', { updatedAt: '2026-11-27T00:00:00.000Z' })
+    const items = [older, newest, archived, middle]
+
+    expect(buildRecentConversationItems(items).map((item) => item.id)).toEqual(['newest', 'middle', 'older'])
+    expect(items.map((item) => item.id)).toEqual(['older', 'newest', 'archived', 'middle'])
+  })
+
+  it('limits the recent list to the requested number of conversations', () => {
+    const items = Array.from({ length: 12 }, (_, index) => conversation(`conversation-${index}`, {
+      updatedAt: new Date(Date.UTC(2026, 10, 27, 0, index)).toISOString(),
+    }))
+
+    expect(buildRecentConversationItems(items)).toHaveLength(10)
+    expect(buildRecentConversationItems(items, 2).map((item) => item.id)).toEqual(['conversation-11', 'conversation-10'])
   })
 })
