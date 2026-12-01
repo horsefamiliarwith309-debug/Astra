@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode, type TouchEvent, type WheelEvent } from 'react'
-import { App as AntApp, Alert, Button, Checkbox, ConfigProvider, Drawer, Dropdown, Empty, Input, Listy, Modal, Select, Skeleton, Tooltip, type MenuProps } from 'antd'
+import { App as AntApp, Alert, Button, Checkbox, ConfigProvider, Drawer, Dropdown, Empty, Input, Listy, Modal, Segmented, Select, Skeleton, Tooltip, type MenuProps } from 'antd'
 import {
   ArrowDownOutlined,
   ArrowUpOutlined,
@@ -61,7 +61,7 @@ import {
 import zhCN from 'antd/locale/zh_CN'
 import { MAX_FILE_ATTACHMENTS } from '@shared/constants'
 import { classifyFile, FILE_ACCEPT, formatFileSize, maxBytesForFile } from '@shared/files'
-import type { AutomationState, ChatMessage, CodexDetection, Conversation, ConversationMetadataPatch, DesktopApi, DesktopSnapshot, DocumentPreview, ExternalCapabilities, FileAttachmentInput, McpTestResult, NotificationTarget, PermissionMode, TaskCheckpoint, Workspace, WorkspaceMetadataPatch } from '@shared/types'
+import type { AutomationState, ChatMessage, CodexDetection, CodexImportOptions, Conversation, ConversationMetadataPatch, DesktopApi, DesktopSnapshot, DocumentPreview, ExternalCapabilities, FileAttachmentInput, McpTestResult, NotificationTarget, PermissionMode, TaskCheckpoint, Workspace, WorkspaceMetadataPatch } from '@shared/types'
 import { VISIBLE_PERMISSION_MODES } from '@shared/types'
 import { DEFAULT_APPEARANCE, normalizeAppearance, resolveThemeMode, type AppearancePreferences, type ResolvedThemeMode } from '@shared/appearance'
 import { AstraMark } from './AstraMark'
@@ -657,10 +657,11 @@ function DataImportView({
   onBack: () => void
   onDetect: (includeArchived?: boolean) => void
   onImportAstra: () => void
-  onImportCodex: (includeArchived?: boolean) => void
+  onImportCodex: (options: CodexImportOptions) => void
   onOpenFolder: () => void
 }) {
   const [includeArchived, setIncludeArchived] = useState(false)
+  const [workspaceMode, setWorkspaceMode] = useState<NonNullable<CodexImportOptions['workspaceMode']>>('worktree')
   const codexItems = detection ? [
     ['对话', `${detection.allowedConversations} 条属于保留工作区 · 源数据 ${detection.conversations} 条`],
     ['工作区', `${detection.allowedWorkspaces} 个保留工作区 · 源数据 ${detection.workspaces} 个`],
@@ -701,7 +702,7 @@ function DataImportView({
                 <div className="source-logo codex-logo"><CodeOutlined /></div>
                 <div className="source-copy"><strong>Codex</strong><span>{detection?.available === false ? '未检测到本地 Codex 数据' : '本地会话、工作区与资源快照'}</span></div>
                 <span className="source-selection">已选择 {detection ? 7 : 0} 项</span>
-                <Button type="primary" loading={importing} disabled={!detection?.available} onClick={() => onImportCodex(includeArchived)}>导入数据</Button>
+                <Button type="primary" loading={importing} disabled={!detection?.available} onClick={() => onImportCodex({ includeArchived, workspaceMode })}>导入数据</Button>
               </div>
               <div className="codex-import-grid">
                 {codexItems.map(([label, detail]) => (
@@ -709,6 +710,17 @@ function DataImportView({
                 ))}
               </div>
               <div className="source-detail"><Checkbox checked={includeArchived} onChange={(event) => { setIncludeArchived(event.target.checked); onDetect(event.target.checked) }}>同时导入 Codex 已归档会话</Checkbox><span>默认仅导入活跃会话；勾选后本次导入包含归档副本，不会改变 Codex 的归档状态。</span></div>
+              <div className="source-detail codex-workspace-mode">
+                <span>工作区文件</span>
+                <Segmented
+                  aria-label="Codex 工作区导入方式"
+                  size="small"
+                  value={workspaceMode}
+                  onChange={(value) => setWorkspaceMode(value as NonNullable<CodexImportOptions['workspaceMode']>)}
+                  options={[{ value: 'worktree', label: '精简 worktree' }, { value: 'full', label: '完整文件' }]}
+                />
+                <span>{workspaceMode === 'worktree' ? '保留 Git 改动和未跟踪成果，排除运行与 QA 产物。' : '包含忽略文件、依赖和测试产物，同卷 APFS 优先写时复制。'}</span>
+              </div>
               <div className="source-detail"><CheckCircleFilled /><span>优先读取 Codex 历史库，缺失时读取 rollout；仅导入左侧保留的 7 个工作区。对话副本保存到 Astra Desktop 自有目录，Skill 会自动注册，MCP 无凭据配置会自动启用。</span></div>
               {detection && detection.metadataOnlyConversations > 0 && (
                 <div className="source-detail warning"><span>源数据中有 {detection.metadataOnlyConversations} 条记录仅有 Codex 元数据；保留工作区内的此类记录只导入标题与摘要。</span></div>
@@ -1722,12 +1734,12 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
             onBack={() => setView('chat')}
             onDetect={(includeArchived) => void detectCodex(includeArchived)}
             onImportAstra={() => setAstraImportOpen(true)}
-            onImportCodex={(includeArchived) => {
+            onImportCodex={(options) => {
               setCodexImporting(true)
               void execute(async () => {
-                const result = await window.astraDesktop.importCodex({ includeArchived })
+                const result = await window.astraDesktop.importCodex(options)
                 message.success(`Codex 快照已导入：新增 ${result.imported}，更新 ${result.updated}，未变化 ${result.unchanged}${result.failed ? `，失败 ${result.failed}` : ''}${result.resources ? `；激活 ${result.resources.skills.activated} 个 Skill、${result.resources.mcpServers.activated} 个 MCP` : ''}`)
-                await detectCodex(includeArchived)
+                await detectCodex(options.includeArchived)
               }).finally(() => setCodexImporting(false))
             }}
             onOpenFolder={() => void execute(() => window.astraDesktop.openCodexImport())}

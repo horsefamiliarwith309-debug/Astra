@@ -11,16 +11,29 @@ const execute = promisify(execFile)
 const EXCLUDED_DIRECTORIES = new Set([
   'node_modules', '.venv', 'venv', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache',
   '.cache', '.next', '.nuxt', 'coverage', 'target', 'Pods', 'DerivedData', '.gradle',
-  'astra-desktop-worktrees', 'out', 'release',
+  'astra-desktop-worktrees', 'out', 'release', '.runtime', '.tmp', 'qa-results',
+  'test-results', 'test-evidence', 'playwright-report', 'retest',
 ])
 
+const EXCLUDED_RESULT_PATHS = [
+  'moi-automation-migration/evidence',
+  'production-compat-test/results',
+]
+
 type WorkspaceMarker = {
-  version: 1
+  version: 1 | 2
   sourcePath: string
   sourceAvailable: boolean
   importedAt: string
   mode: 'git' | 'files'
   projectPath: string
+  layout?: 'worktree' | 'full'
+  cloneMethod?: 'apfs' | 'copy'
+}
+
+export type CodexWorkspaceOptions = {
+  workspaceMode?: 'worktree' | 'full'
+  upgradeLegacy?: boolean
 }
 
 export type CodexWorkspaceCopy = {
@@ -39,18 +52,36 @@ export function isCodexWorkspacePath(workspacePath: string): boolean {
 
 const workspaceImports = new Map<string, Promise<CodexWorkspaceCopy>>()
 
-export async function copyCodexWorkspace(sourcePath: string): Promise<CodexWorkspaceCopy> {
+export async function upgradeLegacyCodexWorkspaces(workspaceMode: CodexWorkspaceOptions['workspaceMode'] = 'worktree') {
+  const root = codexWorkspaceRoot()
+  const results: Array<{ sourcePath: string; upgraded: boolean; reason?: string }> = []
+  for (const entry of await readdir(root, { withFileTypes: true }).catch(() => [])) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue
+    const marker = await readMarker(path.join(root, entry.name, 'import.json'))
+    if (!marker || marker.version !== 1) continue
+    try {
+      const after = await copyCodexWorkspace(marker.sourcePath, { workspaceMode, upgradeLegacy: true })
+      const upgraded = (await readMarker(path.join(root, entry.name, 'import.json')))?.version === 2
+      results.push({ sourcePath: after.sourcePath, upgraded })
+    } catch (error) {
+      results.push({ sourcePath: marker.sourcePath, upgraded: false, reason: error instanceof Error ? error.message : String(error) })
+    }
+  }
+  return results
+}
+
+export async function copyCodexWorkspace(sourcePath: string, options: CodexWorkspaceOptions = {}): Promise<CodexWorkspaceCopy> {
   const key = await canonicalPath(path.resolve(sourcePath))
   const active = workspaceImports.get(key)
   if (active) return active
-  const pending = copyCodexWorkspaceUnlocked(sourcePath).finally(() => {
+  const pending = copyCodexWorkspaceUnlocked(sourcePath, options).finally(() => {
     if (workspaceImports.get(key) === pending) workspaceImports.delete(key)
   })
   workspaceImports.set(key, pending)
   return pending
 }
 
-async function copyCodexWorkspaceUnlocked(sourcePath: string): Promise<CodexWorkspaceCopy> {
+async function copyCodexWorkspaceUnlocked(sourcePath: string, options: CodexWorkspaceOptions): Promise<CodexWorkspaceCopy> {
   const requested = await canonicalPath(path.resolve(sourcePath))
   const codexHome = await canonicalPath(path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), '.codex')))
   const root = await canonicalPath(codexWorkspaceRoot())
@@ -70,25 +101,34 @@ async function copyCodexWorkspaceUnlocked(sourcePath: string): Promise<CodexWork
   const container = path.join(destinationRoot, id)
   const markerPath = path.join(container, 'import.json')
   const existing = await readMarker(markerPath)
+  let legacy: { marker: WorkspaceMarker; projectPath: string } | null = null
   if (existing?.sourcePath === resolvedSource) {
     const relativeProjectPath = existing.projectPath || 'project'
     const existingProjectPath = path.resolve(container, relativeProjectPath)
     if (!isInside(container, existingProjectPath)) throw new Error('Astra Desktop 导入副本标记无效。')
     const sourceAvailable = await isWorkspaceSourceAvailable(requested)
-    if (existing.sourceAvailable !== sourceAvailable) {
-      existing.sourceAvailable = sourceAvailable
-      await writeFile(markerPath, `${JSON.stringify(existing, null, 2)}\n`, 'utf8')
+    if (existing.version === 1 && options.upgradeLegacy && sourceAvailable) {
+      legacy = { marker: existing, projectPath: existingProjectPath }
+    } else {
+      if (existing.sourceAvailable !== sourceAvailable) {
+        existing.sourceAvailable = sourceAvailable
+        await writeFile(markerPath, `${JSON.stringify(existing, null, 2)}\n`, 'utf8')
+      }
+      return { path: existingProjectPath, sourcePath: resolvedSource, sourceAvailable }
     }
-    return { path: existingProjectPath, sourcePath: resolvedSource, sourceAvailable }
   }
-  if (await pathExists(container)) throw new Error('Astra Desktop 导入副本已存在，但来源不匹配。')
+  if (!legacy && await pathExists(container)) throw new Error('Astra Desktop 导入副本已存在，但来源不匹配。')
 
   await mkdir(destinationRoot, { recursive: true })
   const temporary = path.join(destinationRoot, `.${id}-${crypto.randomUUID()}`)
+  const layout = options.workspaceMode === 'full' ? 'full' : 'worktree'
+  let worktree: { source: string; target: string } | null = null
+  let completedContainer = false
+  let legacyBackup = ''
   try {
     let mode: WorkspaceMarker['mode'] = 'files'
     let projectPath = path.join(temporary, 'project')
-    let copyRoot = resolvedSource
+    let cloneMethod: WorkspaceMarker['cloneMethod'] = 'copy'
     const gitRoot = sourceAvailable ? await gitWorktreeRoot(resolvedSource) : null
     if (gitRoot) {
       if (gitRoot === path.parse(gitRoot).root || gitRoot === codexHome
@@ -98,39 +138,69 @@ async function copyCodexWorkspaceUnlocked(sourcePath: string): Promise<CodexWork
       }
       mode = 'git'
       const repositoryPath = path.join(temporary, 'repository')
-      await mkdir(repositoryPath, { recursive: true })
-      await cloneGitWorktree(gitRoot, repositoryPath)
-      await removeOrigin(repositoryPath)
-      for (const entry of await readdir(repositoryPath)) {
-        if (entry !== '.git') await rm(path.join(repositoryPath, entry), { recursive: true, force: true })
-      }
-      copyRoot = gitRoot
       projectPath = path.join(repositoryPath, path.relative(gitRoot, resolvedSource))
-      await mkdir(projectPath, { recursive: true })
+      const commit = legacy ? await gitHead(legacy.projectPath) : await gitHead(gitRoot)
+      if (commit) {
+        await execute('git', ['-C', gitRoot, 'cat-file', '-e', `${commit}^{commit}`], { timeout: 10_000 })
+        await execute('git', ['-C', gitRoot, 'worktree', 'add', '--quiet', '--no-checkout', '--detach', repositoryPath, commit], { timeout: 120_000 })
+        worktree = { source: gitRoot, target: repositoryPath }
+        const gitFile = await readFile(path.join(repositoryPath, '.git'), 'utf8')
+        await rm(path.join(repositoryPath, '.git'), { force: true })
+        cloneMethod = await copyWorkingTree(gitRoot, repositoryPath, layout, root)
+        await rm(path.join(repositoryPath, '.git'), { recursive: true, force: true })
+        await writeFile(path.join(repositoryPath, '.git'), gitFile, 'utf8')
+        await execute('git', ['-C', repositoryPath, 'read-tree', commit], { timeout: 30_000 })
+        if (legacy) {
+          const legacyGitRoot = path.resolve(legacy.projectPath, path.relative(resolvedSource, gitRoot))
+          await overlayLegacyWorkspace(legacyGitRoot, repositoryPath, layout)
+        }
+      } else {
+        if (legacy) throw new Error('旧导入副本没有可用的 Git 提交，已保留原副本。')
+        await cloneGitWorktree(gitRoot, repositoryPath)
+        await removeOrigin(repositoryPath)
+        const gitMetadata = path.join(repositoryPath, '.git')
+        const preservedMetadata = path.join(temporary, '.git-metadata')
+        await rename(gitMetadata, preservedMetadata)
+        cloneMethod = await copyWorkingTree(gitRoot, repositoryPath, layout, root)
+        await rm(gitMetadata, { recursive: true, force: true })
+        await rename(preservedMetadata, gitMetadata)
+      }
     } else {
-      await mkdir(projectPath, { recursive: true })
-    }
-    if (sourceAvailable) {
-      await cp(copyRoot, mode === 'git' ? path.join(temporary, 'repository') : projectPath, {
-        recursive: true,
-        force: true,
-        dereference: true,
-        filter: (source) => !isExcluded(copyRoot, source) && !isInside(root, source),
-      })
+      if (sourceAvailable) cloneMethod = await copyWorkingTree(resolvedSource, projectPath, layout, root)
+      else await mkdir(projectPath, { recursive: true })
+      if (legacy) await overlayLegacyWorkspace(legacy.projectPath, projectPath, layout)
     }
     const marker: WorkspaceMarker = {
-      version: 1,
+      version: 2,
       sourcePath: resolvedSource,
       sourceAvailable,
       importedAt: new Date().toISOString(),
       mode,
       projectPath: path.relative(temporary, projectPath),
+      layout,
+      cloneMethod,
     }
     await writeFile(path.join(temporary, 'import.json'), `${JSON.stringify(marker, null, 2)}\n`, 'utf8')
+    if (legacy) {
+      legacyBackup = path.join(destinationRoot, `.${id}-legacy-${crypto.randomUUID()}`)
+      await rename(container, legacyBackup)
+    }
     await rename(temporary, container)
+    completedContainer = true
+    if (worktree) {
+      const repairedPath = path.join(container, 'repository')
+      await execute('git', ['-C', worktree.source, 'worktree', 'repair', repairedPath], { timeout: 30_000 })
+      worktree.target = repairedPath
+    }
+    if (legacyBackup) await rm(legacyBackup, { recursive: true, force: true })
     return { path: path.join(container, marker.projectPath), sourcePath: resolvedSource, sourceAvailable }
   } catch (error) {
+    if (worktree) {
+      await execute('git', ['-C', worktree.source, 'worktree', 'remove', '--force', worktree.target], { timeout: 30_000 }).catch(() => undefined)
+    }
     await rm(temporary, { recursive: true, force: true })
+    if (completedContainer) await rm(container, { recursive: true, force: true })
+    if (legacyBackup && await pathExists(legacyBackup)) await rename(legacyBackup, container)
     const completed = await readMarker(markerPath)
     if (completed?.sourcePath === resolvedSource) {
       const projectPath = path.resolve(container, completed.projectPath || 'project')
@@ -142,11 +212,54 @@ async function copyCodexWorkspaceUnlocked(sourcePath: string): Promise<CodexWork
   }
 }
 
+async function overlayLegacyWorkspace(source: string, target: string, layout: 'worktree' | 'full'): Promise<void> {
+  const args = ['-aL', '--checksum', '--delete', '--exclude=.git']
+  if (layout === 'worktree') {
+    for (const name of EXCLUDED_DIRECTORIES) args.push(`--exclude=${name}`)
+    for (const name of EXCLUDED_RESULT_PATHS) args.push(`--exclude=${name}`)
+  }
+  args.push(`${source}${path.sep}`, `${target}${path.sep}`)
+  await execute('rsync', args, { timeout: 600_000, maxBuffer: 16 * 1024 * 1024 })
+}
+
+async function copyWorkingTree(source: string, target: string, layout: 'worktree' | 'full', astraRoot: string): Promise<'apfs' | 'copy'> {
+  await mkdir(target, { recursive: true })
+  try {
+    await execute('cp', ['-cRL', `${source}${path.sep}.`, target], { timeout: 120_000 })
+    if (layout === 'worktree') await pruneExcluded(target)
+    return 'apfs'
+  } catch {
+    for (const entry of await readdir(target)) {
+      await rm(path.join(target, entry), { recursive: true, force: true })
+    }
+    await cp(source, target, {
+      recursive: true,
+      force: true,
+      dereference: true,
+      filter: (entry) => (layout === 'full' || !isExcluded(source, entry)) && !isInside(astraRoot, entry),
+    })
+    return 'copy'
+  }
+}
+
+async function pruneExcluded(root: string, directory = root): Promise<void> {
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const entryPath = path.join(directory, entry.name)
+    if (isExcluded(root, entryPath)) {
+      await rm(entryPath, { recursive: true, force: true })
+      continue
+    }
+    if (entry.isDirectory() && !entry.isSymbolicLink()) await pruneExcluded(root, entryPath)
+  }
+}
+
 function isExcluded(root: string, source: string): boolean {
   const relative = path.relative(root, source)
   if (!relative) return false
   const segments = relative.split(path.sep)
   if (segments.includes('.git') || segments.some((segment) => EXCLUDED_DIRECTORIES.has(segment))) return true
+  const normalized = segments.join('/')
+  if (EXCLUDED_RESULT_PATHS.some((excluded) => normalized === excluded || normalized.startsWith(`${excluded}/`))) return true
   try {
     const entry = lstatSync(source)
     return !entry.isFile() && !entry.isDirectory() && !entry.isSymbolicLink()
@@ -164,10 +277,14 @@ async function gitWorktreeRoot(source: string): Promise<string | null> {
   }
 }
 
-async function cloneGitWorktree(source: string, target: string): Promise<void> {
-  const commit = await execute('git', ['-C', source, 'rev-parse', '--verify', 'HEAD'], { timeout: 10_000 })
+async function gitHead(source: string): Promise<string> {
+  return execute('git', ['-C', source, 'rev-parse', '--verify', 'HEAD'], { timeout: 10_000 })
     .then(({ stdout }) => stdout.trim())
     .catch(() => '')
+}
+
+async function cloneGitWorktree(source: string, target: string): Promise<void> {
+  const commit = await gitHead(source)
   if (!commit) {
     await execute('git', ['clone', '--quiet', '--no-hardlinks', source, target], { timeout: 120_000 })
     return
@@ -200,7 +317,7 @@ async function canonicalPath(filePath: string): Promise<string> {
 async function readMarker(filePath: string): Promise<WorkspaceMarker | null> {
   try {
     const marker = JSON.parse(await readFile(filePath, 'utf8')) as WorkspaceMarker
-    return marker.version === 1 && typeof marker.sourcePath === 'string' ? marker : null
+    return (marker.version === 1 || marker.version === 2) && typeof marker.sourcePath === 'string' ? marker : null
   } catch {
     return null
   }
