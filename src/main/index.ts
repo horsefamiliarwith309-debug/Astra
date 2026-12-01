@@ -3223,7 +3223,6 @@ async function createWorkspace(name: string): Promise<Workspace> {
   const root = path.join(app.getPath('userData'), 'workspaces')
   const data = await store.load()
   const definition = DESKTOP_WORKSPACES.find((item) => item.name === normalized || item.directory === normalized)
-  if (data.restrictWorkspaces && !definition) throw new Error('此工作区不在 Astra Desktop 的保留列表中。')
   const resolved = path.resolve(root, definition?.directory || normalized)
   if (path.dirname(resolved) !== root) throw new Error('工作区路径无效。')
   const existing = data.workspaces.find((item) => item.path === resolved)

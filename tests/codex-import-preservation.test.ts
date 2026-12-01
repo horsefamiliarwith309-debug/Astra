@@ -56,7 +56,7 @@ describe('Codex import preservation', () => {
     expect(data.conversations.map((conversation) => conversation.id)).toEqual(['codex:old-import'])
   })
 
-  it('defaults to restricted import and removes archived or disallowed workspaces', async () => {
+  it('imports machine-specific active workspaces while removing archived workspaces', async () => {
     const allowed = path.join(root, 'matirxflow')
     const disallowed = path.join(root, 'test1127')
     const archivedOnly = path.join(root, 'sci')
@@ -86,12 +86,15 @@ describe('Codex import preservation', () => {
 
     const result = await importCodexSnapshot(data, async () => {})
 
-    expect(result.imported).toBe(1)
-    expect(data.conversations.map((conversation) => conversation.id)).toEqual(['codex:allowed-1'])
-    expect(data.workspaces).toHaveLength(1)
+    expect(result.imported).toBe(2)
+    expect(data.conversations.map((conversation) => conversation.id)).toEqual(expect.arrayContaining(['codex:allowed-1', 'codex:blocked-1', 'codex:blocked-old']))
+    expect(data.conversations.map((conversation) => conversation.id)).not.toContain('codex:archived-old')
+    expect(data.workspaces).toHaveLength(2)
     expect(data.workspaces[0]).toMatchObject({ name: 'matirxflow', managed: true, codexSourcePath: await realpath(allowed) })
     expect(isCodexWorkspacePath(data.workspaces[0].path)).toBe(true)
-    expect(data.settings.activeWorkspaceId).toBe(data.workspaces[0].id)
+    expect(data.workspaces[1]).toMatchObject({ name: 'test1127', managed: true })
+    expect(await realpath(data.workspaces[1].codexSourcePath!)).toBe(await realpath(disallowed))
+    expect(data.settings.activeWorkspaceId).toBe('blocked')
   })
 
   it('merges an existing native workspace into the private Codex copy during restricted import', async () => {

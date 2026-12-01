@@ -19,7 +19,7 @@ function conversation(id: string, workspaceId: string): Conversation {
 }
 
 describe('workspace policy', () => {
-  it('keeps only the seven named workspaces in display order', () => {
+  it('keeps machine-specific workspaces with preferred names first and arbitrary projects last', () => {
     const workspaces = [
       workspace('unused', 'unused'),
       workspace('ata', 'A to A'),
@@ -42,24 +42,25 @@ describe('workspace policy', () => {
       },
     })
 
-    expect(result.workspaces.map((item) => item.name)).toEqual(DESKTOP_WORKSPACES.map((item) => item.name))
+    expect(result.workspaces.map((item) => item.name)).toEqual([...DESKTOP_WORKSPACES.map((item) => item.name), 'unused'])
     expect(result.workspaces.find((item) => item.id === 'mywork')?.name).toBe('myyyywork')
-    expect(result.conversations).toHaveLength(7)
-    expect(result.archivedWorkspaces.map((item) => item.id)).toEqual(['unused'])
-    expect(result.archivedConversations.map((item) => item.id)).toEqual(['conversation-unused'])
-    expect(result.settings.activeWorkspaceId).toBe('matrix')
-    expect(result.settings.activeConversationId).toBeNull()
+    expect(result.conversations).toHaveLength(8)
+    expect(result.archivedWorkspaces).toEqual([])
+    expect(result.archivedConversations).toEqual([])
+    expect(result.settings.activeWorkspaceId).toBe('unused')
+    expect(result.settings.activeConversationId).toBe('conversation-unused')
   })
 
-  it('matches workspace directories without allowing unrelated paths', () => {
+  it('allows project directories from any machine while rejecting the filesystem root', () => {
     expect(isAllowedWorkspacePath('/Users/test/Documents/ChatGPT/mywork')).toBe(true)
-    expect(isAllowedWorkspacePath('/Users/test/Documents/ChatGPT/myyywork-backup')).toBe(false)
-    expect(isAllowedWorkspacePath('/Users/test/Documents/ChatGPT/other')).toBe(false)
+    expect(isAllowedWorkspacePath('/Users/test/Documents/ChatGPT/myyywork-backup')).toBe(true)
+    expect(isAllowedWorkspacePath('/Users/test/Documents/ChatGPT/other')).toBe(true)
+    expect(isAllowedWorkspacePath('/')).toBe(false)
   })
 
   it('derives portable names for arbitrary project directories', () => {
     expect(workspaceDefinition('/Volumes/Projects/my-agent-app')).toEqual({ name: 'my-agent-app', directory: 'my-agent-app' })
-    expect(isAllowedWorkspacePath('/Volumes/Projects/my-agent-app')).toBe(false)
+    expect(isAllowedWorkspacePath('/Volumes/Projects/my-agent-app')).toBe(true)
   })
 
   it('preserves a valid active workspace and conversation', () => {
@@ -79,7 +80,7 @@ describe('workspace policy', () => {
     expect(result.settings).toEqual(settings)
   })
 
-  it('removes workspaces outside the seven-project allowlist, including unmarked managed entries', () => {
+  it('keeps dynamically discovered managed workspaces instead of applying a machine-specific allowlist', () => {
     const managed = { ...workspace('managed', 'my-miniprogram'), managed: true }
     const snapshot = { ...workspace('snapshot', 'test1127（Codex 快照）'), managed: true, codexSourcePath: '/Projects/test1127' }
     const result = applyWorkspacePolicy({
@@ -89,10 +90,10 @@ describe('workspace policy', () => {
         model: 'test', permissionMode: 'prompt', activeWorkspaceId: 'snapshot', activeConversationId: 'conversation-snapshot',
       },
     })
-    expect(result.workspaces.map((item) => item.name)).toEqual(['matirxflow'])
-    expect(result.archivedWorkspaces.map((item) => item.id)).toEqual(['managed', 'snapshot'])
-    expect(result.archivedConversations.map((item) => item.id)).toEqual(['conversation-managed', 'conversation-snapshot'])
-    expect(result.settings.activeWorkspaceId).toBe('matrix')
+    expect(result.workspaces.map((item) => item.name)).toEqual(['matirxflow', 'my-miniprogram', 'test1127'])
+    expect(result.archivedWorkspaces).toEqual([])
+    expect(result.archivedConversations).toEqual([])
+    expect(result.settings.activeWorkspaceId).toBe('snapshot')
   })
 
   it('prefers the private Codex copy and merges a duplicate native workspace into it', () => {

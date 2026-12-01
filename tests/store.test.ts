@@ -45,7 +45,7 @@ describe('DesktopStore conversation metadata', () => {
     expect((await store.load()).settings.notificationDoNotDisturb).toBe(false)
   })
 
-  it('defaults a missing legacy restriction flag to enabled and archives extra workspaces', async () => {
+  it('defaults the legacy restriction flag while preserving machine-specific workspaces', async () => {
     const allowed = path.join(root, 'matirxflow')
     const other = path.join(root, 'other-project')
     await writeFile(path.join(root, 'workspace.json'), JSON.stringify({
@@ -63,14 +63,9 @@ describe('DesktopStore conversation metadata', () => {
     const store = new DesktopStore()
     const data = await store.load()
     expect(data.restrictWorkspaces).toBe(true)
-    expect(data.workspaces.map((workspace) => workspace.id)).toEqual(['allowed'])
-    expect(data.conversations.map((conversation) => conversation.id)).toEqual(['allowed-chat'])
-    expect(data.settings.activeWorkspaceId).toBe('allowed')
-    const archived = JSON.parse(await readFile(path.join(root, 'workspace-archive.json'), 'utf8'))
-    expect(archived.workspaces.map((workspace: { id: string }) => workspace.id)).toEqual(['other'])
-    const persisted = JSON.parse(await readFile(path.join(root, 'workspace.json'), 'utf8'))
-    expect(persisted.restrictWorkspaces).toBe(true)
-    expect(persisted.workspaces.map((workspace: { id: string }) => workspace.id)).toEqual(['allowed'])
+    expect(data.workspaces.map((workspace) => workspace.id)).toEqual(['allowed', 'other'])
+    expect(data.conversations.map((conversation) => conversation.id)).toEqual(['allowed-chat', 'other-chat'])
+    expect(data.settings.activeWorkspaceId).toBe('other')
   })
 
   it('re-enables the workspace policy for legacy Codex imports even when the flag was false', async () => {
@@ -125,7 +120,7 @@ describe('DesktopStore conversation metadata', () => {
     expect(data.scheduledRuns[0].workspaceId).toBe('copy')
   })
 
-  it('still applies an explicitly enabled legacy workspace restriction', async () => {
+  it('keeps dynamically discovered workspaces when the legacy policy is enabled', async () => {
     const allowed = path.join(root, 'matirxflow')
     const other = path.join(root, 'other-project')
     await writeFile(path.join(root, 'workspace.json'), JSON.stringify({
@@ -143,10 +138,9 @@ describe('DesktopStore conversation metadata', () => {
     const store = new DesktopStore()
     const data = await store.load()
     expect(data.restrictWorkspaces).toBe(true)
-    expect(data.workspaces.map((workspace) => workspace.id)).toEqual(['allowed'])
-    expect(data.conversations).toEqual([])
-    const archived = JSON.parse(await readFile(path.join(root, 'workspace-archive.json'), 'utf8'))
-    expect(archived.workspaces.map((workspace: { id: string }) => workspace.id)).toEqual(['other'])
+    expect(data.workspaces.map((workspace) => workspace.id)).toEqual(['allowed', 'other'])
+    expect(data.conversations.map((conversation) => conversation.id)).toEqual(['other-chat'])
+    expect(data.settings.activeWorkspaceId).toBe('other')
   })
 
   it('persists appearance preferences across restarts', async () => {
