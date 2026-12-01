@@ -3411,7 +3411,7 @@ if (!singleInstanceLock) {
       version = versionResult
       const data = await store.load()
       for (const workspace of data.workspaces) {
-        if (!workspace.codexSourcePath || !isCodexWorkspacePath(workspace.path)) continue
+        if (workspace.available === false || !workspace.codexSourcePath || !isCodexWorkspacePath(workspace.path)) continue
         await importCodexWorkspaceSkills(workspace.codexSourcePath, workspace.path, codexImportRoot()).catch(() => undefined)
       }
       if (models.length > 0 && !models.some((model) => model.name === data.settings.model)) {
