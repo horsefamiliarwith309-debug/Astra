@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import type { Conversation } from '@shared/types'
+import type { CodexImportProgress, Conversation } from '@shared/types'
 
 const state = vi.hoisted(() => ({ userData: '' }))
 vi.mock('electron', () => ({
@@ -260,6 +260,30 @@ describe('Codex import preservation', () => {
     expect(workspaceResult.workspaces).toBe(1)
     expect(workspaceOnly.conversations).toEqual([])
     expect(workspaceOnly.workspaces).toHaveLength(1)
+  })
+
+  it('reports real conversation, resource, and save progress', async () => {
+    const source = path.join(root, 'progress-project')
+    await mkdir(source, { recursive: true })
+    const database = new DatabaseSync(path.join(codexHome, 'state_5.sqlite'))
+    const insert = database.prepare('insert into threads (id, title, cwd, model, created_at, updated_at, rollout_path, first_user_message, preview, archived) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    insert.run('progress-1', '第一条', source, 'test', Date.now(), Date.now(), '', '第一条', '', 0)
+    insert.run('progress-2', '第二条', source, 'test', Date.now(), Date.now(), '', '第二条', '', 0)
+    database.close()
+    const data = { workspaces: [], conversations: [] as Conversation[], codexImport: null, restrictWorkspaces: false, deletedConversationIds: [] as string[] }
+    const events: CodexImportProgress[] = []
+
+    await importCodexSnapshot(data, async () => {}, {
+      resources: { automations: false, memories: false, skills: false, mcpServers: false, plugins: false },
+    }, (event) => events.push(event))
+
+    expect(events[0]).toMatchObject({ phase: 'preparing', current: 0 })
+    expect(events[0].total).toBeUndefined()
+    const conversationEvents = events.filter((event) => event.phase === 'conversations')
+    expect(conversationEvents.at(-1)).toMatchObject({ current: 2, total: 4, phaseCurrent: 2, phaseTotal: 2 })
+    expect(events.find((event) => event.phase === 'resources' && event.phaseCurrent === 1)).toMatchObject({ current: 3, total: 4 })
+    expect(events.at(-1)).toMatchObject({ phase: 'saving', current: 4, total: 4, phaseCurrent: 1, phaseTotal: 1 })
+    expect(events.map((event) => event.current)).toEqual([...events.map((event) => event.current)].sort((a, b) => a - b))
   })
 
   it('reconciles orphan snapshots even when prior import metadata exists', async () => {

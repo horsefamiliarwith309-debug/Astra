@@ -75,6 +75,7 @@ import type {
   CollaborationServiceStatus,
   ChatMessage,
   CodexImportOptions,
+  CodexImportProgress,
   CodexImportResult,
   CapabilityCenterSnapshot,
   Conversation,
@@ -1309,7 +1310,13 @@ async function importHistory(sourcePaths: string[]): Promise<{ imported: number;
 
 async function importCodex(options: CodexImportOptions = {}): Promise<CodexImportResult> {
   const data = await store.load()
-  const result = await importCodexSnapshot(data, () => store.save(), options)
+  let latestProgress: CodexImportProgress = { phase: 'preparing', current: 0, startedAt: new Date().toISOString() }
+  const reportProgress = (progress: CodexImportProgress) => {
+    latestProgress = progress
+    if (window && !window.isDestroyed()) window.webContents.send('astra:codexImportProgress', progress)
+  }
+  const result = await importCodexSnapshot(data, () => store.save(), options, reportProgress)
+  reportProgress({ ...latestProgress, phase: 'finalizing' })
   if (options.resources?.memories !== false) {
     try {
       const imported = JSON.parse(await readFile(path.join(codexImportRoot(), 'memories.json'), 'utf8')) as {
@@ -1338,6 +1345,13 @@ async function importCodex(options: CodexImportOptions = {}): Promise<CodexImpor
     }
   }
   await broadcast()
+  reportProgress({
+    ...latestProgress,
+    phase: 'completed',
+    current: latestProgress.total ?? latestProgress.current,
+    phaseCurrent: latestProgress.total ?? latestProgress.current,
+    phaseTotal: latestProgress.total,
+  })
   return result
 }
 
@@ -3166,6 +3180,7 @@ function registerIpc(): void {
     onAutomationState: (listener) => subscribe('astra:automationState', listener),
     onVoiceState: (listener) => subscribe('astra:voiceState', listener),
     onUpdateState: (listener) => subscribe('astra:updateState', listener),
+    onCodexImportProgress: (listener) => subscribe('astra:codexImportProgress', listener),
   }
   for (const [key, value] of Object.entries(api)) {
     if (key.startsWith('on') || key === 'browser') continue
