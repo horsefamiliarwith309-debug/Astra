@@ -74,6 +74,7 @@ import type {
   CollaborationTask,
   CollaborationServiceStatus,
   ChatMessage,
+  CodexImportOptions,
   CodexImportResult,
   CapabilityCenterSnapshot,
   Conversation,
@@ -1306,7 +1307,7 @@ async function importHistory(sourcePaths: string[]): Promise<{ imported: number;
   return { imported, updated }
 }
 
-async function importCodex(options: { includeArchived?: boolean } = {}): Promise<CodexImportResult> {
+async function importCodex(options: CodexImportOptions = {}): Promise<CodexImportResult> {
   const data = await store.load()
   const result = await importCodexSnapshot(data, () => store.save(), options)
   try {

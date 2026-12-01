@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -35,7 +36,7 @@ describe('copyCodexWorkspace', () => {
     await rm(root, { recursive: true, force: true })
   })
 
-  it('copies project files and Git history into an independent Astra directory', async () => {
+  it('copies project files into an independent Git worktree', async () => {
     await writeFile(path.join(source, 'index.ts'), 'export const value = 1\n')
     await writeFile(path.join(source, '.gitignore'), 'node_modules\n')
     await writeFile(path.join(source, '.env.example'), 'EXAMPLE=value\n')
@@ -58,15 +59,115 @@ describe('copyCodexWorkspace', () => {
     expect(await readFile(path.join(copy.path, '.env.example'), 'utf8')).toBe('EXAMPLE=value\n')
     expect(await readFile(path.join(copy.path, '.codex', 'config.toml'), 'utf8')).toBe('model = "test"\n')
     expect((await readdir(path.join(copy.path))).includes('node_modules')).toBe(false)
-    expect((await lstat(path.join(copy.path, '.git'))).isDirectory()).toBe(true)
+    expect((await lstat(path.join(copy.path, '.git'))).isFile()).toBe(true)
     expect((await execute('git', ['-C', copy.path, 'log', '--oneline'])).stdout).toContain('Initial')
     expect((await execute('git', ['-C', copy.path, 'remote', '-v'])).stdout.trim()).toBe('')
+    expect((await execute('git', ['-C', source, 'worktree', 'list', '--porcelain'])).stdout).toContain(copy.path)
 
     await writeFile(path.join(copy.path, 'index.ts'), 'export const value = 2\n')
     expect(await readFile(path.join(source, 'index.ts'), 'utf8')).toBe('export const value = 1\n')
+    await writeFile(path.join(source, 'index.ts'), 'export const value = 3\n')
+    expect(await readFile(path.join(copy.path, 'index.ts'), 'utf8')).toBe('export const value = 2\n')
     const reused = await copyCodexWorkspace(source)
     expect(reused.path).toBe(copy.path)
     expect(await readFile(path.join(reused.path, 'index.ts'), 'utf8')).toBe('export const value = 2\n')
+  })
+
+  it('preserves working tree changes and untracked files while pruning generated results', async () => {
+    await mkdir(path.join(source, 'docs'), { recursive: true })
+    await writeFile(path.join(source, 'tracked.txt'), 'committed\n')
+    await execute('git', ['init', '--quiet', source])
+    await execute('git', ['-C', source, 'config', 'user.name', 'Test'])
+    await execute('git', ['-C', source, 'config', 'user.email', 'test@example.invalid'])
+    await execute('git', ['-C', source, 'add', 'tracked.txt'])
+    await execute('git', ['-C', source, 'commit', '--quiet', '-m', 'Initial'])
+    await writeFile(path.join(source, 'tracked.txt'), 'working tree change\n')
+    await writeFile(path.join(source, 'docs', 'untracked.md'), 'keep this result\n')
+    for (const [relative, content] of [
+      ['.runtime/run.db', 'runtime'],
+      ['qa-results/result.json', '{}'],
+      ['moi-automation-migration/evidence/run.json', '{}'],
+      ['node_modules/package/index.js', 'generated'],
+    ] as const) {
+      const filePath = path.join(source, relative)
+      await mkdir(path.dirname(filePath), { recursive: true })
+      await writeFile(filePath, content)
+    }
+
+    const copy = await copyCodexWorkspace(source)
+    expect(await readFile(path.join(copy.path, 'tracked.txt'), 'utf8')).toBe('working tree change\n')
+    expect(await readFile(path.join(copy.path, 'docs', 'untracked.md'), 'utf8')).toBe('keep this result\n')
+    for (const relative of ['.runtime', 'qa-results', 'moi-automation-migration/evidence', 'node_modules']) {
+      await expect(lstat(path.join(copy.path, relative))).rejects.toThrow()
+    }
+    expect((await execute('git', ['-C', source, 'diff', '--cached', '--quiet'])).stdout).toBe('')
+    const marker = JSON.parse(await readFile(path.join(path.dirname(copy.path), 'import.json'), 'utf8'))
+    expect(marker).toMatchObject({ version: 2, layout: 'worktree', mode: 'git' })
+  })
+
+  it('upgrades a legacy full copy without losing its edits or following a newer source HEAD', async () => {
+    await writeFile(path.join(source, 'tracked.txt'), 'committed\n')
+    await execute('git', ['init', '--quiet', source])
+    await execute('git', ['-C', source, 'config', 'user.name', 'Test'])
+    await execute('git', ['-C', source, 'config', 'user.email', 'test@example.invalid'])
+    await execute('git', ['-C', source, 'add', '.'])
+    await execute('git', ['-C', source, 'commit', '--quiet', '-m', 'Initial'])
+    const initialHead = (await execute('git', ['-C', source, 'rev-parse', 'HEAD'])).stdout.trim()
+    const resolvedSource = await execute('realpath', [source]).then(({ stdout }) => stdout.trim())
+    const id = createHash('sha256').update(resolvedSource).digest('hex').slice(0, 20)
+    const container = path.join(codexWorkspaceRoot(), id)
+    const legacy = path.join(container, 'repository')
+    await mkdir(container, { recursive: true })
+    await execute('cp', ['-cR', source, legacy])
+    await writeFile(path.join(container, 'import.json'), `${JSON.stringify({
+      version: 1,
+      sourcePath: resolvedSource,
+      sourceAvailable: true,
+      importedAt: new Date().toISOString(),
+      mode: 'git',
+      projectPath: 'repository',
+    })}\n`)
+    await writeFile(path.join(legacy, 'tracked.txt'), 'Astra edit\n')
+    await writeFile(path.join(legacy, 'untracked.md'), 'keep Astra output\n')
+    await mkdir(path.join(legacy, '.runtime'), { recursive: true })
+    await writeFile(path.join(legacy, '.runtime', 'run.db'), 'regenerable')
+    await writeFile(path.join(source, 'tracked.txt'), 'source edit\n')
+    await writeFile(path.join(source, 'new-source-file.txt'), 'new source commit\n')
+    await execute('git', ['-C', source, 'add', '.'])
+    await execute('git', ['-C', source, 'commit', '--quiet', '-m', 'Second'])
+
+    const copy = await copyCodexWorkspace(source, { upgradeLegacy: true })
+    expect(copy.path).toBe(legacy)
+    expect(await readFile(path.join(copy.path, 'tracked.txt'), 'utf8')).toBe('Astra edit\n')
+    expect(await readFile(path.join(copy.path, 'untracked.md'), 'utf8')).toBe('keep Astra output\n')
+    await expect(lstat(path.join(copy.path, '.runtime'))).rejects.toThrow()
+    await expect(lstat(path.join(copy.path, 'new-source-file.txt'))).rejects.toThrow()
+    expect((await execute('git', ['-C', copy.path, 'rev-parse', 'HEAD'])).stdout.trim()).toBe(initialHead)
+    expect((await lstat(path.join(copy.path, '.git'))).isFile()).toBe(true)
+    expect(await readFile(path.join(source, 'new-source-file.txt'), 'utf8')).toBe('new source commit\n')
+    expect(await readdir(codexWorkspaceRoot())).toEqual([id])
+  })
+
+  it('keeps generated and ignored files in full-file mode', async () => {
+    await writeFile(path.join(source, 'tracked.txt'), 'committed\n')
+    await execute('git', ['init', '--quiet', source])
+    await execute('git', ['-C', source, 'config', 'user.name', 'Test'])
+    await execute('git', ['-C', source, 'config', 'user.email', 'test@example.invalid'])
+    await execute('git', ['-C', source, 'add', '.'])
+    await execute('git', ['-C', source, 'commit', '--quiet', '-m', 'Initial'])
+    for (const relative of ['.runtime/run.db', 'qa-results/result.json', 'node_modules/package/index.js']) {
+      const filePath = path.join(source, relative)
+      await mkdir(path.dirname(filePath), { recursive: true })
+      await writeFile(filePath, relative)
+    }
+
+    const copy = await copyCodexWorkspace(source, { workspaceMode: 'full' })
+    for (const relative of ['.runtime/run.db', 'qa-results/result.json', 'node_modules/package/index.js']) {
+      expect(await readFile(path.join(copy.path, relative), 'utf8')).toBe(relative)
+    }
+    expect((await lstat(path.join(copy.path, '.git'))).isFile()).toBe(true)
+    const marker = JSON.parse(await readFile(path.join(path.dirname(copy.path), 'import.json'), 'utf8'))
+    expect(marker).toMatchObject({ version: 2, layout: 'full', mode: 'git' })
   })
 
   it('copies initialized Git repositories that do not have a first commit', async () => {

@@ -6,10 +6,10 @@ import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { DatabaseSync } from 'node:sqlite'
 import TOML from '@iarna/toml'
-import type { ChatMessage, CodexDetection, CodexImportResult, CodexImportSummary, Conversation, DesktopSnapshot, Workspace } from '@shared/types'
+import type { ChatMessage, CodexDetection, CodexImportOptions, CodexImportResult, CodexImportSummary, Conversation, DesktopSnapshot, Workspace } from '@shared/types'
 import { parseCodexJournal } from './codex-journal'
 import { readCodexHistoryFingerprint, readCodexHistoryThread } from './codex-history'
-import { copyCodexWorkspace, isCodexWorkspacePath } from './codex-workspace'
+import { copyCodexWorkspace, isCodexWorkspacePath, upgradeLegacyCodexWorkspaces } from './codex-workspace'
 import { applyWorkspacePolicy, isAllowedWorkspacePath, workspaceDefinition } from './workspace-policy'
 import { activateImportedResources, importCodexWorkspaceSkills } from './imported-resources'
 
@@ -207,11 +207,15 @@ export async function detectCodexResources(restrictWorkspaces = true, includeArc
 export async function importCodexSnapshot(
   data: CodexImportData,
   save: () => Promise<void>,
-  options: { includeArchived?: boolean } = {},
+  options: CodexImportOptions = {},
 ): Promise<CodexImportResult> {
   const codexHome = path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'))
   const snapshotRoot = codexImportRoot()
   await mkdir(snapshotRoot, { recursive: true })
+  const legacyUpgrades = await upgradeLegacyCodexWorkspaces(options.workspaceMode)
+  for (const failure of legacyUpgrades.filter((entry) => !entry.upgraded && entry.reason)) {
+    console.warn('Codex legacy workspace upgrade skipped:', failure.sourcePath, failure.reason)
+  }
   const restrictWorkspaces = data.restrictWorkspaces !== false
   const deletedIds = new Set(data.deletedConversationIds || [])
   const threads = (await readCodexThreads(codexHome, options.includeArchived === true)).filter((thread) => (
@@ -303,7 +307,7 @@ export async function importCodexSnapshot(
       const id = `codex:${thread.id}`
       const existing = data.conversations.find((conversation) => conversation.id === id || conversation.sourcePath === snapshotPath)
       const previousWorkspace = existing ? data.workspaces.find((item) => item.id === existing.workspaceId) : undefined
-      const { workspace, sourceAvailable } = await ensureCodexWorkspace(data, thread.cwd)
+      const { workspace, sourceAvailable } = await ensureCodexWorkspace(data, thread.cwd, options.workspaceMode, true)
       importedWorkspaces.set(thread.cwd, { workspace, sourceAvailable })
       if (existing) {
         const continued = Boolean(existing.runtimeId || existing.astraSnapshotPath)
@@ -669,8 +673,8 @@ async function importResources(codexHome: string, snapshotRoot: string, workspac
   return counts
 }
 
-async function ensureCodexWorkspace(data: CodexImportData, sourcePath: string): Promise<{ workspace: Workspace; migrated: boolean; sourceAvailable: boolean }> {
-  const copy = await copyCodexWorkspace(sourcePath)
+async function ensureCodexWorkspace(data: CodexImportData, sourcePath: string, workspaceMode: CodexImportOptions['workspaceMode'] = 'worktree', upgradeLegacy = false): Promise<{ workspace: Workspace; migrated: boolean; sourceAvailable: boolean }> {
+  const copy = await copyCodexWorkspace(sourcePath, { workspaceMode, upgradeLegacy })
   await importCodexWorkspaceSkills(copy.sourcePath, copy.path, codexImportRoot()).catch(() => undefined)
   const importedWorkspace = data.workspaces.find((workspace) => workspace.codexSourcePath === copy.sourcePath || workspace.path === copy.path)
   if (importedWorkspace) {

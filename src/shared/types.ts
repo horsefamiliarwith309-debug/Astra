@@ -755,6 +755,7 @@ export interface CodexImportSummary {
 
 export interface CodexImportOptions {
   includeArchived?: boolean
+  workspaceMode?: 'worktree' | 'full'
 }
 
 export interface CodexImportResult extends CodexImportSummary {
