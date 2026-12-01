@@ -64,6 +64,7 @@ const api: DesktopApi = {
   listAstraHistory: () => ipcRenderer.invoke('astra:listAstraHistory'),
   importHistory: (sourcePaths) => ipcRenderer.invoke('astra:importHistory', sourcePaths),
   importCodex: (options) => ipcRenderer.invoke('astra:importCodex', options),
+  resetCodexImport: () => ipcRenderer.invoke('astra:resetCodexImport'),
   detectCodex: (options) => ipcRenderer.invoke('astra:detectCodex', options),
   openCodexImport: () => ipcRenderer.invoke('astra:openCodexImport'),
   selectConversation: (id) => ipcRenderer.invoke('astra:selectConversation', id),

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { activateImportedResources, ensureImportedResourcesActivated, importCodexWorkspaceSkills, readImportedResourceInventory } from '../src/main/imported-resources'
+import { activateImportedResources, ensureImportedResourcesActivated, importCodexWorkspaceSkills, readImportedResourceInventory, resetImportedCodexResources } from '../src/main/imported-resources'
 
 let root = ''
 let snapshotRoot = ''
@@ -129,6 +129,27 @@ describe('imported resource activation', () => {
     await mkdir(source, { recursive: true })
     await importCodexWorkspaceSkills(source, destination, snapshotRoot)
     await expect(readFile(path.join(destination, '.astra', 'codex-skills-import.json'), 'utf8')).rejects.toThrow()
+  })
+
+  it('removes only resources owned by the Codex importer', async () => {
+    await mkdir(path.join(stateRoot, 'skills', 'qa-skill'), { recursive: true })
+    await mkdir(path.join(stateRoot, 'skills', 'user-skill'), { recursive: true })
+    await writeJson(path.join(stateRoot, 'codex-imported-skills.json'), { version: 1, targets: { 'qa-skill': '/snapshot/skills/qa-skill' } })
+    await writeJson(path.join(stateRoot, 'codex-imported-mcp.json'), { version: 1, names: ['portable'] })
+    await writeJson(path.join(stateRoot, 'mcp.json'), {
+      mcpServers: {
+        portable: { url: 'http://127.0.0.1:9527/imported' },
+        personal: { url: 'http://127.0.0.1:9527/personal' },
+      },
+    })
+
+    await resetImportedCodexResources()
+    await expect(readFile(path.join(stateRoot, 'skills', 'qa-skill', 'SKILL.md'), 'utf8')).rejects.toThrow()
+    expect(JSON.parse(await readFile(path.join(stateRoot, 'mcp.json'), 'utf8'))).toEqual({
+      mcpServers: { personal: { url: 'http://127.0.0.1:9527/personal' } },
+    })
+    await expect(readFile(path.join(stateRoot, 'codex-imported-skills.json'), 'utf8')).rejects.toThrow()
+    await expect(readFile(path.join(stateRoot, 'codex-imported-mcp.json'), 'utf8')).rejects.toThrow()
   })
 
   it('activates an existing snapshot once during startup', async () => {

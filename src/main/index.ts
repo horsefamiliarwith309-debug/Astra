@@ -13,8 +13,8 @@ import { pauseRunningTurns } from './turn-shutdown'
 import { readAuth, readModels, refreshCredentials, runCli, startThreadWithAuthRecovery } from './cli'
 import { DesktopStore } from './store'
 import { findAstraJournal, isAstraJournalPath, listAstraJournals, readAstraJournal, resolveAstraJournalSelection } from './journal'
-import { codexImportRoot, detectCodexResources, importCodexSnapshot, isCodexImportConversationPath, migrateCodexWorkspacePaths, readCodexConversationSnapshot, recoverCodexImportMetadata } from './codex-import'
-import { ensureImportedResourcesActivated, importCodexWorkspaceSkills } from './imported-resources'
+import { codexImportRoot, detectCodexResources, importCodexSnapshot, isCodexImportConversationPath, migrateCodexWorkspacePaths, readCodexConversationSnapshot, recoverCodexImportMetadata, resetCodexImportFiles } from './codex-import'
+import { ensureImportedResourcesActivated, importCodexWorkspaceSkills, resetImportedCodexResources } from './imported-resources'
 import { isCodexWorkspacePath } from './codex-workspace'
 import { isAstraConversationPath, readAstraConversationSnapshot, saveAstraConversationSnapshot } from './astra-conversations'
 import { canRestartUnrestorableThread, codexContinuationPrompt, findEmptyConversation, normalizeEmptyConversations, sideTaskContinuationPrompt } from './conversation-context'
@@ -1341,12 +1341,57 @@ async function importCodex(options: CodexImportOptions = {}): Promise<CodexImpor
   return result
 }
 
+async function resetCodexImport(): Promise<{ removedWorkspaces: number; removedConversations: number; worktreeWarnings: string[] }> {
+  const data = await store.load()
+  const importedWorkspaceIds = new Set(data.workspaces
+    .filter((workspace) => workspace.codexSourcePath || isCodexWorkspacePath(workspace.path))
+    .map((workspace) => workspace.id))
+  const conversationIds = data.conversations
+    .filter((conversation) => conversation.source === 'codex' || importedWorkspaceIds.has(conversation.workspaceId))
+    .map((conversation) => conversation.id)
+  if (conversationIds.some((id) => activeTurns.has(id) || startingTurns.has(id))) {
+    throw new Error('请先停止 Codex 导入会话中的任务，再清除导入数据。')
+  }
+  if (conversationIds.length > 0) await deleteConversations(conversationIds)
+
+  const current = await store.load()
+  current.workspaces = current.workspaces.filter((workspace) => !importedWorkspaceIds.has(workspace.id))
+  for (const workspaceId of importedWorkspaceIds) workspaceMemories().clearMemories(workspaceId)
+  current.subagents = current.subagents.filter((conversation) => !importedWorkspaceIds.has(conversation.workspaceId))
+  current.collaborationTasks = current.collaborationTasks.filter((task) => !importedWorkspaceIds.has(task.workspaceId))
+  current.works = current.works.filter((work) => !importedWorkspaceIds.has(work.workspaceId))
+  current.scheduledTasks = current.scheduledTasks.filter((task) => !importedWorkspaceIds.has(task.workspaceId))
+  current.scheduledRuns = current.scheduledRuns.filter((run) => !importedWorkspaceIds.has(run.workspaceId))
+  current.codexImport = null
+  current.deletedConversationIds = []
+  if (current.workspaces.length === 0) {
+    const home = app.getPath('home')
+    current.workspaces = [{ id: crypto.randomUUID(), path: home, name: workspaceDefinition(home).name, available: true }]
+  }
+  if (importedWorkspaceIds.has(current.settings.activeWorkspaceId)) {
+    current.settings.activeWorkspaceId = current.workspaces[0].id
+    current.settings.activeConversationId = null
+  }
+  if (!current.workspaces.some((workspace) => workspace.id === current.settings.activeWorkspaceId)) {
+    current.settings.activeWorkspaceId = current.workspaces[0].id
+  }
+  if (current.settings.activeConversationId && !current.conversations.some((conversation) => conversation.id === current.settings.activeConversationId)) {
+    current.settings.activeConversationId = current.conversations.find((conversation) => conversation.workspaceId === current.settings.activeWorkspaceId && !conversation.archivedAt)?.id || null
+  }
+  const worktreeWarnings = await resetCodexImportFiles()
+  await resetImportedCodexResources()
+  codexRecoveryAttempted = false
+  await store.save()
+  await broadcast()
+  return { removedWorkspaces: importedWorkspaceIds.size, removedConversations: conversationIds.length, worktreeWarnings }
+}
+
 async function getWorkspaceBriefing(workspaceId?: string) {
   await hydrateConversations()
   const data = await store.load()
-  const workspace = workspaceId
+  const workspace = (workspaceId
     ? data.workspaces.find((item) => item.id === workspaceId)
-    : activeWorkspace()
+    : activeWorkspace()) || data.workspaces[0]
   if (!workspace) throw new Error('工作区不存在。')
   const [memories, project] = await Promise.all([
     Promise.resolve(workspaceMemories().listMemories(workspace.id)),
@@ -3006,6 +3051,7 @@ function registerIpc(): void {
     importHistory,
     listAstraHistory,
     importCodex: (options) => importCodex(options),
+    resetCodexImport,
     detectCodex: async (options) => detectCodexResources((await store.load()).restrictWorkspaces, options?.includeArchived),
     openCodexImport: async () => {
       await shell.openPath(codexImportRoot())

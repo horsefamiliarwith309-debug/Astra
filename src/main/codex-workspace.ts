@@ -50,6 +50,24 @@ export function isCodexWorkspacePath(workspacePath: string): boolean {
   return isInside(codexWorkspaceRoot(), path.resolve(workspacePath))
 }
 
+export async function removeAllCodexWorkspaces(): Promise<string[]> {
+  const root = codexWorkspaceRoot()
+  const failures: string[] = []
+  for (const entry of await readdir(root, { withFileTypes: true }).catch(() => [])) {
+    if (!entry.isDirectory()) continue
+    const container = path.join(root, entry.name)
+    const marker = await readMarker(path.join(container, 'import.json'))
+    const repository = path.join(container, 'repository')
+    if (!marker || marker.version !== 2 || marker.mode !== 'git' || marker.layout !== 'worktree') continue
+    if (!await pathExists(path.join(repository, '.git')) || !(await lstat(path.join(repository, '.git'))).isFile() || !await pathExists(marker.sourcePath)) continue
+    await execute('git', ['-C', marker.sourcePath, 'worktree', 'remove', '--force', repository], { timeout: 30_000 })
+      .catch((error) => { failures.push(`${repository}: ${error instanceof Error ? error.message : String(error)}`) })
+  }
+  await rm(root, { recursive: true, force: true })
+  await mkdir(root, { recursive: true })
+  return failures
+}
+
 const workspaceImports = new Map<string, Promise<CodexWorkspaceCopy>>()
 
 export async function upgradeLegacyCodexWorkspaces(options: { sourcePaths?: string[] } = {}) {

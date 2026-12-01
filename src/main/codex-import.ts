@@ -9,7 +9,7 @@ import TOML from '@iarna/toml'
 import type { ChatMessage, CodexDetection, CodexImportOptions, CodexImportResult, CodexImportSummary, Conversation, DesktopSnapshot, Workspace } from '@shared/types'
 import { parseCodexJournal } from './codex-journal'
 import { readCodexHistoryFingerprint, readCodexHistoryThread } from './codex-history'
-import { copyCodexWorkspace, isCodexWorkspacePath, upgradeLegacyCodexWorkspaces } from './codex-workspace'
+import { copyCodexWorkspace, isCodexWorkspacePath, removeAllCodexWorkspaces, upgradeLegacyCodexWorkspaces } from './codex-workspace'
 import { applyWorkspacePolicy, isAllowedWorkspacePath, workspaceDefinition } from './workspace-policy'
 import { activateImportedResources, importCodexWorkspaceSkills } from './imported-resources'
 
@@ -79,6 +79,30 @@ type CodexImportData = {
 
 export function codexImportRoot(): string {
   return path.join(app.getPath('userData'), 'imports', 'codex')
+}
+
+export async function resetCodexImportFiles(): Promise<string[]> {
+  const failures = await removeAllCodexWorkspaces()
+  await rm(codexImportRoot(), { recursive: true, force: true })
+  await mkdir(codexImportRoot(), { recursive: true })
+  const userData = app.getPath('userData')
+  for (const entry of await readdir(userData, { withFileTypes: true }).catch(() => [])) {
+    if (!entry.isFile() || !/^workspace-archive(?:-\d+)?\.json$/.test(entry.name)) continue
+    const filePath = path.join(userData, entry.name)
+    try {
+      const archived = JSON.parse(await readFile(filePath, 'utf8')) as { workspaces?: Workspace[]; conversations?: Conversation[] }
+      const importedWorkspaceIds = new Set((archived.workspaces || [])
+        .filter((workspace) => workspace.codexSourcePath || isCodexWorkspacePath(workspace.path))
+        .map((workspace) => workspace.id))
+      const workspaces = (archived.workspaces || []).filter((workspace) => !importedWorkspaceIds.has(workspace.id))
+      const conversations = (archived.conversations || []).filter((conversation) => conversation.source !== 'codex' && !importedWorkspaceIds.has(conversation.workspaceId))
+      if (workspaces.length === 0 && conversations.length === 0) await rm(filePath, { force: true })
+      else await writeJson(filePath, { ...archived, workspaces, conversations })
+    } catch {
+      // An unrelated or older archive must not be removed when its ownership is unclear.
+    }
+  }
+  return failures
 }
 
 export function isCodexImportConversationPath(filePath: string): boolean {
