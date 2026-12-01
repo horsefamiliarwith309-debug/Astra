@@ -123,6 +123,7 @@ const api: DesktopApi = {
   onAutomationState: (listener) => subscribe('astra:automationState', listener),
   onVoiceState: (listener) => subscribe('astra:voiceState', listener),
   onUpdateState: (listener) => subscribe('astra:updateState', listener),
+  onCodexImportProgress: (listener) => subscribe('astra:codexImportProgress', listener),
 }
 
 function subscribe<T>(channel: string, listener: (value: T) => void): () => void {

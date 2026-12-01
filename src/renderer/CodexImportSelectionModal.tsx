@@ -15,9 +15,10 @@ const resourceLabels: Array<{ key: ResourceKey; label: string; count: (detection
   { key: 'plugins', label: '插件', count: (detection) => detection.plugins },
 ]
 
-export function CodexImportSelectionModal({ open, detection, onCancel, onConfirm }: {
+export function CodexImportSelectionModal({ open, detection, initialSelection, onCancel, onConfirm }: {
   open: boolean
   detection: CodexDetection
+  initialSelection: CodexImportSelection | null
   onCancel: () => void
   onConfirm: (selection: CodexImportSelection) => void
 }) {
@@ -30,12 +31,15 @@ export function CodexImportSelectionModal({ open, detection, onCancel, onConfirm
 
   useEffect(() => {
     if (!open) return
-    setIncludeConversations(true)
-    setIncludeWorkspaces(true)
-    setResources(Object.fromEntries(resourceLabels.map(({ key }) => [key, true])))
-    setSelectedWorkspaces(workspaceItems.map((workspace) => workspace.path))
+    setIncludeConversations(initialSelection?.includeConversations !== false)
+    setIncludeWorkspaces(initialSelection?.includeWorkspaces !== false)
+    setResources({
+      ...Object.fromEntries(resourceLabels.map(({ key }) => [key, true])),
+      ...initialSelection?.resources,
+    })
+    setSelectedWorkspaces(initialSelection?.selectedWorkspaces ?? workspaceItems.map((workspace) => workspace.path))
     setQuery('')
-  }, [open, detection])
+  }, [open, detection, initialSelection])
 
   const filteredWorkspaces = useMemo(() => {
     const normalized = query.trim().toLocaleLowerCase()
@@ -52,7 +56,7 @@ export function CodexImportSelectionModal({ open, detection, onCancel, onConfirm
       title="选择 Codex 导入内容"
       open={open}
       width={680}
-      okText="使用选择"
+      okText={hasWorkspaceSelection ? `确认选择（${selected.size}）` : '确认选择'}
       cancelText="取消"
       okButtonProps={{ disabled: !valid }}
       onCancel={onCancel}
@@ -90,7 +94,7 @@ export function CodexImportSelectionModal({ open, detection, onCancel, onConfirm
       <section className="codex-selection-workspaces">
         <div className="codex-selection-workspace-heading">
           <strong>选择工作区</strong>
-          <span>已选 {selected.size} / {workspaceItems.length}</span>
+          <span aria-live="polite">已选 {selected.size} 个 · 共 {workspaceItems.length} 个</span>
         </div>
         <div className="codex-selection-workspace-tools">
           <Input.Search

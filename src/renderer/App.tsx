@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode, type TouchEvent, type WheelEvent } from 'react'
-import { App as AntApp, Alert, Button, Checkbox, ConfigProvider, Drawer, Dropdown, Empty, Input, Listy, Modal, Select, Skeleton, Tooltip, type MenuProps } from 'antd'
+import { App as AntApp, Alert, Button, Checkbox, ConfigProvider, Drawer, Dropdown, Empty, Input, Listy, Modal, Progress, Select, Skeleton, Tooltip, type MenuProps } from 'antd'
 import {
   ArrowDownOutlined,
   ArrowUpOutlined,
@@ -61,7 +61,7 @@ import {
 import zhCN from 'antd/locale/zh_CN'
 import { MAX_FILE_ATTACHMENTS } from '@shared/constants'
 import { classifyFile, FILE_ACCEPT, formatFileSize, maxBytesForFile } from '@shared/files'
-import type { AutomationState, ChatMessage, CodexDetection, CodexImportOptions, Conversation, ConversationMetadataPatch, DesktopApi, DesktopSnapshot, DocumentPreview, ExternalCapabilities, FileAttachmentInput, McpTestResult, NotificationTarget, PermissionMode, TaskCheckpoint, Workspace, WorkspaceMetadataPatch } from '@shared/types'
+import type { AutomationState, ChatMessage, CodexDetection, CodexImportOptions, CodexImportProgress, Conversation, ConversationMetadataPatch, DesktopApi, DesktopSnapshot, DocumentPreview, ExternalCapabilities, FileAttachmentInput, McpTestResult, NotificationTarget, PermissionMode, TaskCheckpoint, Workspace, WorkspaceMetadataPatch } from '@shared/types'
 import { VISIBLE_PERMISSION_MODES } from '@shared/types'
 import { DEFAULT_APPEARANCE, normalizeAppearance, resolveThemeMode, type AppearancePreferences, type ResolvedThemeMode } from '@shared/appearance'
 import { AstraMark } from './AstraMark'
@@ -82,6 +82,7 @@ import { WorkspaceBriefingPanel } from './WorkspaceBriefingPanel'
 import { ConversationReferenceModal } from './ConversationReferenceModal'
 import { AstraImportModal } from './AstraImportModal'
 import { CodexImportSelectionModal, type CodexImportSelection } from './CodexImportSelectionModal'
+import { codexImportItems, codexImportPercent, codexImportRemainingMs, codexSelectionLabel, formatCodexImportRemaining } from './codex-import-view'
 import { ConversationDispatchModal } from './ConversationDispatchModal'
 import { CollaborationCenter } from './CollaborationCenter'
 import { FileAccessControl } from './FileAccessControl'
@@ -645,6 +646,7 @@ function DataImportView({
   detection,
   detecting,
   importing,
+  importProgress,
   onBack,
   onDetect,
   onImportAstra,
@@ -655,6 +657,7 @@ function DataImportView({
   detection: CodexDetection | null
   detecting: boolean
   importing: boolean
+  importProgress: CodexImportProgress | null
   onBack: () => void
   onDetect: (includeArchived?: boolean) => void
   onImportAstra: () => void
@@ -664,15 +667,45 @@ function DataImportView({
   const [includeArchived, setIncludeArchived] = useState(false)
   const [selectionOpen, setSelectionOpen] = useState(false)
   const [customSelection, setCustomSelection] = useState<CodexImportSelection | null>(null)
-  const codexItems = detection ? [
-    ['对话', `${detection.allowedConversations} 条属于保留工作区 · 源数据 ${detection.conversations} 条`],
-    ['工作区', `${detection.allowedWorkspaces} 个保留工作区 · 源数据 ${detection.workspaces} 个`],
-    ['定时任务', `${detection.automations} 个任务定义 · 保留提示词与计划`],
-    ['记忆', `${detection.memories} 条记忆`],
-    ['Skill', `${detection.skills} 个 Skill · 导入后自动注册`],
-    ['MCP 连接器', `${detection.mcpServers} 个连接器 · 无凭据自动启用`],
-    ['插件', `${detection.plugins} 个插件 · 按兼容性展示`],
-  ] as const : []
+  const [progressNow, setProgressNow] = useState(Date.now())
+  useEffect(() => {
+    if (!importing) return
+    setProgressNow(Date.now())
+    const timer = window.setInterval(() => setProgressNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [importing])
+  const codexItems = detection ? codexImportItems(detection, customSelection) : []
+  const progressPercent = importProgress ? codexImportPercent(importProgress) : undefined
+  const remainingMs = importProgress ? codexImportRemainingMs(importProgress, progressNow) : undefined
+  const progressPhase = importProgress ? {
+    preparing: '正在读取 Codex 数据',
+    conversations: '正在导入对话',
+    workspaces: '正在导入工作区',
+    resources: '正在导入所选资源',
+    saving: '正在保存导入结果',
+    finalizing: '正在完成导入',
+    completed: '导入完成',
+  }[importProgress.phase] : ''
+  const progressDetail = importProgress?.phase === 'conversations'
+    ? `已处理 ${importProgress.phaseCurrent || 0} / ${importProgress.phaseTotal || 0} 条对话`
+    : importProgress?.phase === 'workspaces'
+      ? `已处理 ${importProgress.phaseCurrent || 0} / ${importProgress.phaseTotal || 0} 个工作区`
+      : importProgress?.phase === 'resources'
+        ? '正在写入选中的资源副本并激活可用配置'
+        : importProgress?.phase === 'saving'
+          ? '正在保存会话索引与导入摘要'
+          : importProgress?.phase === 'finalizing'
+            ? '正在写入工作区记忆并刷新导入结果'
+            : importProgress?.phase === 'completed'
+              ? '所有选中内容均已处理'
+              : '正在统计需要导入的内容'
+  const progressTiming = importProgress?.phase === 'completed'
+    ? '处理完成'
+    : remainingMs !== undefined
+      ? `预计还需约 ${formatCodexImportRemaining(remainingMs)}`
+      : importProgress?.phase === 'saving' || importProgress?.phase === 'finalizing'
+        ? '即将完成'
+        : '正在估算剩余时间'
   return (
     <div className="import-view">
       <header className="main-header import-header">
@@ -703,10 +736,19 @@ function DataImportView({
               <div className="import-source-main">
                 <div className="source-logo codex-logo"><CodeOutlined /></div>
                 <div className="source-copy"><strong>Codex</strong><span>{detection?.available === false ? '未检测到本地 Codex 数据' : '本地会话、工作区与资源快照'}</span></div>
-                <span className="source-selection">{customSelection ? '已自定义内容' : '全部内容'}</span>
-                <Button disabled={!detection?.available} onClick={() => setSelectionOpen(true)}>选择内容</Button>
+                <span className="source-selection">{detection ? codexSelectionLabel(detection, customSelection) : '全部内容'}</span>
+                <Button disabled={!detection?.available || importing} onClick={() => setSelectionOpen(true)}>{customSelection ? '修改选择' : '选择内容'}</Button>
                 <Button type="primary" loading={importing} disabled={!detection?.available} onClick={() => onImportCodex({ includeArchived, ...customSelection })}>导入数据</Button>
               </div>
+              {importing && importProgress && (
+                <div className="codex-import-progress" aria-live="polite" aria-busy={importProgress.phase !== 'completed'}>
+                  <div className="codex-import-progress-heading"><strong>{progressPhase}</strong><span>{progressTiming}</span></div>
+                  {progressPercent === undefined ? (
+                    <div className="codex-import-progress-wait"><LoadingOutlined spin /><span>正在确定导入数量</span></div>
+                  ) : <Progress percent={progressPercent} status="active" size="small" />}
+                  <div className="codex-import-progress-detail">{progressDetail}</div>
+                </div>
+              )}
               <div className="codex-import-grid">
                 {codexItems.map(([label, detail]) => (
                   <div className="codex-import-item" key={label}><CheckCircleFilled /><span><strong>{label}</strong><small>{detail}</small></span></div>
@@ -743,6 +785,7 @@ function DataImportView({
         <CodexImportSelectionModal
           open={selectionOpen}
           detection={detection}
+          initialSelection={customSelection}
           onCancel={() => setSelectionOpen(false)}
           onConfirm={(selection) => {
             setCustomSelection(selection)
@@ -817,6 +860,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   const [detection, setDetection] = useState<CodexDetection | null>(null)
   const [detecting, setDetecting] = useState(false)
   const [codexImporting, setCodexImporting] = useState(false)
+  const [codexImportProgress, setCodexImportProgress] = useState<CodexImportProgress | null>(null)
   const [contextOpen, setContextOpen] = useState(false)
   const [compacting, setCompacting] = useState(false)
   const [approvalBusy, setApprovalBusy] = useState(false)
@@ -852,6 +896,8 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   useEffect(() => window.astraDesktop.onUpdateState((update) => {
     setSnapshot((current) => current ? { ...current, update } : current)
   }), [])
+
+  useEffect(() => window.astraDesktop.onCodexImportProgress(setCodexImportProgress), [])
 
   useEffect(() => window.astraDesktop.onNotificationNavigate((target) => {
     setView(target.scheduledTaskId ? 'scheduled' : 'chat')
@@ -1738,16 +1784,21 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
             detection={detection}
             detecting={detecting}
             importing={codexImporting}
+            importProgress={codexImportProgress}
             onBack={() => setView('chat')}
             onDetect={(includeArchived) => void detectCodex(includeArchived)}
             onImportAstra={() => setAstraImportOpen(true)}
             onImportCodex={(options) => {
               setCodexImporting(true)
+              setCodexImportProgress({ phase: 'preparing', current: 0, startedAt: new Date().toISOString() })
               void execute(async () => {
                 const result = await window.astraDesktop.importCodex(options)
                 message.success(`Codex 快照已导入：新增 ${result.imported}，更新 ${result.updated}，未变化 ${result.unchanged}${result.failed ? `，失败 ${result.failed}` : ''}${result.resources ? `；激活 ${result.resources.skills.activated} 个 Skill、${result.resources.mcpServers.activated} 个 MCP` : ''}`)
                 await detectCodex(options.includeArchived)
-              }).finally(() => setCodexImporting(false))
+              }).finally(() => {
+                setCodexImporting(false)
+                setCodexImportProgress(null)
+              })
             }}
             onOpenFolder={() => void execute(() => window.astraDesktop.openCodexImport())}
           />
