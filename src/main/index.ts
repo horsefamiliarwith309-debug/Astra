@@ -1371,6 +1371,7 @@ async function resetCodexImport(): Promise<{ removedWorkspaces: number; removedC
   const current = await store.load()
   current.workspaces = current.workspaces.filter((workspace) => !importedWorkspaceIds.has(workspace.id))
   for (const workspaceId of importedWorkspaceIds) workspaceMemories().clearMemories(workspaceId)
+  workspaceMemories().deleteCodexImportData(importedWorkspaceIds)
   current.subagents = current.subagents.filter((conversation) => !importedWorkspaceIds.has(conversation.workspaceId))
   current.collaborationTasks = current.collaborationTasks.filter((task) => !importedWorkspaceIds.has(task.workspaceId))
   current.works = current.works.filter((work) => !importedWorkspaceIds.has(work.workspaceId))
