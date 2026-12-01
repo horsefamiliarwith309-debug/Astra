@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -91,16 +91,15 @@ describe('Codex import preservation', () => {
     expect(data.conversations.map((conversation) => conversation.id)).not.toContain('codex:archived-old')
     expect(data.workspaces).toHaveLength(2)
     expect(data.workspaces[0]).toMatchObject({ name: 'matirxflow', managed: true, codexSourcePath: await realpath(allowed) })
-    expect(isCodexWorkspacePath(data.workspaces[0].path)).toBe(true)
+    expect(data.workspaces[0].path).toBe(await realpath(allowed))
     expect(data.workspaces[1]).toMatchObject({ name: 'test1127', managed: true })
     expect(await realpath(data.workspaces[1].codexSourcePath!)).toBe(await realpath(disallowed))
     expect(data.settings.activeWorkspaceId).toBe('blocked')
   })
 
-  it('merges an existing native workspace into the private Codex copy during restricted import', async () => {
+  it('reuses an existing native workspace and preserves its Astra conversations', async () => {
     const source = path.join(root, 'A to A')
     await mkdir(source, { recursive: true })
-    const resolvedSource = await realpath(source)
     const now = new Date().toISOString()
     const database = new DatabaseSync(path.join(codexHome, 'state_5.sqlite'))
     database.prepare('insert into threads (id, title, cwd, model, created_at, updated_at, rollout_path, first_user_message, preview, archived) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
@@ -121,19 +120,20 @@ describe('Codex import preservation', () => {
     await importCodexSnapshot(data, async () => {})
 
     expect(data.workspaces).toHaveLength(1)
-    expect(data.workspaces[0]).toMatchObject({ name: 'A to A', managed: true, codexSourcePath: resolvedSource })
-    expect(isCodexWorkspacePath(data.workspaces[0].path)).toBe(true)
+    expect(data.workspaces[0]).toMatchObject({ id: 'native', name: 'A to A', path: source })
+    expect(data.workspaces[0]).not.toHaveProperty('codexSourcePath')
     expect(data.conversations.map((conversation) => conversation.workspaceId)).toEqual([data.workspaces[0].id, data.workspaces[0].id])
     expect(data.conversations.find((conversation) => conversation.id === 'astra:native')?.title).toBe('原生会话')
   })
 
-  it('runs imported conversations from a private copy without changing a shared source workspace', async () => {
+  it('imports snapshot history while retaining the original workspace and avoiding project writes', async () => {
     const source = path.join(root, 'project')
     const sessions = path.join(codexHome, 'sessions')
     await mkdir(source, { recursive: true })
     await mkdir(sessions, { recursive: true })
     await writeFile(path.join(source, 'README.md'), 'source version\n')
-    const resolvedSource = await realpath(source)
+    await mkdir(path.join(source, '.agents', 'skills', 'fixture'), { recursive: true })
+    await writeFile(path.join(source, '.agents', 'skills', 'fixture', 'SKILL.md'), 'Workspace skill\n')
     const createdAt = new Date().toISOString()
     const rolloutPath = path.join(sessions, 'rollout.jsonl')
     await writeFile(rolloutPath, [
@@ -161,23 +161,28 @@ describe('Codex import preservation', () => {
     const imported = data.conversations.find((conversation) => conversation.id === 'codex:thread-1')!
     const importedWorkspace = data.workspaces.find((workspace) => workspace.id === imported.workspaceId)!
     expect(result.imported).toBe(1)
-    expect(importedWorkspace.path).not.toBe(source)
-    expect(isCodexWorkspacePath(importedWorkspace.path)).toBe(true)
-    expect(importedWorkspace.codexSourcePath).toBe(resolvedSource)
+    expect(importedWorkspace.path).toBe(source)
+    expect(isCodexWorkspacePath(importedWorkspace.path)).toBe(false)
+    expect(imported.messages[0].text).toBe('继续修复项目')
+    await expect(readFile(path.join(source, '.astra', 'codex-skills-import.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(path.join(source, 'README.md'), 'utf8')).toBe('source version\n')
     expect(data.workspaces.find((workspace) => workspace.id === 'native')?.path).toBe(source)
     expect(native.workspaceId).toBe('native')
 
-    await writeFile(path.join(importedWorkspace.path, 'README.md'), 'Astra version\n')
-    expect(await readFile(path.join(source, 'README.md'), 'utf8')).toBe('source version\n')
+    await writeFile(path.join(source, 'README.md'), 'new local version\n')
     await importCodexSnapshot(data, async () => {})
-    expect(await readFile(path.join(importedWorkspace.path, 'README.md'), 'utf8')).toBe('Astra version\n')
+    expect(await readFile(path.join(importedWorkspace.path, 'README.md'), 'utf8')).toBe('new local version\n')
     const index = JSON.parse(await readFile(path.join(state.userData, 'imports', 'codex', 'conversation-index.json'), 'utf8')) as Array<{ workspacePath: string; codexSourcePath: string }>
     expect(index[0].workspacePath).toBe(importedWorkspace.path)
-    expect(index[0].codexSourcePath).toBe(resolvedSource)
+    expect(index[0].codexSourcePath).toBe(source)
 
     await rm(source, { recursive: true, force: true })
-    expect(await readFile(path.join(importedWorkspace.path, 'README.md'), 'utf8')).toBe('Astra version\n')
-    expect(await readdir(importedWorkspace.path)).toContain('README.md')
+    expect(await recoverCodexImportMetadata(data)).toBe(true)
+    expect(imported.resumeUnavailable).toBe(true)
+    expect(imported.messages[0].text).toBe('继续修复项目')
+    await mkdir(source)
+    await importCodexSnapshot(data, async () => {})
+    expect(imported.resumeUnavailable).toBe(false)
   })
 
   it('restores consolidated conversations from the read-only history database and imports archived sessions only on request', async () => {
@@ -212,16 +217,17 @@ describe('Codex import preservation', () => {
     expect(data.codexImport?.conversations).toBe(2)
   })
 
-  it('does not count conversations whose workspace could not be imported', async () => {
+  it('preserves dialogue as read-only when a workspace cannot be used', async () => {
     const database = new DatabaseSync(path.join(codexHome, 'state_5.sqlite'))
     database.prepare('insert into threads (id, title, cwd, model, created_at, updated_at, rollout_path, first_user_message, preview, archived) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run('failed-1', '失败', '/', 'test', Date.now(), Date.now(), '', '内容', '', 0)
     database.close()
     const data = { workspaces: [], conversations: [] as Conversation[], codexImport: null, restrictWorkspaces: false, deletedConversationIds: [] as string[] }
     const result = await importCodexSnapshot(data, async () => {})
-    expect(result.failed).toBe(1)
-    expect(result.fullConversations + result.metadataOnlyConversations).toBe(0)
-    expect(result.conversations).toBe(0)
+    expect(result.failed).toBe(0)
+    expect(result.unavailableWorkspaces).toBe(1)
+    expect(result.conversations).toBe(1)
+    expect(data.conversations[0]).toMatchObject({ id: 'codex:failed-1', resumeUnavailable: true })
   })
 
   it('imports only selected workspaces and preserves unselected conversations and resources', async () => {
@@ -312,14 +318,14 @@ describe('Codex import preservation', () => {
     expect(await recoverCodexImportMetadata(data)).toBe(false)
   })
 
-  it('migrates old Codex conversations and resets runtimes that used the source cwd', async () => {
+  it('rebinds a removed legacy copy to its local source and keeps the continued history', async () => {
     const source = path.join(root, 'old-project')
     await mkdir(source, { recursive: true })
     await writeFile(path.join(source, 'file.txt'), 'old project\n')
     const resolvedSource = await realpath(source)
     const now = new Date().toISOString()
     const data = {
-      workspaces: [{ id: 'old', path: source, name: 'old-project' }],
+      workspaces: [{ id: 'old', path: path.join(state.userData, 'workspaces/codex/old/project'), name: 'old-project', codexSourcePath: source }],
       conversations: [{
         id: 'codex:old', workspaceId: 'old', title: 'Old', model: 'test', messages: [],
         createdAt: now, updatedAt: now, source: 'codex' as const,
@@ -331,9 +337,7 @@ describe('Codex import preservation', () => {
     }
 
     expect(await migrateCodexWorkspacePaths(data)).toBe(true)
-    expect(data.workspaces[0].path).not.toBe(source)
-    expect(isCodexWorkspacePath(data.workspaces[0].path)).toBe(true)
-    expect(data.workspaces[0].codexSourcePath).toBe(resolvedSource)
+    expect(data.workspaces[0]).toMatchObject({ id: 'old', path: resolvedSource, codexSourcePath: resolvedSource, codexWorkspaceMode: 'local' })
     expect(data.conversations[0].runtimeId).toBeUndefined()
     expect(data.conversations[0].contextSeeded).toBe(false)
     expect(await readFile(path.join(source, 'file.txt'), 'utf8')).toBe('old project\n')

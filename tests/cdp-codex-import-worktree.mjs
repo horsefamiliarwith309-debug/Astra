@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -14,6 +14,7 @@ const root = fileURLToPath(new URL('..', import.meta.url))
 const temporary = await mkdtemp(path.join(os.tmpdir(), 'astra-codex-import-worktree-ui-'))
 const userData = path.join(temporary, 'user-data')
 const localState = path.join(temporary, 'local-state')
+const turnLog = path.join(temporary, 'turns.jsonl')
 const codexHome = path.join(temporary, 'codex-home')
 const selectedSource = path.join(temporary, 'source', 'matirxflow')
 const otherSource = path.join(temporary, 'source', 'other-project')
@@ -48,6 +49,7 @@ const child = spawn(electron, ['.', `--remote-debugging-port=${port}`, `--user-d
     ...process.env,
     ASTRA_DESKTOP_BIN: path.join(root, 'tests', 'fixtures', 'fake-astra.mjs'),
     ASTRA_LOCAL_STATE_ROOT: localState,
+    ASTRA_FAKE_TURN_LOG: turnLog,
     CODEX_HOME: codexHome,
   },
   stdio: ['ignore', 'pipe', 'pipe'],
@@ -127,7 +129,8 @@ try {
   await evaluate('window.astraDesktop.dismissFileAccessGuide()')
   await openAppNavigation(evaluate, waitFor, '数据导入')
   await waitFor('Boolean(document.querySelector(".codex-workspace-mode"))')
-  await waitFor('document.querySelector(".codex-source-card")?.textContent.includes("保留 Git 改动")')
+  await waitFor('document.querySelector(".codex-source-card")?.textContent.includes("普通项目沿用原目录")')
+  await waitFor('![...document.querySelectorAll("[role=dialog]")].some((dialog) => dialog.getClientRects().length)')
   await screenshot('codex-import-worktree-1440', 1440, 900)
 
   await clickText('.codex-source-card button', '选择内容')
@@ -212,12 +215,27 @@ try {
   assert(progressEvents.at(-1).phase === 'completed', 'The final progress event was not completion.')
   assert(progressEvents.every((event, index) => index === 0 || event.current >= progressEvents[index - 1].current), 'Overall import progress moved backwards.')
   await evaluate('window.__codexImportUnsubscribe()')
+  const imported = await evaluate('window.astraDesktop.getSnapshot()')
+  const selectedWorkspace = imported.workspaces.find((workspace) => workspace.name === 'matirxflow')
+  assert.equal(selectedWorkspace.path, await realpath(selectedSource))
+  assert.equal(selectedWorkspace.codexWorkspaceMode, 'local')
+  assert.equal(imported.conversations.filter((conversation) => conversation.workspaceId === selectedWorkspace.id).length, 800)
+  await assert.rejects(lstat(path.join(userData, 'workspaces', 'codex')), { code: 'ENOENT' })
+  await clickText('.import-header button[aria-label="返回聊天"]', '')
+  await evaluate('window.astraDesktop.selectConversation("codex:selected-0")')
+  await evaluate('window.astraDesktop.sendMessage("接续普通项目")')
+  await waitFor('document.body.innerText.includes("已完成测试任务。")')
+  const localTurn = JSON.parse((await readFile(turnLog, 'utf8')).trim())
+  assert.equal(localTurn.cwd, await realpath(selectedSource))
   assert.equal(errors.length, 0, JSON.stringify(errors))
   await writeFile(path.join(evidence, 'codex-import-worktree-result.json'), `${JSON.stringify({ layout, mobileSelectedLayout, mobileProgressLayout, progress: { events: progressEvents.length, conversationUpdates: conversationEvents.length, final: progressEvents.at(-1) }, errors, screenshots: ['codex-import-worktree-1440.png', 'codex-import-selection-1440.png', 'codex-import-selected-1440.png', 'codex-import-selected-390.png', 'codex-import-worktree-390.png', 'codex-import-progress-1440.png', 'codex-import-progress-390.png'] }, null, 2)}\n`)
   console.log(JSON.stringify({ ok: true, layout, progressEvents: progressEvents.length }))
 } finally {
   if (socket) socket.close()
-  child.kill('SIGTERM')
-  await new Promise((resolve) => setTimeout(resolve, 300))
-  await rm(temporary, { recursive: true, force: true })
+  if (child.exitCode === null && child.signalCode === null) {
+    const exited = once(child, 'exit', { signal: AbortSignal.timeout(5_000) })
+    child.kill('SIGTERM')
+    await exited.catch(() => child.kill('SIGKILL'))
+  }
+  await rm(temporary, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
 }

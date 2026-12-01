@@ -2,7 +2,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, powerMonitor, protocol,
 import electronUpdater from 'electron-updater'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { constants } from 'node:fs'
-import { access, mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -14,8 +14,8 @@ import { readAuth, readModels, refreshCredentials, runCli, startThreadWithAuthRe
 import { DesktopStore } from './store'
 import { findAstraJournal, isAstraJournalPath, listAstraJournals, readAstraJournal, resolveAstraJournalSelection } from './journal'
 import { codexImportRoot, detectCodexResources, importCodexSnapshot, isCodexImportConversationPath, migrateCodexWorkspacePaths, readCodexConversationSnapshot, recoverCodexImportMetadata, resetCodexImportFiles } from './codex-import'
-import { ensureImportedResourcesActivated, importCodexWorkspaceSkills, resetImportedCodexResources } from './imported-resources'
-import { isCodexWorkspacePath } from './codex-workspace'
+import { ensureImportedResourcesActivated, resetImportedCodexResources } from './imported-resources'
+import { canUseImportedWorkspace, isCodexWorkspace } from './codex-workspace'
 import { isAstraConversationPath, readAstraConversationSnapshot, saveAstraConversationSnapshot } from './astra-conversations'
 import { canRestartUnrestorableThread, codexContinuationPrompt, findEmptyConversation, normalizeEmptyConversations, sideTaskContinuationPrompt } from './conversation-context'
 import { BrowserManager } from './browser'
@@ -465,10 +465,13 @@ async function stopProcessInstance(current: AstraProcess): Promise<void> {
 }
 
 async function startProcess(workspace: Workspace, conversationId = '', execution?: TurnExecutionContext): Promise<AstraProcess> {
-  if (workspace.codexSourcePath && !isCodexWorkspacePath(workspace.path)) {
-    throw new Error('Codex 导入工作区尚未完成隔离，请重新打开 Astra Desktop。')
+  if (isCodexWorkspace(workspace) && !canUseImportedWorkspace(workspace)) {
+    throw new Error('Codex 会话的工作目录不可用。可重新选择该工作区导入。')
   }
-  if (workspace.available === false) throw new Error(`项目目录不存在：${workspace.path}`)
+  if (workspace.available === false || (workspace.codexWorkspaceMode === 'local'
+    && !await stat(workspace.path).then((entry) => entry.isDirectory(), () => false))) {
+    throw new Error(`项目目录不存在：${workspace.path}`)
+  }
   const data = await store.load()
   const scheduled = Boolean(execution?.scheduledRunId)
   const model = execution?.model || data.settings.model
@@ -1308,6 +1311,18 @@ async function importHistory(sourcePaths: string[]): Promise<{ imported: number;
   return { imported, updated }
 }
 
+let codexImportMutation = false
+
+async function withCodexImportMutation<T>(run: () => Promise<T>): Promise<T> {
+  if (codexImportMutation) throw new Error('Codex 导入数据正在处理，请稍后重试。')
+  codexImportMutation = true
+  try {
+    return await run()
+  } finally {
+    codexImportMutation = false
+  }
+}
+
 async function importCodex(options: CodexImportOptions = {}): Promise<CodexImportResult> {
   const data = await store.load()
   let latestProgress: CodexImportProgress = { phase: 'preparing', current: 0, startedAt: new Date().toISOString() }
@@ -1358,7 +1373,7 @@ async function importCodex(options: CodexImportOptions = {}): Promise<CodexImpor
 async function resetCodexImport(): Promise<{ removedWorkspaces: number; removedConversations: number; worktreeWarnings: string[] }> {
   const data = await store.load()
   const importedWorkspaceIds = new Set(data.workspaces
-    .filter((workspace) => workspace.codexSourcePath || isCodexWorkspacePath(workspace.path))
+    .filter(isCodexWorkspace)
     .map((workspace) => workspace.id))
   const conversationIds = data.conversations
     .filter((conversation) => conversation.source === 'codex' || importedWorkspaceIds.has(conversation.workspaceId))
@@ -2105,6 +2120,9 @@ async function sendMessage(text: string, files: FileAttachmentInput[] = []): Pro
   if (!prompt && files.length === 0) throw new Error('Enter a message or attach a file first.')
   let conversation = activeConversation()
   if (!conversation || (conversation.source !== 'codex' && conversation.resumeUnavailable)) conversation = await createConversation()
+  if (conversation.source === 'codex' && conversation.resumeUnavailable) {
+    throw new Error('此 Codex 会话仅可查看。可重新导入该工作区后续聊。')
+  }
   const attachments = await saveFileAttachments(files)
   const shouldQueue = activeTurns.has(conversation.id)
     || startingTurns.has(conversation.id)
@@ -3065,8 +3083,8 @@ function registerIpc(): void {
     continueCollaborationTask,
     importHistory,
     listAstraHistory,
-    importCodex: (options) => importCodex(options),
-    resetCodexImport,
+    importCodex: (options) => withCodexImportMutation(() => importCodex(options)),
+    resetCodexImport: () => withCodexImportMutation(resetCodexImport),
     detectCodex: async (options) => detectCodexResources((await store.load()).restrictWorkspaces, options?.includeArchived),
     openCodexImport: async () => {
       await shell.openPath(codexImportRoot())
@@ -3472,11 +3490,6 @@ if (!singleInstanceLock) {
       models = modelResult
       version = versionResult
       const data = await store.load()
-      for (const workspace of data.workspaces) {
-        if (workspace.available === false || !workspace.codexSourcePath || !isCodexWorkspacePath(workspace.path)) continue
-        if (!await access(workspace.path).then(() => true).catch(() => false)) continue
-        await importCodexWorkspaceSkills(workspace.codexSourcePath, workspace.path, codexImportRoot()).catch(() => undefined)
-      }
       if (models.length > 0 && !models.some((model) => model.name === data.settings.model)) {
         data.settings.model = models[0].name
         await store.save()

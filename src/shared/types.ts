@@ -41,6 +41,7 @@ export interface Workspace {
   available?: boolean
   managed?: boolean
   codexSourcePath?: string
+  codexWorkspaceMode?: 'local' | 'worktree' | 'legacy' | 'history'
   retainEmpty?: boolean
   instructionsEnabled?: boolean
   nameCustomized?: boolean

@@ -720,7 +720,7 @@ function DataImportView({
       <div className="import-scroll">
         <div className="import-intro">
           <h2>把已有工作带到 Astra Desktop</h2>
-          <p>只导入来源应用的副本；不建立自动同步，也不改动来源应用的数据。</p>
+          <p>手动导入已有对话和所选资源，导入期间只读来源数据。</p>
         </div>
         <section className="import-section">
           <div className="import-section-heading"><h3>从应用导入</h3><span>手动快照 · 可重复导入新增内容</span></div>
@@ -737,7 +737,10 @@ function DataImportView({
             <div className="import-source-card codex-source-card">
               <div className="import-source-main">
                 <div className="source-logo codex-logo"><CodeOutlined /></div>
-                <div className="source-copy"><strong>Codex</strong><span>{detection?.available === false ? '未检测到本地 Codex 数据' : '本地会话、工作区与资源快照'}</span></div>
+                <div className="source-copy">
+                  <strong>Codex</strong>
+                  <span>{detection?.available === false ? '未检测到本地 Codex 数据' : '轻量导入 · 普通项目沿用原目录，续聊时的文件修改写入该目录。'}</span>
+                </div>
                 <span className="source-selection">{detection ? codexSelectionLabel(detection, customSelection) : '全部内容'}</span>
                 <Button disabled={!detection?.available || importing} onClick={() => setSelectionOpen(true)}>{customSelection ? '修改选择' : '选择内容'}</Button>
                 <Button type="primary" loading={importing} disabled={!detection?.available} onClick={() => onImportCodex({ includeArchived, ...customSelection })}>导入数据</Button>
@@ -758,16 +761,16 @@ function DataImportView({
               </div>
               <div className="source-detail"><Checkbox checked={includeArchived} onChange={(event) => { setIncludeArchived(event.target.checked); onDetect(event.target.checked) }}>同时导入 Codex 已归档会话</Checkbox><span>默认仅导入活跃会话；勾选后本次导入包含归档副本，不会改变 Codex 的归档状态。</span></div>
               <div className="source-detail codex-workspace-mode">
-                <span>所有工作区均使用精简导入：保留 Git 改动和未跟踪成果，排除运行与 QA 产物。选择内容后可只导入所需工作区和资源。</span>
+                <span>Git worktree 会另建独立工作区，保留跟踪文件和未忽略的成果。</span>
                 {customSelection && <Button type="text" onClick={() => setCustomSelection(null)}>恢复全部</Button>}
               </div>
-              <div className="source-detail"><Button type="text" danger icon={<DeleteOutlined />} onClick={onResetCodex}>清除已导入的 Codex 数据</Button></div>
-              <div className="source-detail"><CheckCircleFilled /><span>优先读取 Codex 历史库，缺失时读取 rollout；按本机 Codex 记录导入实际工作区。对话副本保存到 Astra Desktop 自有目录，Skill 会自动注册，MCP 无凭据配置会自动启用。</span></div>
+              <div className="source-detail"><Button type="text" danger disabled={importing} icon={<DeleteOutlined />} onClick={onResetCodex}>清除已导入的 Codex 数据</Button></div>
+              <div className="source-detail"><CheckCircleFilled /><span>对话历史保存在 Astra。工作目录不可用时，仍可查看已导入的历史。</span></div>
               {detection && detection.metadataOnlyConversations > 0 && (
                 <div className="source-detail warning"><span>源数据中有 {detection.metadataOnlyConversations} 条记录仅有 Codex 元数据；保留工作区内的此类记录只导入标题与摘要。</span></div>
               )}
               {detection && detection.unavailableWorkspaces > 0 && (
-                <div className="source-detail warning"><span>{detection.unavailableWorkspaces} 个历史工作区目录已不存在，仅保留会话快照。</span></div>
+                <div className="source-detail warning"><span>检测到 {detection.unavailableWorkspaces} 个历史工作区目录已不存在。</span></div>
               )}
             </div>
           </div>
@@ -776,7 +779,7 @@ function DataImportView({
           <div className="import-section-heading"><h3>从 SSH 实例导入</h3><span>当前版本暂未支持</span></div>
           <div className="ssh-empty"><strong>尚未添加 SSH 实例</strong><span>后续可在设置 → 连接中添加 SSH 实例并检测。</span></div>
         </section>
-        <div className="import-safety"><CheckCircleFilled /><span>Codex 对话导入后可在原会话中接续；Astra 线程与消息副本保存在桌面端，不回写 Codex。全局 Skill 保持全局，工作区 Skill 跟随对应工作区；MCP 凭据需手动补充；Codex 内置插件和定时调度不会直接启用。</span></div>
+        <div className="import-safety"><CheckCircleFilled /><span>全局 Skill 可导入 Astra，专用 worktree 可同时导入工作区 Skill。MCP 凭据需手动补充，Codex 插件和定时任务作为记录保留。</span></div>
         {snapshot.codexImport && (
           <div className="import-last-summary">
             <span>上次导入：{new Date(snapshot.codexImport.importedAt).toLocaleString('zh-CN')}{snapshot.codexImport.resources ? ` · 已激活 ${snapshot.codexImport.resources.skills.activated} 个 Skill、${snapshot.codexImport.resources.mcpServers.activated} 个 MCP` : ''}</span>
@@ -929,6 +932,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   }, [snapshot, secrets.celebrateHandshake])
 
   const conversation = snapshot?.conversations.find((item) => item.id === snapshot.settings.activeConversationId) || null
+  const codexHistoryOnly = conversation?.source === 'codex' && conversation.resumeUnavailable
   const queuedMessages = conversation?.messages.filter((message) => message.role === 'user' && message.status === 'queued') || []
   const running = snapshot?.runningConversationIds.includes(conversation?.id || '') || false
   const approval = snapshot?.approvals.find((item) => item.conversationId === conversation?.id) || null
@@ -1605,7 +1609,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
 
   async function submit() {
     const text = draft.trim()
-    if ((!text && pendingFiles.length === 0) || sending || checkpointBusy) return
+    if (codexHistoryOnly || (!text && pendingFiles.length === 0) || sending || checkpointBusy) return
     const files = pendingFiles
     setDraft('')
     setPendingFiles([])
@@ -1797,6 +1801,9 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
               void execute(async () => {
                 const result = await window.astraDesktop.importCodex(options)
                 message.success(`Codex 快照已导入：新增 ${result.imported}，更新 ${result.updated}，未变化 ${result.unchanged}${result.failed ? `，失败 ${result.failed}` : ''}${result.resources ? `；激活 ${result.resources.skills.activated} 个 Skill、${result.resources.mcpServers.activated} 个 MCP` : ''}`)
+                if (result.unavailableWorkspaces > 0) {
+                  message.warning(`${result.unavailableWorkspaces} 个工作区不可用，已保留对应会话历史。`)
+                }
                 await detectCodex(options.includeArchived)
               }).finally(() => {
                 setCodexImporting(false)
@@ -1856,7 +1863,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
               <h1>{conversation?.title || '新会话'}</h1>
               <div className="header-subtitle">
                 <span className={`status-dot ${running ? 'running' : ''}`} />
-                {running ? `Astra 正在工作${queuedMessages.length ? ` · ${queuedMessages.length} 条插话待发送` : ''}` : conversation?.source === 'codex' ? conversation.runtimeId ? 'Codex 已接续' : 'Codex 导入 · 可续聊' : conversation?.resumeUnavailable ? '历史只读 · 无法续聊' : '就绪'}
+                {running ? `Astra 正在工作${queuedMessages.length ? ` · ${queuedMessages.length} 条插话待发送` : ''}` : conversation?.resumeUnavailable ? '历史只读 · 无法续聊' : conversation?.source === 'codex' ? conversation.runtimeId ? 'Codex 已接续' : 'Codex 导入 · 可续聊' : '就绪'}
                 <span className="subtitle-divider">·</span>
                 <span>{activeWorkspace?.name || '未选择项目'}</span>
               </div>
@@ -1935,6 +1942,10 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
           onResume={() => void controlAutomation(() => window.astraDesktop.resumeAutomation())}
           onStop={() => void controlAutomation(() => window.astraDesktop.stopAutomation())}
         />
+        {codexHistoryOnly && (
+          <Alert className="readonly-alert" type="info" showIcon title="Codex 历史可查看，工作目录不可用"
+            description="工作目录恢复后，可在数据导入中重新选择该工作区续聊。" />
+        )}
         {conversation && conversation.source !== 'codex' && conversation.resumeUnavailable && (
           <Alert
             className="readonly-alert"
@@ -2094,7 +2105,8 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
                   void submit()
                 }
               }}
-              placeholder={running ? '输入插话，当前任务完成后自动发送…' : conversation && conversation.source !== 'codex' && conversation.resumeUnavailable ? '发送消息将新建 Astra 会话…' : `给 ${activeWorkspace?.name || 'Astra'} 发送消息，可粘贴图片或拖拽文件…`}
+              disabled={codexHistoryOnly}
+              placeholder={codexHistoryOnly ? '此会话仅可查看' : running ? '输入插话，当前任务完成后自动发送…' : conversation && conversation.source !== 'codex' && conversation.resumeUnavailable ? '发送消息将新建 Astra 会话…' : `给 ${activeWorkspace?.name || 'Astra'} 发送消息，可粘贴图片或拖拽文件…`}
               autoSize={{ minRows: 2, maxRows: 7 }}
               aria-label="消息输入"
               className="composer-input"
@@ -2174,7 +2186,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
                   </Tooltip>
                 )}
                 <Tooltip title={running ? '发送插话' : '发送消息'}>
-                  <Button type="primary" icon={<ArrowUpOutlined />} loading={sending} disabled={checkpointBusy || (!draft.trim() && pendingFiles.length === 0)} onClick={() => void submit()} aria-label="发送消息" className={running ? 'composer-send is-interjection' : 'composer-send'} />
+                  <Button type="primary" icon={<ArrowUpOutlined />} loading={sending} disabled={codexHistoryOnly || checkpointBusy || (!draft.trim() && pendingFiles.length === 0)} onClick={() => void submit()} aria-label="发送消息" className={running ? 'composer-send is-interjection' : 'composer-send'} />
                 </Tooltip>
               </div>
             </div>
