@@ -85,3 +85,7 @@ export function buildWorkspaceConversationItems(
   return buildConversationGroups(workspaceConversations, workspaceId, '', false)
     .flatMap((group) => group.items)
 }
+
+export function buildRecentConversationItems(conversations: Conversation[], limit = 10): Conversation[] {
+  return sorted(conversations.filter((conversation) => !conversation.archivedAt)).slice(0, limit)
+}

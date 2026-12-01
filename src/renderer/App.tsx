@@ -74,7 +74,7 @@ import { CapabilityCenter } from './CapabilityCenter'
 import { DocumentPanel } from './DocumentPanel'
 import { MessageView } from './ChatContent'
 import { isExternalLink, resolveDocumentPath, type LinkAction, type LinkActionContext } from './links'
-import { buildConversationGroups, buildWorkspaceConversationItems } from './conversation-groups'
+import { buildConversationGroups, buildRecentConversationItems, buildWorkspaceConversationItems } from './conversation-groups'
 import { UsageDashboard } from './UsageDashboard'
 import { WorkspaceAppearanceModal } from './WorkspaceAppearanceModal'
 import { WorkspaceIcon } from './WorkspaceIcon'
@@ -177,6 +177,7 @@ type SidebarDisplayGroup = {
   label: string
   items: Conversation[]
   workspace?: Workspace
+  recent?: boolean
   totalItems?: number
   collapsed?: boolean
   showAll?: boolean
@@ -255,6 +256,7 @@ function Sidebar({
   const [openWorkspaceMenuId, setOpenWorkspaceMenuId] = useState<string | null>(null)
   const [collapsedWorkspaceIds, setCollapsedWorkspaceIds] = useState<Set<string>>(new Set())
   const [expandedWorkspaceIds, setExpandedWorkspaceIds] = useState<Set<string>>(new Set())
+  const [recentCollapsed, setRecentCollapsed] = useState(false)
   const [searchIds, setSearchIds] = useState<Set<string> | null>(null)
   useEffect(() => {
     const search = query.trim()
@@ -283,21 +285,33 @@ function Sidebar({
   }, [activeWorkspace?.id])
   const groups = useMemo(() => buildConversationGroups(conversations, activeWorkspace?.id, query, archivedView, searchIds), [conversations, activeWorkspace?.id, query, archivedView, searchIds])
   const groupedView = !query.trim() && !archivedView
+  const recentItems = buildRecentConversationItems(conversations)
+  const recentGroup: SidebarDisplayGroup = {
+    key: 'recent',
+    label: '最近',
+    recent: true,
+    totalItems: recentItems.length,
+    collapsed: !batchMode && recentCollapsed,
+    items: !batchMode && recentCollapsed ? [] : recentItems,
+  }
   const displayGroups: SidebarDisplayGroup[] = groupedView
-    ? snapshot.workspaces.map((workspace) => {
-      const allItems = buildWorkspaceConversationItems(conversations, workspace.id)
-      const collapsed = !batchMode && collapsedWorkspaceIds.has(workspace.id)
-      const showAll = batchMode || expandedWorkspaceIds.has(workspace.id)
-      return {
-        key: `workspace:${workspace.id}`,
-        label: workspace.name,
-        workspace,
-        totalItems: allItems.length,
-        collapsed,
-        showAll,
-        items: collapsed ? [] : showAll ? allItems : allItems.slice(0, WORKSPACE_CONVERSATION_PREVIEW_COUNT),
-      }
-    })
+    ? [
+      ...snapshot.workspaces.map((workspace) => {
+        const allItems = buildWorkspaceConversationItems(conversations, workspace.id)
+        const collapsed = !batchMode && collapsedWorkspaceIds.has(workspace.id)
+        const showAll = batchMode || expandedWorkspaceIds.has(workspace.id)
+        return {
+          key: `workspace:${workspace.id}`,
+          label: workspace.name,
+          workspace,
+          totalItems: allItems.length,
+          collapsed,
+          showAll,
+          items: collapsed ? [] : showAll ? allItems : allItems.slice(0, WORKSPACE_CONVERSATION_PREVIEW_COUNT),
+        }
+      }),
+      ...(recentItems.length > 0 ? [recentGroup] : []),
+    ]
     : groups
   const displayedIds = displayGroups.flatMap((group) => group.items.map((conversation) => conversation.id))
   const selected = new Set(selectedIds)
@@ -466,9 +480,22 @@ function Sidebar({
         </div>
       )}
       <nav className={`conversation-list ${groupedView ? 'workspace-group-list' : ''}`} aria-label={groupedView ? '工作区与会话' : '会话列表'}>
-        {displayGroups.filter((group) => group.workspace || group.items.length > 0).map((group) => (
-          <section className={group.workspace ? `workspace-group ${group.collapsed ? 'is-collapsed' : ''}` : 'conversation-group'} key={group.key} aria-label={group.label}>
-            {group.workspace ? renderWorkspaceHeader(group.workspace, Boolean(group.collapsed)) : <h2>{group.label}</h2>}
+        {displayGroups.filter((group) => group.workspace || group.recent || group.items.length > 0).map((group) => (
+          <section className={group.workspace ? `workspace-group ${group.collapsed ? 'is-collapsed' : ''}` : `conversation-group ${group.recent ? 'recent-conversation-group' : ''}`} key={group.key} aria-label={group.label}>
+            {group.workspace ? renderWorkspaceHeader(group.workspace, Boolean(group.collapsed)) : group.recent ? (
+              <h2 className="recent-conversation-heading">
+                <span>{group.label}</span>
+                <Button
+                  type="text"
+                  size="small"
+                  icon={group.collapsed ? <RightOutlined /> : <DownOutlined />}
+                  aria-label={`${group.collapsed ? '展开' : '收起'}最近会话`}
+                  aria-expanded={!group.collapsed}
+                  className="recent-conversation-toggle"
+                  onClick={() => setRecentCollapsed((value) => !value)}
+                />
+              </h2>
+            ) : <h2>{group.label}</h2>}
             {group.items.map((conversation) => {
               const isRunning = snapshot.runningConversationIds.includes(conversation.id)
               const rowClassName = `conversation-item ${snapshot.settings.activeConversationId === conversation.id ? 'active' : ''} ${isRunning ? 'is-running' : ''} ${selected.has(conversation.id) ? 'is-selected' : ''} ${conversation.unread ? 'is-unread' : ''}`

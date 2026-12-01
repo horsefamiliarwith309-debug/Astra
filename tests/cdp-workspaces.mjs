@@ -129,8 +129,8 @@ async function setInput(selector, value) {
 }
 
 async function pressKey(key, code, virtualKey, modifiers = 0) {
-  await send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: virtualKey, modifiers })
-  await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: virtualKey, modifiers })
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: virtualKey, nativeVirtualKeyCode: virtualKey, modifiers, ...(key === 'Enter' ? { text: '\r' } : {}) })
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: virtualKey, nativeVirtualKeyCode: virtualKey, modifiers })
 }
 
 await send('Runtime.enable')
@@ -201,6 +201,34 @@ await waitFor(`${createdGroup}.querySelectorAll('.conversation-item').length ===
 await evaluate(`${createdGroup}.querySelector('button[aria-label="展开工作区 QA 工作区"]').click()`)
 await waitFor(`${createdGroup}.querySelectorAll('.conversation-item').length === 5`)
 
+const recentGroup = '.desktop-sidebar .recent-conversation-group'
+await waitFor(`Boolean(document.querySelector(${JSON.stringify(recentGroup)}))`)
+const recentState = await evaluate(`(async () => {
+  const value = await window.astraDesktop.getSnapshot();
+  const expectedTitles = value.conversations
+    .filter((item) => !item.archivedAt)
+    .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+    .slice(0, 10)
+    .map((item) => item.title);
+  const group = document.querySelector(${JSON.stringify(recentGroup)});
+  return {
+    expectedTitles,
+    actualTitles: [...group.querySelectorAll('.conversation-select')].map((item) => item.title),
+    isLast: group.parentElement.lastElementChild === group,
+    heading: group.querySelector('h2')?.textContent,
+  };
+})()`)
+assert(recentState.isLast, 'Recent conversations are not below all workspace groups.')
+assert(recentState.heading === '最近', 'Recent conversation heading is missing.')
+assert(JSON.stringify(recentState.actualTitles) === JSON.stringify(recentState.expectedTitles), 'Recent conversations are not the latest ten cross-workspace conversations in update order.')
+assert(recentState.actualTitles.includes('请只回复 QA，不要使用任何工具。'), 'A conversation is not reused from its workspace in the recent list.')
+await evaluate(`document.querySelector(${JSON.stringify(recentGroup)}).querySelector('button[aria-label="收起最近会话"]').click()`)
+await waitFor(`document.querySelectorAll(${JSON.stringify(`${recentGroup} .conversation-item`)}).length === 0`)
+assert(await evaluate(`Boolean(document.querySelector(${JSON.stringify(recentGroup)}))`), 'Collapsing recent conversations removed the section heading.')
+await evaluate(`document.querySelector(${JSON.stringify(recentGroup)}).querySelector('button[aria-label="展开最近会话"]').focus()`)
+await pressKey('Enter', 'Enter', 13)
+await waitFor(`document.querySelectorAll(${JSON.stringify(`${recentGroup} .conversation-item`)}).length === ${recentState.expectedTitles.length}`)
+
 await evaluate('document.querySelector(\'.desktop-sidebar [aria-label="打开应用功能"]\').click()')
 await waitFor('Boolean(document.querySelector(".app-navigation-menu:not(.ant-dropdown-hidden)"))')
 const appMenuText = await evaluate('document.querySelector(".app-navigation-menu:not(.ant-dropdown-hidden)").textContent')
@@ -220,6 +248,7 @@ await waitFor(`${createdGroup}.querySelectorAll('.conversation-item').length ===
 await setInput('.conversation-search input', 'QA')
 await waitFor('Boolean(document.querySelector(".desktop-sidebar .conversation-group .conversation-select"))')
 assert(await evaluate('document.querySelectorAll(".desktop-sidebar .workspace-group").length') === 0, 'Search did not switch to flat cross-workspace results.')
+assert(await evaluate(`document.querySelectorAll(${JSON.stringify(recentGroup)}).length`) === 0, 'Search still shows the separate recent conversation group.')
 await setInput('.conversation-search input', '')
 await waitFor(`Boolean(${createdGroup})`)
 await screenshot('workspace-groups-1440', 1440, 900)
@@ -229,10 +258,12 @@ const desktopLayout = await evaluate(`(() => ({
   navigationWidth: document.querySelector('.desktop-navigation').getBoundingClientRect().width,
   sidebarWidth: document.querySelector('.desktop-sidebar').getBoundingClientRect().width,
   workspaceGroups: document.querySelectorAll('.desktop-sidebar .workspace-group').length,
+  recentGroups: document.querySelectorAll('.desktop-sidebar .recent-conversation-group').length,
 }))()`)
 assert(desktopLayout.bodyWidth <= desktopLayout.viewportWidth, 'Desktop grouped sidebar caused horizontal overflow.')
 assert(desktopLayout.navigationWidth === desktopLayout.sidebarWidth, 'Navigation still reserves a second rail column.')
 assert(desktopLayout.workspaceGroups >= 2, 'Not all workspaces are represented in the grouped sidebar.')
+assert(desktopLayout.recentGroups === 1, 'The grouped sidebar does not have exactly one recent conversation group.')
 await evaluate('window.astraDesktop.updateSettings({ themeMode: "dark" })', apiContext)
 await waitFor('document.documentElement.dataset.themeMode === "dark"')
 await screenshot('workspace-groups-dark-1440', 1440, 900)
@@ -262,6 +293,33 @@ await screenshot('workspace-groups-long-content-1440', 1440, 900)
 await evaluate(`window.astraDesktop.updateWorkspace(${JSON.stringify(created.id)}, { name: "QA 工作区" })`, apiContext)
 await evaluate(`window.astraDesktop.updateConversationMetadata([${JSON.stringify(activePreviewId)}], { title: "QA preview conversation" })`, apiContext)
 await waitFor(`document.querySelector('.workspace-group-select[aria-current="page"]')?.getAttribute('aria-label') === '切换工作区 QA 工作区'`)
+
+await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false })
+await evaluate('document.querySelector(".mobile-menu").click()')
+await waitFor('Boolean(document.querySelector(".ant-drawer-open .recent-conversation-group"))')
+await waitFor(`(() => {
+  const rect = document.querySelector('.ant-drawer-open .ant-drawer-content-wrapper').getBoundingClientRect();
+  return rect.left >= -1 && rect.right <= innerWidth + 1;
+})()`)
+await screenshot('workspace-recent-390', 390, 844)
+const mobileRecentLayout = await evaluate(`(() => {
+  const drawer = document.querySelector('.ant-drawer-open .ant-drawer-content-wrapper').getBoundingClientRect();
+  const sidebar = document.querySelector('.ant-drawer-open .sidebar');
+  return {
+    bodyWidth: document.body.scrollWidth,
+    viewportWidth: innerWidth,
+    drawerLeft: drawer.left,
+    drawerRight: drawer.right,
+    sidebarWidth: sidebar.clientWidth,
+    sidebarContentWidth: sidebar.scrollWidth,
+  };
+})()`)
+assert(mobileRecentLayout.bodyWidth <= mobileRecentLayout.viewportWidth, 'Mobile recent conversations caused horizontal page overflow.')
+assert(mobileRecentLayout.sidebarContentWidth <= mobileRecentLayout.sidebarWidth, 'Mobile recent conversations overflowed the sidebar.')
+assert(mobileRecentLayout.drawerLeft >= -1 && mobileRecentLayout.drawerRight <= mobileRecentLayout.viewportWidth + 1, `Mobile recent conversation drawer exceeds the viewport: ${JSON.stringify(mobileRecentLayout)}`)
+await pressKey('Escape', 'Escape', 27)
+await waitFor('!document.querySelector(".ant-drawer-open")')
+await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
 
 await openMenu('QA 工作区')
 const menuText = await evaluate('document.querySelector(".workspace-menu-overlay").textContent')
@@ -365,6 +423,6 @@ const focusLabel = await evaluate('document.activeElement?.getAttribute("aria-la
 assert(focusLabel === '切换工作区 QA 已改名', `Focus did not return to the workspace button: ${focusLabel}`)
 assert(errors.length === 0, `Renderer errors: ${JSON.stringify(errors)}`)
 
-await writeFile(new URL('../test-evidence/workspace-result.json', import.meta.url), `${JSON.stringify({ edited, desktopLayout, longContentLayout, mobileNavigationLayout, layout, errors }, null, 2)}\n`)
-console.log(JSON.stringify({ edited, removablePathPreserved: true, desktopLayout, longContentLayout, mobileNavigationLayout, layout, errors }, null, 2))
+await writeFile(new URL('../test-evidence/workspace-result.json', import.meta.url), `${JSON.stringify({ edited, recentState, desktopLayout, longContentLayout, mobileRecentLayout, mobileNavigationLayout, layout, errors }, null, 2)}\n`)
+console.log(JSON.stringify({ edited, removablePathPreserved: true, recentState, desktopLayout, longContentLayout, mobileRecentLayout, mobileNavigationLayout, layout, errors }, null, 2))
 socket.close()
