@@ -520,7 +520,7 @@ export async function recoverCodexImportMetadata(
     if (!entry.id || !sourcePath || !entry.snapshotPath) continue
     let isolated: Awaited<ReturnType<typeof ensureCodexWorkspace>>
     try {
-      isolated = await ensureCodexWorkspace(data, sourcePath, false, true, false, false)
+      isolated = await ensureCodexWorkspace(data, sourcePath, false, false, false, false)
     } catch {
       continue
     }
@@ -722,7 +722,7 @@ async function importResources(codexHome: string, snapshotRoot: string, workspac
 
 async function ensureCodexWorkspace(data: CodexImportData, sourcePath: string, upgradeLegacy = false, importSkills = true, retainEmpty = false, allowCreate = true): Promise<{ workspace: Workspace; migrated: boolean; sourceAvailable: boolean }> {
   const copy = await copyCodexWorkspace(sourcePath, { upgradeLegacy, allowCreate })
-  if (importSkills) await importCodexWorkspaceSkills(copy.sourcePath, copy.path, codexImportRoot()).catch(() => undefined)
+  if (importSkills && copy.sourceAvailable) await importCodexWorkspaceSkills(copy.sourcePath, copy.path, codexImportRoot()).catch(() => undefined)
   const importedWorkspace = data.workspaces.find((workspace) => workspace.codexSourcePath === copy.sourcePath || workspace.path === copy.path)
   if (importedWorkspace) {
     const migrated = importedWorkspace.path !== copy.path

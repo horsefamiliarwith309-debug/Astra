@@ -284,6 +284,7 @@ describe('Codex import preservation', () => {
     expect(await recoverCodexImportMetadata(data)).toBe(true)
     expect(data.conversations[0].id).toBe('codex:orphan-1')
     expect(data.conversations[0].messages[0].text).toBe('不要丢失')
+    await expect(readFile(path.join(data.workspaces[0].path, '.astra', 'codex-skills-import.json'), 'utf8')).rejects.toThrow()
     expect(await recoverCodexImportMetadata(data)).toBe(false)
   })
 
