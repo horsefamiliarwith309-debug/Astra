@@ -224,6 +224,44 @@ describe('Codex import preservation', () => {
     expect(result.conversations).toBe(0)
   })
 
+  it('imports only selected workspaces and preserves unselected conversations and resources', async () => {
+    const selected = path.join(root, 'selected-project')
+    const other = path.join(root, 'other-project')
+    await mkdir(selected, { recursive: true })
+    await mkdir(other, { recursive: true })
+    const now = Date.now()
+    const database = new DatabaseSync(path.join(codexHome, 'state_5.sqlite'))
+    const insert = database.prepare('insert into threads (id, title, cwd, model, created_at, updated_at, rollout_path, first_user_message, preview, archived) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    insert.run('selected-1', '选中项目', selected, 'test', now, now, '', '选中项目', '', 0)
+    insert.run('other-1', '其他项目', other, 'test', now, now, '', '其他项目', '', 0)
+    database.close()
+    const data = {
+      workspaces: [{ id: 'other', path: other, name: 'other-project', managed: true, codexSourcePath: other }],
+      conversations: [{ id: 'codex:other-1', workspaceId: 'other', title: '保留其他会话', model: 'test', messages: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), source: 'codex' as const }],
+      codexImport: null,
+      restrictWorkspaces: true,
+      deletedConversationIds: [] as string[],
+      settings: { model: 'test', permissionMode: 'prompt' as const, activeWorkspaceId: 'other', activeConversationId: 'codex:other-1' },
+    }
+    const resources = { automations: false, memories: false, skills: false, mcpServers: false, plugins: false }
+    const result = await importCodexSnapshot(data, async () => {}, { selectedWorkspaces: [selected], resources })
+
+    expect(result.imported).toBe(1)
+    expect(result.workspaces).toBe(1)
+    expect(result.automations + result.memories + result.skills + result.mcpServers + result.plugins).toBe(0)
+    expect(data.conversations.map((conversation) => conversation.id)).toEqual(expect.arrayContaining(['codex:selected-1', 'codex:other-1']))
+    expect(data.workspaces).toHaveLength(2)
+    const activeIds = JSON.parse(await readFile(path.join(state.userData, 'imports', 'codex', 'active-threads.json'), 'utf8'))
+    expect(activeIds).toEqual(expect.arrayContaining(['selected-1', 'other-1']))
+
+    const workspaceOnly = { workspaces: [], conversations: [] as Conversation[], codexImport: null, restrictWorkspaces: true, deletedConversationIds: [] as string[] }
+    const workspaceResult = await importCodexSnapshot(workspaceOnly, async () => {}, { includeConversations: false, selectedWorkspaces: [selected], resources })
+    expect(workspaceResult.conversations).toBe(0)
+    expect(workspaceResult.workspaces).toBe(1)
+    expect(workspaceOnly.conversations).toEqual([])
+    expect(workspaceOnly.workspaces).toHaveLength(1)
+  })
+
   it('reconciles orphan snapshots even when prior import metadata exists', async () => {
     const source = path.join(root, 'orphan-project')
     await mkdir(source, { recursive: true })

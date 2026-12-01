@@ -41,6 +41,7 @@ export interface Workspace {
   available?: boolean
   managed?: boolean
   codexSourcePath?: string
+  retainEmpty?: boolean
   instructionsEnabled?: boolean
   nameCustomized?: boolean
   pinned?: boolean
@@ -736,6 +737,7 @@ export interface CodexDetection {
   mcpServers: number
   plugins: number
   unavailableWorkspaces: number
+  workspaceItems: Array<{ path: string; name: string; conversations: number; available: boolean }>
 }
 
 export interface CodexImportSummary {
@@ -755,7 +757,10 @@ export interface CodexImportSummary {
 
 export interface CodexImportOptions {
   includeArchived?: boolean
-  workspaceMode?: 'worktree' | 'full'
+  includeConversations?: boolean
+  includeWorkspaces?: boolean
+  selectedWorkspaces?: string[]
+  resources?: Partial<Record<'automations' | 'memories' | 'skills' | 'mcpServers' | 'plugins', boolean>>
 }
 
 export interface CodexImportResult extends CodexImportSummary {

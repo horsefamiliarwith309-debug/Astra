@@ -97,8 +97,8 @@ try {
     await send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode, ...(key === ' ' ? { text: ' ' } : {}) })
     await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode })
   }
-  const clickMode = (label) => evaluate(`(() => {
-    const item = [...document.querySelectorAll('.codex-workspace-mode .ant-segmented-item')].find((element) => element.textContent.includes(${JSON.stringify(label)}));
+  const clickText = (selector, label) => evaluate(`(() => {
+    const item = [...document.querySelectorAll(${JSON.stringify(selector)})].find((element) => element.getClientRects().length && element.textContent.replace(/\\s+/g, '').includes(${JSON.stringify(label)}.replace(/\\s+/g, '')));
     if (!item) throw new Error('Missing mode: ' + ${JSON.stringify(label)});
     item.click();
   })()`)
@@ -112,25 +112,41 @@ try {
   await waitFor('document.querySelector(".codex-source-card")?.textContent.includes("保留 Git 改动")')
   await screenshot('codex-import-worktree-1440', 1440, 900)
 
-  await clickMode('完整文件')
-  await waitFor('document.querySelector(".codex-workspace-mode")?.textContent.includes("包含忽略文件")')
-  await screenshot('codex-import-full-1440', 1440, 900)
+  await clickText('.codex-source-card button', '选择内容')
+  if (process.env.DEBUG_ONLY) console.log(await evaluate('document.body.innerText'))
+  await waitFor('Boolean(document.querySelector(".codex-import-selection-modal .ant-modal"))')
+  await screenshot('codex-import-selection-1440', 1440, 900)
+  await clickText('.codex-selection-workspace-tools button', '清空')
+  await evaluate(`(() => {
+    const input = document.querySelector('input[aria-label="搜索 Codex 工作区"]');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'matirxflow');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`)
+  await waitFor('document.querySelectorAll(".codex-selection-workspace-item").length === 1')
+  await evaluate('document.querySelector(".codex-selection-workspace-item input").click()')
+  await clickText('.codex-selection-resources .ant-checkbox-wrapper', 'Skill（')
+  await clickText('.codex-import-selection-modal .ant-modal-footer button', '使用选择')
+  if (process.env.DEBUG_ONLY) console.log(await evaluate('document.body.innerText'))
+  await waitFor('document.body.innerText.includes("已自定义内容")')
+  await screenshot('codex-import-selected-1440', 1440, 900)
+  await clickText('.codex-workspace-mode button', '恢复全部')
+  await waitFor('document.body.innerText.includes("全部内容")')
 
-  await evaluate('document.querySelectorAll(".codex-workspace-mode input")[0].focus()')
+  await clickText('.codex-source-card button', '选择内容')
+  await clickText('.codex-selection-workspace-tools button', '清空')
+  await evaluate('document.querySelector(".codex-selection-workspace-item input").focus()')
   await press(' ', 'Space', 32)
-  await waitFor('document.querySelector(".codex-workspace-mode")?.textContent.includes("保留 Git 改动")')
-  await evaluate('document.querySelectorAll(".codex-workspace-mode input")[1].focus()')
-  await press(' ', 'Space', 32)
-  await waitFor('document.querySelector(".codex-workspace-mode")?.textContent.includes("包含忽略文件")')
-  await clickMode('精简 worktree')
+  await waitFor('document.querySelector(".codex-selection-workspace-item input").checked')
+  await clickText('.codex-import-selection-modal .ant-modal-footer button', '取消')
 
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false })
-  await evaluate('document.querySelector(".codex-workspace-mode").scrollIntoView({ block: "center" })')
+  await clickText('.codex-source-card button', '选择内容')
+  await waitFor('Boolean(document.querySelector(".codex-import-selection-modal .ant-modal"))')
   await new Promise((resolve) => setTimeout(resolve, 300))
   const mobileScreenshot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
   await writeFile(path.join(evidence, 'codex-import-worktree-390.png'), Buffer.from(mobileScreenshot.data, 'base64'))
   const layout = await evaluate(`(() => {
-    const mode = document.querySelector('.codex-workspace-mode');
+    const mode = document.querySelector('.codex-import-selection-modal .ant-modal');
     const rect = mode.getBoundingClientRect();
     return {
       viewport: window.innerWidth,
@@ -142,9 +158,9 @@ try {
     };
   })()`)
   assert(layout.documentWidth <= layout.viewport, `Unexpected horizontal overflow: ${JSON.stringify(layout)}`)
-  assert(layout.modeLeft >= 0 && layout.modeRight <= layout.viewport, `Mode control is clipped: ${JSON.stringify(layout)}`)
+  assert(layout.modeLeft >= 0 && layout.modeRight <= layout.viewport, `Selection modal is clipped: ${JSON.stringify(layout)}`)
   assert.equal(errors.length, 0, JSON.stringify(errors))
-  await writeFile(path.join(evidence, 'codex-import-worktree-result.json'), `${JSON.stringify({ layout, errors, screenshots: ['codex-import-worktree-1440.png', 'codex-import-full-1440.png', 'codex-import-worktree-390.png'] }, null, 2)}\n`)
+  await writeFile(path.join(evidence, 'codex-import-worktree-result.json'), `${JSON.stringify({ layout, errors, screenshots: ['codex-import-worktree-1440.png', 'codex-import-selection-1440.png', 'codex-import-selected-1440.png', 'codex-import-worktree-390.png'] }, null, 2)}\n`)
   console.log(JSON.stringify({ ok: true, layout }))
 } finally {
   if (socket) socket.close()

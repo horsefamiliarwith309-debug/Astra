@@ -126,6 +126,7 @@ export async function detectCodexResources(restrictWorkspaces = true, includeArc
     mcpServers: 0,
     plugins: 0,
     unavailableWorkspaces: 0,
+    workspaceItems: [],
   }
   if (!await fileExists(path.join(codexHome, 'state_5.sqlite'))) return empty
   const historyPath = path.join(codexHome, 'thread_history_1.sqlite')
@@ -137,6 +138,7 @@ export async function detectCodexResources(restrictWorkspaces = true, includeArc
   let rolloutPaths: string[] = []
   let rolloutThreadIds: string[] = []
   let historyConversations = 0
+  const workspaceConversationCounts = new Map<string, number>()
   await withCodexDatabase(path.join(codexHome, 'state_5.sqlite'), (database) => {
     const rows = database.prepare('select cwd, rollout_path, archived, id from threads').all() as unknown as Array<{ cwd: unknown; rollout_path: unknown; archived?: unknown; id: unknown }>
     const activeRows = rows.filter((row) => {
@@ -145,6 +147,10 @@ export async function detectCodexResources(restrictWorkspaces = true, includeArc
       return row.archived !== 1 && row.archived !== true && (!rolloutPath || !isArchivedCodexRollout(codexHome, rolloutPath))
     })
     const cwds = activeRows.map((row) => stringValue(row.cwd)).filter((value): value is string => Boolean(value))
+    for (const cwd of cwds) {
+      const resolved = path.resolve(cwd)
+      workspaceConversationCounts.set(resolved, (workspaceConversationCounts.get(resolved) || 0) + 1)
+    }
     conversations = activeRows.length
     historyConversations = activeRows.filter((row) => historyIds.has(String(row.id))).length
     allowedConversations = restrictWorkspaces ? cwds.filter(isAllowedWorkspacePath).length : cwds.length
@@ -201,6 +207,12 @@ export async function detectCodexResources(restrictWorkspaces = true, includeArc
     mcpServers,
     plugins,
     unavailableWorkspaces: workspacePaths.filter((workspacePath, index) => (!restrictWorkspaces || isAllowedWorkspacePath(workspacePath)) && !availability[index]).length,
+    workspaceItems: workspacePaths.map((workspacePath, index) => ({
+      path: workspacePath,
+      name: workspaceDefinition(workspacePath).name,
+      conversations: workspaceConversationCounts.get(workspacePath) || 0,
+      available: availability[index],
+    })),
   }
 }
 
@@ -212,19 +224,29 @@ export async function importCodexSnapshot(
   const codexHome = path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'))
   const snapshotRoot = codexImportRoot()
   await mkdir(snapshotRoot, { recursive: true })
-  const legacyUpgrades = await upgradeLegacyCodexWorkspaces(options.workspaceMode)
+  const includeConversations = options.includeConversations !== false
+  const includeWorkspaces = options.includeWorkspaces !== false
+  if (includeConversations && !includeWorkspaces) throw new Error('导入 Codex 对话时需要同时导入对应工作区。')
+  const selectedPaths = options.selectedWorkspaces ? new Set(options.selectedWorkspaces.map((workspacePath) => path.resolve(workspacePath))) : null
+  const legacyUpgrades = await upgradeLegacyCodexWorkspaces({ sourcePaths: options.selectedWorkspaces })
   for (const failure of legacyUpgrades.filter((entry) => !entry.upgraded && entry.reason)) {
     console.warn('Codex legacy workspace upgrade skipped:', failure.sourcePath, failure.reason)
   }
   const restrictWorkspaces = data.restrictWorkspaces !== false
   const deletedIds = new Set(data.deletedConversationIds || [])
-  const threads = (await readCodexThreads(codexHome, options.includeArchived === true)).filter((thread) => (
+  const baseThreads = (await readCodexThreads(codexHome, options.includeArchived === true)).filter((thread) => (
     !deletedIds.has(`codex:${thread.id}`)
     && (!restrictWorkspaces || isAllowedWorkspacePath(thread.cwd))
   ))
-  const activeIds = new Set(threads.map((thread) => thread.id))
+  const candidateThreads = selectedPaths ? baseThreads.filter((thread) => selectedPaths.has(path.resolve(thread.cwd))) : baseThreads
+  const threads = includeConversations ? candidateThreads : []
+  const activeIds = new Set(baseThreads.map((thread) => thread.id))
   const manifest = await readManifest(snapshotRoot)
-  const nextManifest: ImportManifest = { version: 1, importedAt: new Date().toISOString(), threads: {} }
+  const nextManifest: ImportManifest = {
+    version: 1,
+    importedAt: new Date().toISOString(),
+    threads: selectedPaths || !includeConversations ? { ...manifest.threads } : {},
+  }
   const importedWorkspaces = new Map<string, { workspace: Workspace; sourceAvailable: boolean }>()
   let imported = 0
   let updated = 0
@@ -233,7 +255,8 @@ export async function importCodexSnapshot(
   let fullConversations = 0
   let metadataOnlyConversations = 0
   let skippedEmpty = 0
-  const metadataOnlyIds = new Set<string>()
+  const previousIndex = JSON.parse(await readFile(path.join(snapshotRoot, 'conversation-index.json'), 'utf8').catch(() => '[]')) as Array<{ id?: unknown; metadataOnly?: unknown }>
+  const metadataOnlyIds = new Set<string>(previousIndex.filter((entry) => entry.metadataOnly === true && typeof entry.id === 'string').map((entry) => entry.id as string))
   const historyPath = path.join(codexHome, 'thread_history_1.sqlite')
   const history = await readCodexHistoryFingerprint(historyPath)
 
@@ -307,7 +330,7 @@ export async function importCodexSnapshot(
       const id = `codex:${thread.id}`
       const existing = data.conversations.find((conversation) => conversation.id === id || conversation.sourcePath === snapshotPath)
       const previousWorkspace = existing ? data.workspaces.find((item) => item.id === existing.workspaceId) : undefined
-      const { workspace, sourceAvailable } = await ensureCodexWorkspace(data, thread.cwd, options.workspaceMode, true)
+      const { workspace, sourceAvailable } = await ensureCodexWorkspace(data, thread.cwd, true, options.resources?.skills !== false)
       importedWorkspaces.set(thread.cwd, { workspace, sourceAvailable })
       if (existing) {
         const continued = Boolean(existing.runtimeId || existing.astraSnapshotPath)
@@ -355,9 +378,17 @@ export async function importCodexSnapshot(
     }
   }
 
+  if (!includeConversations && includeWorkspaces) {
+    const sourcePaths = [...new Set(candidateThreads.map((thread) => thread.cwd))]
+    for (const sourcePath of sourcePaths) {
+      const { workspace, sourceAvailable } = await ensureCodexWorkspace(data, sourcePath, true, options.resources?.skills !== false, true)
+      importedWorkspaces.set(sourcePath, { workspace, sourceAvailable })
+    }
+  }
+
   const workspacePaths = new Map([...importedWorkspaces].map(([sourcePath, entry]) => [path.resolve(sourcePath), entry.workspace.path]))
-  const resources = await importResources(codexHome, snapshotRoot, workspacePaths)
-  const resourceActivation = await activateImportedResources(snapshotRoot, codexHome).catch(() => undefined)
+  const resources = await importResources(codexHome, snapshotRoot, workspacePaths, options.resources)
+  const resourceActivation = await activateImportedResources(snapshotRoot, codexHome, options.resources).catch(() => undefined)
   if (restrictWorkspaces) {
     const policy = applyWorkspacePolicy({
       workspaces: data.workspaces,
@@ -489,7 +520,7 @@ export async function recoverCodexImportMetadata(
     if (!entry.id || !sourcePath || !entry.snapshotPath) continue
     let isolated: Awaited<ReturnType<typeof ensureCodexWorkspace>>
     try {
-      isolated = await ensureCodexWorkspace(data, sourcePath)
+      isolated = await ensureCodexWorkspace(data, sourcePath, false, true, false, false)
     } catch {
       continue
     }
@@ -502,6 +533,10 @@ export async function recoverCodexImportMetadata(
         existing.runtimeId = undefined
         existing.contextSeeded = false
         existing.resumeUnavailable = false
+        changed = true
+      }
+      if (!isolated.sourceAvailable && !existing.resumeUnavailable) {
+        existing.resumeUnavailable = true
         changed = true
       }
       if (!existing.runtimeId && !existing.astraSnapshotPath && snapshot && snapshot.messages.length > existing.messages.length) {
@@ -526,6 +561,7 @@ export async function recoverCodexImportMetadata(
         astraSnapshotPath: entry.astraSnapshotPath,
         runtimeId: entry.runtimeId,
         contextSeeded: entry.contextSeeded,
+        resumeUnavailable: !isolated.sourceAvailable,
       })
       changed = true
     }
@@ -600,38 +636,45 @@ async function readCodexThreads(codexHome: string, includeArchived: boolean): Pr
   })
 }
 
-async function importResources(codexHome: string, snapshotRoot: string, workspacePaths: Map<string, string>): Promise<ImportCounts> {
+async function importResources(codexHome: string, snapshotRoot: string, workspacePaths: Map<string, string>, selection: CodexImportOptions['resources'] = {}): Promise<ImportCounts> {
   const counts: ImportCounts = { automations: 0, memories: 0, skills: 0, mcpServers: 0, plugins: 0 }
-  const automationsRoot = path.join(codexHome, 'automations')
-  const automationTarget = path.join(snapshotRoot, 'automations')
-  await rm(automationTarget, { recursive: true, force: true })
-  await mkdir(automationTarget, { recursive: true })
-  for (const entry of await readdir(automationsRoot, { withFileTypes: true }).catch(() => [])) {
-    if (!entry.isDirectory()) continue
-    const source = path.join(automationsRoot, entry.name, 'automation.toml')
-    if (!await fileExists(source)) continue
-    try {
-      const parsed = TOML.parse(await readFile(source, 'utf8')) as Record<string, unknown>
-      await writeJson(path.join(automationTarget, `${safeId(entry.name)}.json`), sanitizeValue(parsed))
-      counts.automations += 1
-    } catch {
-      continue
+  if (selection.automations !== false) {
+    const automationsRoot = path.join(codexHome, 'automations')
+    const automationTarget = path.join(snapshotRoot, 'automations')
+    await rm(automationTarget, { recursive: true, force: true })
+    await mkdir(automationTarget, { recursive: true })
+    for (const entry of await readdir(automationsRoot, { withFileTypes: true }).catch(() => [])) {
+      if (!entry.isDirectory()) continue
+      const source = path.join(automationsRoot, entry.name, 'automation.toml')
+      if (!await fileExists(source)) continue
+      try {
+        const parsed = TOML.parse(await readFile(source, 'utf8')) as Record<string, unknown>
+        await writeJson(path.join(automationTarget, `${safeId(entry.name)}.json`), sanitizeValue(parsed))
+        counts.automations += 1
+      } catch {
+        continue
+      }
     }
   }
 
-  const skillsSource = path.join(codexHome, 'skills')
-  const skillsTarget = path.join(snapshotRoot, 'skills')
-  await rm(skillsTarget, { recursive: true, force: true })
-  await mkdir(skillsTarget, { recursive: true })
-  await copyTextSnapshot(skillsSource, skillsTarget)
-  counts.skills = await countTopLevelManifests(skillsSource, 'SKILL.md')
+  if (selection.skills !== false) {
+    const skillsSource = path.join(codexHome, 'skills')
+    const skillsTarget = path.join(snapshotRoot, 'skills')
+    await rm(skillsTarget, { recursive: true, force: true })
+    await mkdir(skillsTarget, { recursive: true })
+    await copyTextSnapshot(skillsSource, skillsTarget)
+    counts.skills = await countTopLevelManifests(skillsSource, 'SKILL.md')
+  }
 
-  const pluginsSource = path.join(codexHome, 'plugins')
-  const pluginsTarget = path.join(snapshotRoot, 'plugins')
-  await rm(pluginsTarget, { recursive: true, force: true })
-  await mkdir(pluginsTarget, { recursive: true })
-  const cachedPluginCount = await copyTextSnapshot(pluginsSource, pluginsTarget)
-  counts.plugins = cachedPluginCount
+  let cachedPluginCount = 0
+  if (selection.plugins !== false) {
+    const pluginsSource = path.join(codexHome, 'plugins')
+    const pluginsTarget = path.join(snapshotRoot, 'plugins')
+    await rm(pluginsTarget, { recursive: true, force: true })
+    await mkdir(pluginsTarget, { recursive: true })
+    cachedPluginCount = await copyTextSnapshot(pluginsSource, pluginsTarget)
+    counts.plugins = cachedPluginCount
+  }
 
   const configPath = path.join(codexHome, 'config.toml')
   const config = await readFile(configPath, 'utf8').catch(() => '')
@@ -642,15 +685,19 @@ async function importResources(codexHome: string, snapshotRoot: string, workspac
     const projects = Object.keys(asRecord(parsed.projects) || {})
       .map((projectPath) => ({ path: workspacePaths.get(path.resolve(projectPath)) }))
       .filter((project): project is { path: string } => Boolean(project.path))
-    await writeJson(path.join(snapshotRoot, 'mcp-servers.json'), { importedAt: new Date().toISOString(), servers: mcpServers })
-    await writeJson(path.join(snapshotRoot, 'plugin-config.json'), { importedAt: new Date().toISOString(), plugins })
     await writeJson(path.join(snapshotRoot, 'projects.json'), { importedAt: new Date().toISOString(), projects })
-    counts.mcpServers = Object.keys(asRecord(mcpServers) || {}).length
-    counts.plugins = Object.keys(asRecord(plugins) || {}).length || cachedPluginCount
+    if (selection.mcpServers !== false) {
+      await writeJson(path.join(snapshotRoot, 'mcp-servers.json'), { importedAt: new Date().toISOString(), servers: mcpServers })
+      counts.mcpServers = Object.keys(asRecord(mcpServers) || {}).length
+    }
+    if (selection.plugins !== false) {
+      await writeJson(path.join(snapshotRoot, 'plugin-config.json'), { importedAt: new Date().toISOString(), plugins })
+      counts.plugins = Object.keys(asRecord(plugins) || {}).length || cachedPluginCount
+    }
   }
 
   const memoriesPath = path.join(codexHome, 'memories_1.sqlite')
-  if (await fileExists(memoriesPath)) {
+  if (selection.memories !== false && await fileExists(memoriesPath)) {
     const memories = await withCodexDatabase(memoriesPath, (database) => {
       const rows = database.prepare(`
         select thread_id, raw_memory, rollout_summary, rollout_slug, generated_at, usage_count, last_usage
@@ -673,9 +720,9 @@ async function importResources(codexHome: string, snapshotRoot: string, workspac
   return counts
 }
 
-async function ensureCodexWorkspace(data: CodexImportData, sourcePath: string, workspaceMode: CodexImportOptions['workspaceMode'] = 'worktree', upgradeLegacy = false): Promise<{ workspace: Workspace; migrated: boolean; sourceAvailable: boolean }> {
-  const copy = await copyCodexWorkspace(sourcePath, { workspaceMode, upgradeLegacy })
-  await importCodexWorkspaceSkills(copy.sourcePath, copy.path, codexImportRoot()).catch(() => undefined)
+async function ensureCodexWorkspace(data: CodexImportData, sourcePath: string, upgradeLegacy = false, importSkills = true, retainEmpty = false, allowCreate = true): Promise<{ workspace: Workspace; migrated: boolean; sourceAvailable: boolean }> {
+  const copy = await copyCodexWorkspace(sourcePath, { upgradeLegacy, allowCreate })
+  if (importSkills) await importCodexWorkspaceSkills(copy.sourcePath, copy.path, codexImportRoot()).catch(() => undefined)
   const importedWorkspace = data.workspaces.find((workspace) => workspace.codexSourcePath === copy.sourcePath || workspace.path === copy.path)
   if (importedWorkspace) {
     const migrated = importedWorkspace.path !== copy.path
@@ -683,6 +730,7 @@ async function ensureCodexWorkspace(data: CodexImportData, sourcePath: string, w
     importedWorkspace.codexSourcePath = copy.sourcePath
     importedWorkspace.managed = true
     importedWorkspace.available = copy.sourceAvailable
+    importedWorkspace.retainEmpty = retainEmpty
     return { workspace: importedWorkspace, migrated, sourceAvailable: copy.sourceAvailable }
   }
 
@@ -696,6 +744,7 @@ async function ensureCodexWorkspace(data: CodexImportData, sourcePath: string, w
       sourceWorkspace.codexSourcePath = copy.sourcePath
       sourceWorkspace.managed = true
       sourceWorkspace.available = copy.sourceAvailable
+      sourceWorkspace.retainEmpty = retainEmpty
       if (!sourceWorkspace.nameCustomized) {
         const definition = workspaceDefinition(copy.sourcePath)
         if (definition) sourceWorkspace.name = definition.name
@@ -713,6 +762,7 @@ async function ensureCodexWorkspace(data: CodexImportData, sourcePath: string, w
     available: copy.sourceAvailable,
     managed: true,
     codexSourcePath: copy.sourcePath,
+    retainEmpty,
   }
   data.workspaces.push(workspace)
   return { workspace, migrated: false, sourceAvailable: copy.sourceAvailable }

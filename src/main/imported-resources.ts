@@ -1,7 +1,7 @@
 import { cp, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import type { CodexResourceActivation, ImportedAutomationInfo, ImportedPluginInfo } from '@shared/types'
+import type { CodexImportOptions, CodexResourceActivation, ImportedAutomationInfo, ImportedPluginInfo } from '@shared/types'
 import { diagnoseImportedPlugin, pluginMcpConfigurations, pluginSkillSources, readPluginManifests } from './plugin-diagnostics'
 
 type JsonRecord = Record<string, unknown>
@@ -216,13 +216,17 @@ async function activateMcpServers(snapshotRoot: string, stateRoot: string): Prom
   return { total: entries.length, activated, pending, conflicts }
 }
 
-export async function activateImportedResources(snapshotRoot: string, codexHome: string): Promise<CodexResourceActivation> {
+export async function activateImportedResources(snapshotRoot: string, codexHome: string, selection: CodexImportOptions['resources'] = {}): Promise<CodexResourceActivation> {
   const stateRoot = astraUserStateRoot()
+  const emptySkills: CodexResourceActivation['skills'] = { total: 0, activated: 0, conflicts: [] }
+  const emptyMcp: CodexResourceActivation['mcpServers'] = { total: 0, activated: 0, pending: [], conflicts: [] }
   const [skills, mcpServers, inventory] = await Promise.all([
-    activateSkills(snapshotRoot, codexHome, stateRoot),
-    activateMcpServers(snapshotRoot, stateRoot),
+    selection.skills === false ? Promise.resolve(emptySkills) : activateSkills(snapshotRoot, codexHome, stateRoot),
+    selection.mcpServers === false ? Promise.resolve(emptyMcp) : activateMcpServers(snapshotRoot, stateRoot),
     readImportedResourceInventory(snapshotRoot),
   ])
+  if (selection.plugins === false) inventory.plugins = []
+  if (selection.automations === false) inventory.automations = []
   const builtinEquivalent = inventory.plugins.filter((plugin) => plugin.status === 'builtin_equivalent').length
   const ready = inventory.plugins.filter((plugin) => plugin.status === 'ready').length
   const needsSetup = inventory.plugins.filter((plugin) => plugin.status === 'needs_setup').length
