@@ -6,6 +6,7 @@ import { createServer } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { DatabaseSync } from 'node:sqlite'
 import electron from 'electron'
 import { openAppNavigation } from './cdp-navigation.mjs'
 
@@ -13,8 +14,24 @@ const root = fileURLToPath(new URL('..', import.meta.url))
 const temporary = await mkdtemp(path.join(os.tmpdir(), 'astra-codex-import-worktree-ui-'))
 const userData = path.join(temporary, 'user-data')
 const localState = path.join(temporary, 'local-state')
+const codexHome = path.join(temporary, 'codex-home')
+const selectedSource = path.join(temporary, 'source', 'matirxflow')
+const otherSource = path.join(temporary, 'source', 'other-project')
 const evidence = path.join(root, 'test-evidence')
 await mkdir(localState, { recursive: true })
+await mkdir(codexHome, { recursive: true })
+await mkdir(selectedSource, { recursive: true })
+await mkdir(otherSource, { recursive: true })
+await writeFile(path.join(selectedSource, 'README.md'), 'Selected workspace fixture\n')
+await writeFile(path.join(otherSource, 'README.md'), 'Other workspace fixture\n')
+const database = new DatabaseSync(path.join(codexHome, 'state_5.sqlite'))
+database.exec('create table threads (id text, title text, cwd text, model text, created_at integer, updated_at integer, rollout_path text, first_user_message text, preview text, archived integer)')
+const insertThread = database.prepare('insert into threads values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+for (let index = 0; index < 800; index += 1) {
+  insertThread.run(`selected-${index}`, `选中会话 ${index}`, selectedSource, 'test', Date.now(), Date.now(), '', `选中会话 ${index}`, '', 0)
+}
+insertThread.run('other-1', '其他会话', otherSource, 'test', Date.now(), Date.now(), '', '其他会话', '', 0)
+database.close()
 await mkdir(evidence, { recursive: true })
 
 const portServer = createServer()
@@ -31,6 +48,7 @@ const child = spawn(electron, ['.', `--remote-debugging-port=${port}`, `--user-d
     ...process.env,
     ASTRA_DESKTOP_BIN: path.join(root, 'tests', 'fixtures', 'fake-astra.mjs'),
     ASTRA_LOCAL_STATE_ROOT: localState,
+    CODEX_HOME: codexHome,
   },
   stdio: ['ignore', 'pipe', 'pipe'],
 })
@@ -125,10 +143,22 @@ try {
   await waitFor('document.querySelectorAll(".codex-selection-workspace-item").length === 1')
   await evaluate('document.querySelector(".codex-selection-workspace-item input").click()')
   await clickText('.codex-selection-resources .ant-checkbox-wrapper', 'Skill（')
-  await clickText('.codex-import-selection-modal .ant-modal-footer button', '使用选择')
+  await waitFor('document.querySelector(".codex-selection-workspace-heading")?.textContent.includes("已选 1 个")')
+  await clickText('.codex-import-selection-modal .ant-modal-footer button', '确认选择（1）')
   if (process.env.DEBUG_ONLY) console.log(await evaluate('document.body.innerText'))
-  await waitFor('document.body.innerText.includes("已自定义内容")')
+  await waitFor('document.body.innerText.includes("本次已选 1 个工作区")')
+  await waitFor('document.querySelector(".codex-source-card")?.textContent.includes("可导入共")')
+  await new Promise((resolve) => setTimeout(resolve, 350))
   await screenshot('codex-import-selected-1440', 1440, 900)
+  await clickText('.codex-source-card button', '修改选择')
+  await waitFor('document.querySelector(".codex-selection-workspace-heading")?.textContent.includes("已选 1 个")')
+  assert(await evaluate('[...document.querySelectorAll(".codex-selection-workspace-item input")].filter((input) => input.checked).length') === 1, 'Reopening the selector did not preserve the current selection.')
+  await clickText('.codex-import-selection-modal .ant-modal-footer button', '取消')
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  await screenshot('codex-import-selected-390', 390, 844)
+  const mobileSelectedLayout = await evaluate(`({ viewport: window.innerWidth, documentWidth: document.documentElement.scrollWidth })`)
+  assert(mobileSelectedLayout.documentWidth <= mobileSelectedLayout.viewport, `Selected import summary caused horizontal overflow: ${JSON.stringify(mobileSelectedLayout)}`)
+  await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
   await clickText('.codex-workspace-mode button', '恢复全部')
   await waitFor('document.body.innerText.includes("全部内容")')
 
@@ -159,9 +189,32 @@ try {
   })()`)
   assert(layout.documentWidth <= layout.viewport, `Unexpected horizontal overflow: ${JSON.stringify(layout)}`)
   assert(layout.modeLeft >= 0 && layout.modeRight <= layout.viewport, `Selection modal is clipped: ${JSON.stringify(layout)}`)
+  await clickText('.codex-import-selection-modal .ant-modal-footer button', '取消')
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
+  await evaluate(`window.__codexImportProgress = []; window.__codexImportUnsubscribe = window.astraDesktop.onCodexImportProgress((event) => window.__codexImportProgress.push(event))`)
+  await clickText('.codex-source-card button', '导入数据')
+  await waitFor('document.querySelector(".codex-import-progress")?.textContent.includes("条对话")')
+  const progressScreenshot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
+  await writeFile(path.join(evidence, 'codex-import-progress-1440.png'), Buffer.from(progressScreenshot.data, 'base64'))
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false })
+  assert(await evaluate('Boolean(document.querySelector(".codex-import-progress"))'), 'Import finished before narrow progress could be inspected.')
+  const mobileProgressScreenshot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
+  await writeFile(path.join(evidence, 'codex-import-progress-390.png'), Buffer.from(mobileProgressScreenshot.data, 'base64'))
+  const mobileProgressLayout = await evaluate(`({ viewport: window.innerWidth, documentWidth: document.documentElement.scrollWidth })`)
+  assert(mobileProgressLayout.documentWidth <= mobileProgressLayout.viewport, `Import progress caused horizontal overflow: ${JSON.stringify(mobileProgressLayout)}`)
+  await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
+  await waitFor('window.__codexImportProgress.some((event) => event.phase === "completed")', 60_000)
+  await waitFor('!document.querySelector(".codex-import-progress")')
+  const progressEvents = await evaluate('window.__codexImportProgress')
+  const conversationEvents = progressEvents.filter((event) => event.phase === 'conversations')
+  assert(conversationEvents.some((event) => event.phaseCurrent > 0 && event.phaseTotal === 801), 'Conversation progress did not advance through the fixture total.')
+  assert(progressEvents.at(-1).phase === 'completed', 'The final progress event was not completion.')
+  assert(progressEvents.every((event, index) => index === 0 || event.current >= progressEvents[index - 1].current), 'Overall import progress moved backwards.')
+  await evaluate('window.__codexImportUnsubscribe()')
   assert.equal(errors.length, 0, JSON.stringify(errors))
-  await writeFile(path.join(evidence, 'codex-import-worktree-result.json'), `${JSON.stringify({ layout, errors, screenshots: ['codex-import-worktree-1440.png', 'codex-import-selection-1440.png', 'codex-import-selected-1440.png', 'codex-import-worktree-390.png'] }, null, 2)}\n`)
-  console.log(JSON.stringify({ ok: true, layout }))
+  await writeFile(path.join(evidence, 'codex-import-worktree-result.json'), `${JSON.stringify({ layout, mobileSelectedLayout, mobileProgressLayout, progress: { events: progressEvents.length, conversationUpdates: conversationEvents.length, final: progressEvents.at(-1) }, errors, screenshots: ['codex-import-worktree-1440.png', 'codex-import-selection-1440.png', 'codex-import-selected-1440.png', 'codex-import-selected-390.png', 'codex-import-worktree-390.png', 'codex-import-progress-1440.png', 'codex-import-progress-390.png'] }, null, 2)}\n`)
+  console.log(JSON.stringify({ ok: true, layout, progressEvents: progressEvents.length }))
 } finally {
   if (socket) socket.close()
   child.kill('SIGTERM')

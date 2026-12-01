@@ -776,6 +776,17 @@ export interface CodexImportResetResult {
   worktreeWarnings: string[]
 }
 
+export type CodexImportProgressPhase = 'preparing' | 'conversations' | 'workspaces' | 'resources' | 'saving' | 'finalizing' | 'completed'
+
+export interface CodexImportProgress {
+  phase: CodexImportProgressPhase
+  current: number
+  total?: number
+  phaseCurrent?: number
+  phaseTotal?: number
+  startedAt: string
+}
+
 export interface Approval {
   id: string
   conversationId: string
@@ -1011,4 +1022,5 @@ export type DesktopApi = {
   onBrowserState(listener: (state: BrowserSnapshot) => void): () => void
   onAutomationState(listener: (state: AutomationState) => void): () => void
   onVoiceState(listener: (state: VoiceInputState) => void): () => void
+  onCodexImportProgress(listener: (progress: CodexImportProgress) => void): () => void
 }

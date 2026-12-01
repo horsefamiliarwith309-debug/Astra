@@ -6,7 +6,7 @@ import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { DatabaseSync } from 'node:sqlite'
 import TOML from '@iarna/toml'
-import type { ChatMessage, CodexDetection, CodexImportOptions, CodexImportResult, CodexImportSummary, Conversation, DesktopSnapshot, Workspace } from '@shared/types'
+import type { ChatMessage, CodexDetection, CodexImportOptions, CodexImportProgress, CodexImportProgressPhase, CodexImportResult, CodexImportSummary, Conversation, DesktopSnapshot, Workspace } from '@shared/types'
 import { parseCodexJournal } from './codex-journal'
 import { readCodexHistoryFingerprint, readCodexHistoryThread } from './codex-history'
 import { copyCodexWorkspace, isCodexWorkspacePath, removeAllCodexWorkspaces, upgradeLegacyCodexWorkspaces } from './codex-workspace'
@@ -244,7 +244,10 @@ export async function importCodexSnapshot(
   data: CodexImportData,
   save: () => Promise<void>,
   options: CodexImportOptions = {},
+  onProgress: (progress: CodexImportProgress) => void = () => {},
 ): Promise<CodexImportResult> {
+  const startedAt = new Date().toISOString()
+  onProgress({ phase: 'preparing', current: 0, startedAt })
   const codexHome = path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'))
   const snapshotRoot = codexImportRoot()
   await mkdir(snapshotRoot, { recursive: true })
@@ -283,6 +286,16 @@ export async function importCodexSnapshot(
   const metadataOnlyIds = new Set<string>(previousIndex.filter((entry) => entry.metadataOnly === true && typeof entry.id === 'string').map((entry) => entry.id as string))
   const historyPath = path.join(codexHome, 'thread_history_1.sqlite')
   const history = await readCodexHistoryFingerprint(historyPath)
+  const workspaceOnlyPaths = !includeConversations && includeWorkspaces
+    ? [...new Set(candidateThreads.map((thread) => thread.cwd))]
+    : []
+  const totalSteps = threads.length + workspaceOnlyPaths.length + 2
+  let completedSteps = 0
+  const report = (phase: CodexImportProgressPhase, phaseCurrent?: number, phaseTotal?: number) => {
+    onProgress({ phase, current: completedSteps, total: totalSteps, phaseCurrent, phaseTotal, startedAt })
+  }
+  const initialPhase = includeConversations ? 'conversations' : workspaceOnlyPaths.length > 0 ? 'workspaces' : 'resources'
+  report(initialPhase, 0, initialPhase === 'conversations' ? threads.length : initialPhase === 'workspaces' ? workspaceOnlyPaths.length : 1)
 
   for (const thread of threads) {
     try {
@@ -399,20 +412,29 @@ export async function importCodexSnapshot(
     } catch (error) {
       console.warn('Codex conversation import failed:', thread.id, error instanceof Error ? error.message : String(error))
       failed += 1
+    } finally {
+      completedSteps += 1
+      report('conversations', completedSteps, threads.length)
     }
   }
 
-  if (!includeConversations && includeWorkspaces) {
-    const sourcePaths = [...new Set(candidateThreads.map((thread) => thread.cwd))]
-    for (const sourcePath of sourcePaths) {
+  for (const sourcePath of workspaceOnlyPaths) {
+    try {
       const { workspace, sourceAvailable } = await ensureCodexWorkspace(data, sourcePath, true, options.resources?.skills !== false, true)
       importedWorkspaces.set(sourcePath, { workspace, sourceAvailable })
+    } finally {
+      completedSteps += 1
+      report('workspaces', completedSteps - threads.length, workspaceOnlyPaths.length)
     }
   }
 
   const workspacePaths = new Map([...importedWorkspaces].map(([sourcePath, entry]) => [path.resolve(sourcePath), entry.workspace.path]))
+  report('resources', 0, 1)
   const resources = await importResources(codexHome, snapshotRoot, workspacePaths, options.resources)
   const resourceActivation = await activateImportedResources(snapshotRoot, codexHome, options.resources).catch(() => undefined)
+  completedSteps += 1
+  report('resources', 1, 1)
+  report('saving', 0, 1)
   if (restrictWorkspaces) {
     const policy = applyWorkspacePolicy({
       workspaces: data.workspaces,
@@ -463,6 +485,8 @@ export async function importCodexSnapshot(
       }
     }))
   await save()
+  completedSteps += 1
+  report('saving', 1, 1)
   return { ...summary, imported, updated, unchanged, failed }
 }
 

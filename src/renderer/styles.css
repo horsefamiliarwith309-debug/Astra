@@ -779,6 +779,13 @@ button:focus-visible, textarea:focus-visible { outline: 2px solid var(--color-ac
 .codex-selection-workspace-copy small { color: var(--color-muted); font-size: 10px; white-space: nowrap; }
 .codex-selection-workspace-copy code { color: var(--color-muted); font-size: 10px; overflow-wrap: anywhere; }
 .codex-selection-hint { padding-top: 10px; color: var(--color-accent); font-size: 11px; }
+.codex-import-progress { padding: 16px 20px 16px 76px; border-top: 1px solid var(--color-border); }
+.codex-import-progress-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 10px; }
+.codex-import-progress-heading strong { color: var(--color-text); font-size: 12px; font-weight: 600; }
+.codex-import-progress-heading span { flex: 0 0 auto; color: var(--color-muted); font-size: 11px; }
+.codex-import-progress-detail { min-height: 18px; margin-top: 6px; color: var(--color-muted); font-size: 11px; line-height: 18px; }
+.codex-import-progress-wait { min-height: 22px; display: flex; align-items: center; gap: 8px; color: var(--color-muted); font-size: 11px; }
+.codex-import-progress-wait .anticon { color: var(--color-accent); }
 .codex-import-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 20px; padding: 4px 20px 22px 76px; }
 .codex-import-item { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
 .codex-import-item > .anticon { margin-top: 2px; color: var(--color-success); font-size: 12px; }
@@ -1198,7 +1205,9 @@ button:focus-visible, textarea:focus-visible { outline: 2px solid var(--color-ac
   .import-source-main .source-copy { grid-column: 2; grid-row: 1; }
   .import-source-main .source-selection { grid-column: 2; margin-left: 0; white-space: normal; }
   .import-source-main > .ant-btn { grid-column: 2; justify-self: start; }
-  .source-detail, .codex-import-grid { padding-left: 16px; }
+  .source-detail, .codex-import-grid, .codex-import-progress { padding-left: 16px; }
+  .codex-import-progress { padding-right: 16px; }
+  .codex-import-progress-heading { align-items: flex-start; flex-direction: column; gap: 4px; }
   .source-detail { align-items: flex-start; flex-wrap: wrap; }
   .source-detail .ant-checkbox-wrapper { flex: 0 0 auto; }
   .source-detail > span { flex: 1 1 200px; min-width: 0; }
