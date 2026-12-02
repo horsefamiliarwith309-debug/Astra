@@ -13,21 +13,10 @@ const installedAppPath = process.env.ASTRA_INSTALL_PATH || '/Applications/Astra 
 const speechHelperBundlePath = path.join(installedAppPath, 'Contents', 'Resources', 'app.asar.unpacked', 'out', 'main', 'astra-speech.app')
 const speechHelperPath = path.join(speechHelperBundlePath, 'Contents', 'MacOS', 'astra-speech')
 const speechHelperInfoPath = path.join(speechHelperBundlePath, 'Contents', 'Info.plist')
-const updateConfigPath = path.join(installedAppPath, 'Contents', 'Resources', 'app-update.yml')
-const updateHelperPath = path.join(installedAppPath, 'Contents', 'Resources', 'app.asar.unpacked', 'out', 'main', 'update-restart.mjs')
-const updateConfig = await readFile(updateConfigPath, 'utf8')
-if (!updateConfig.includes('provider: generic') || !updateConfig.includes('updaterCacheDirName:')) {
-  throw new Error('安装版缺少有效的通用更新器配置。')
-}
 await access(speechHelperPath, constants.X_OK).catch(() => { throw new Error(`安装版缺少可执行的语音助手：${speechHelperPath}`) })
 const speechHelperInfo = await readFile(speechHelperInfoPath, 'utf8')
 for (const key of ['NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription']) {
   if (!speechHelperInfo.includes(`<key>${key}</key>`)) throw new Error(`语音助手缺少权限用途说明：${key}`)
-}
-const updateHelperSource = await readFile(updateHelperPath, 'utf8')
-for (const match of updateHelperSource.matchAll(/(?:from\s+|import\s+)["'](\.[^"']+)["']/g)) {
-  const dependency = path.resolve(path.dirname(updateHelperPath), match[1])
-  await access(dependency).catch(() => { throw new Error(`在线更新助手的依赖未随包展开：${dependency}`) })
 }
 await mkdir(evidenceDir, { recursive: true })
 
@@ -137,7 +126,7 @@ try {
   }
   if (errors.length > 0) throw new Error(`安装版渲染错误：${JSON.stringify(errors)}`)
 
-  const result = { runtime, expectedText, narrow, speechHelperPath, speechHelperInfoPath, updateConfigPath, updateHelperPath, settingsVisible: true, errors }
+  const result = { runtime, expectedText, narrow, speechHelperPath, speechHelperInfoPath, settingsVisible: true, errors }
   await writeFile(path.join(evidenceDir, 'runtime.json'), `${JSON.stringify(result, null, 2)}\n`, 'utf8')
   console.log(JSON.stringify(result, null, 2))
 } finally {

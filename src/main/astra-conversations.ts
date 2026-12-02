@@ -1,5 +1,5 @@
 import { app } from 'electron'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { link, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { ChatMessage, Conversation } from '@shared/types'
 
@@ -14,12 +14,9 @@ interface AstraConversationSnapshot {
   messages: ChatMessage[]
 }
 
-export class AstraConversationReadError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
-    super(message, options)
-    this.name = 'AstraConversationReadError'
-  }
-}
+type SnapshotRead = { kind: 'found'; snapshot: AstraConversationSnapshot } | { kind: 'missing' | 'unreadable' }
+
+export const conversationRecoveryHint = '此会话的本地记录无法读取，原文件已保留。请检查文件权限或从备份恢复，再重试读取。'
 
 export function astraConversationRoot(): string {
   return path.join(app.getPath('userData'), 'conversations', 'astra')
@@ -35,8 +32,13 @@ export function isAstraConversationPath(filePath: string): boolean {
   return Boolean(relative) && !relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative)
 }
 
-export async function saveAstraConversationSnapshot(conversation: Conversation): Promise<string> {
+export async function saveAstraConversationSnapshot(conversation: Conversation, onlyIfMissing = false): Promise<string> {
   const file = astraConversationPath(conversation.id)
+  const existing = await readAstraConversationSnapshot(file)
+  if (existing.kind === 'unreadable' || (existing.kind === 'found' && existing.snapshot.id !== conversation.id)) {
+    throw new Error(conversationRecoveryHint)
+  }
+  if (onlyIfMissing && existing.kind === 'found') return file
   const snapshot: AstraConversationSnapshot = {
     version: 1,
     source: 'astra',
@@ -49,28 +51,39 @@ export async function saveAstraConversationSnapshot(conversation: Conversation):
   }
   await mkdir(path.dirname(file), { recursive: true })
   const temporary = `${file}.${crypto.randomUUID()}.tmp`
-  await writeFile(temporary, `${JSON.stringify(snapshot, null, 2)}\n`, 'utf8')
-  await rename(temporary, file)
+  try {
+    await writeFile(temporary, `${JSON.stringify(snapshot, null, 2)}\n`, 'utf8')
+    if (onlyIfMissing || existing.kind === 'missing') {
+      await link(temporary, file).catch((error: NodeJS.ErrnoException) => {
+        if (!onlyIfMissing || error.code !== 'EEXIST') throw error
+      })
+    } else {
+      await rename(temporary, file)
+    }
+  } finally {
+    await unlink(temporary).catch(() => undefined)
+  }
   return file
 }
 
-export async function readAstraConversationSnapshot(filePath: string): Promise<AstraConversationSnapshot | null> {
-  if (!isAstraConversationPath(filePath)) return null
-  let serialized: string
+export async function readAstraConversationSnapshot(filePath: string): Promise<SnapshotRead> {
+  if (!isAstraConversationPath(filePath)) return { kind: 'unreadable' }
+  let text: string
   try {
-    serialized = await readFile(filePath, 'utf8')
+    text = await readFile(filePath, 'utf8')
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
-    throw new AstraConversationReadError(`无法读取会话快照 ${filePath}。原文件已保留，请检查磁盘和文件权限。`, { cause: error })
+    return { kind: (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable' }
   }
-  let snapshot: AstraConversationSnapshot
   try {
-    snapshot = JSON.parse(serialized) as AstraConversationSnapshot
-  } catch (error) {
-    throw new AstraConversationReadError(`会话快照 ${filePath} 已损坏。原文件已保留，请从备份恢复。`, { cause: error })
+    const snapshot = JSON.parse(text) as AstraConversationSnapshot | null
+    if (snapshot?.version === 1 && snapshot.source === 'astra' && typeof snapshot.id === 'string'
+      && typeof snapshot.title === 'string' && typeof snapshot.model === 'string'
+      && typeof snapshot.createdAt === 'string' && typeof snapshot.updatedAt === 'string'
+      && Array.isArray(snapshot.messages) && snapshot.messages.every((message) => (
+        message && typeof message.id === 'string' && typeof message.text === 'string' && Array.isArray(message.tools)
+      ))) return { kind: 'found', snapshot }
+  } catch {
+    return { kind: 'unreadable' }
   }
-  if (snapshot.version !== 1 || snapshot.source !== 'astra' || !Array.isArray(snapshot.messages)) {
-    throw new AstraConversationReadError(`会话快照 ${filePath} 格式无效。原文件已保留，请从备份恢复。`)
-  }
-  return snapshot
+  return { kind: 'unreadable' }
 }

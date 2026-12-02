@@ -4,34 +4,16 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { app } from 'electron'
-import type { Workspace, WorkspaceChangeSet, WorkspaceFileChange } from '@shared/types'
+import type { WorkspaceChangeSet, WorkspaceFileChange } from '@shared/types'
 
 const execute = promisify(execFile)
 const MAX_PATCH_BYTES = 10 * 1024 * 1024
 const MAX_LISTED_FILES = 200
-const SHARED_WORKSPACE_UNDO_REASON = '共享工作区只支持审阅改动。为避免误删任务期间的用户修改，撤销和检查点恢复仅限任务专用 worktree。'
 
 export type WorkspaceTreeSnapshot = {
   repoRoot: string
   workspaceRelative: string
   worktreeTree: string
-  indexTree: string | null
-  workspaceIndexTree: string | null
-}
-
-export function workspaceUndoUnavailableReason(workspace: Pick<Workspace, 'managed'>): string | null {
-  return workspace.managed ? null : SHARED_WORKSPACE_UNDO_REASON
-}
-
-export function applyWorkspaceUndoPolicy(changeSet: WorkspaceChangeSet, workspace: Pick<Workspace, 'managed'>): WorkspaceChangeSet {
-  const reason = workspaceUndoUnavailableReason(workspace)
-  if (reason && !changeSet.undoUnavailableReason) changeSet.undoUnavailableReason = reason
-  return changeSet
-}
-
-export function assertWorkspaceUndoAllowed(workspace: Pick<Workspace, 'managed'>): void {
-  const reason = workspaceUndoUnavailableReason(workspace)
-  if (reason) throw new Error(reason)
 }
 
 type GitOptions = { env?: NodeJS.ProcessEnv }
@@ -53,14 +35,6 @@ function isPathInside(parent: string, candidate: string): boolean {
   return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative))
 }
 
-async function workspaceIndexTree(repoRoot: string, workspaceRelative: string, indexTree: string | null): Promise<string | null> {
-  if (!indexTree) return null
-  if (workspaceRelative === '.') return indexTree
-  return git(repoRoot, ['rev-parse', '--verify', `${indexTree}:${workspaceRelative}`])
-    .then((result) => result.stdout.trim())
-    .catch(() => '')
-}
-
 export async function captureWorkspaceTree(workspacePath: string): Promise<WorkspaceTreeSnapshot | null> {
   const resolvedWorkspace = await realpath(workspacePath).catch(() => null)
   if (!resolvedWorkspace) return null
@@ -76,8 +50,7 @@ export async function captureWorkspaceTree(workspacePath: string): Promise<Works
     await git(resolvedRepoRoot, ['read-tree', hasHead ? 'HEAD' : '--empty'], { env })
     await git(resolvedWorkspace, ['add', '-A', '--', '.'], { env })
     const worktreeTree = (await git(resolvedRepoRoot, ['write-tree'], { env })).stdout.trim()
-    const indexTree = await git(resolvedRepoRoot, ['write-tree']).then((result) => result.stdout.trim()).catch(() => null)
-    return { repoRoot: resolvedRepoRoot, workspaceRelative, worktreeTree, indexTree, workspaceIndexTree: await workspaceIndexTree(resolvedRepoRoot, workspaceRelative, indexTree) }
+    return { repoRoot: resolvedRepoRoot, workspaceRelative, worktreeTree }
   } finally {
     await rm(temporary, { recursive: true, force: true })
   }
@@ -129,7 +102,6 @@ export async function createWorkspaceChangeSet(
   }))
   const patch = patchResult.stdout
   const tooLarge = Buffer.byteLength(patch, 'utf8') > MAX_PATCH_BYTES
-  const indexUnavailable = baseline.workspaceIndexTree === null || after.workspaceIndexTree === null
   let patchPath = ''
   if (!tooLarge) {
     const root = changeSetRoot()
@@ -143,19 +115,12 @@ export async function createWorkspaceChangeSet(
     messageId,
     workspaceId,
     createdAt: new Date().toISOString(),
-    baselineTree: baseline.worktreeTree,
-    baselineIndexTree: baseline.indexTree || '',
-    baselineWorkspaceIndexTree: baseline.workspaceIndexTree || '',
-    afterTree: after.worktreeTree,
-    afterIndexTree: after.indexTree || '',
-    afterWorkspaceIndexTree: after.workspaceIndexTree || '',
     files: files.slice(0, MAX_LISTED_FILES),
     fileCount: files.length,
     additions: stats.reduce((total, item) => total + item.additions, 0),
     deletions: stats.reduce((total, item) => total + item.deletions, 0),
     patchPath,
-    ...(tooLarge ? { unavailableReason: '改动超过 10 MB，无法在应用内审阅或撤销。' } : {}),
-    ...(indexUnavailable ? { undoUnavailableReason: 'Git 索引状态异常，无法安全撤销。' } : {}),
+    ...(tooLarge ? { unavailableReason: '改动超过 10 MB，无法在应用内审阅。' } : {}),
   }
 }
 
@@ -163,46 +128,4 @@ export async function readWorkspaceChangeSetPatch(changeSet: WorkspaceChangeSet)
   if (!changeSet.patchPath) throw new Error(changeSet.unavailableReason || '这次任务没有可审阅的 Diff。')
   if (!isPathInside(changeSetRoot(), changeSet.patchPath)) throw new Error('改动记录路径无效。')
   return readFile(changeSet.patchPath, 'utf8')
-}
-
-async function workspaceIndexAfterUndo(current: WorkspaceTreeSnapshot, baselineWorkspaceIndexTree: string, afterIndexTree: string): Promise<string> {
-  if (current.workspaceRelative === '.') return baselineWorkspaceIndexTree
-  const temporary = await mkdtemp(path.join(os.tmpdir(), 'astra-change-index-'))
-  const env = { ...process.env, GIT_INDEX_FILE: path.join(temporary, 'index') }
-  try {
-    await git(current.repoRoot, ['read-tree', afterIndexTree], { env })
-    await git(current.repoRoot, ['rm', '-r', '--cached', '--ignore-unmatch', '--', current.workspaceRelative], { env })
-    if (baselineWorkspaceIndexTree) {
-      await git(current.repoRoot, ['read-tree', `--prefix=${current.workspaceRelative}/`, baselineWorkspaceIndexTree], { env })
-    }
-    return (await git(current.repoRoot, ['write-tree'], { env })).stdout.trim()
-  } finally {
-    await rm(temporary, { recursive: true, force: true })
-  }
-}
-
-export async function undoWorkspaceChangeSet(workspacePath: string, changeSet: WorkspaceChangeSet): Promise<void> {
-  if (changeSet.undoneAt) throw new Error('这次任务的改动已经撤销。')
-  if (changeSet.undoUnavailableReason) throw new Error(changeSet.undoUnavailableReason)
-  if (!changeSet.patchPath) throw new Error(changeSet.unavailableReason || '这次任务没有可撤销的 Diff。')
-  if (!isPathInside(changeSetRoot(), changeSet.patchPath)) throw new Error('改动记录路径无效。')
-  const current = await captureWorkspaceTree(workspacePath)
-  if (!current) throw new Error('当前目录不是可用 Git 工作区。')
-  if (current.worktreeTree !== changeSet.afterTree || !changeSet.afterIndexTree || !changeSet.baselineIndexTree || changeSet.baselineWorkspaceIndexTree === undefined || changeSet.afterWorkspaceIndexTree === undefined || current.workspaceIndexTree === null || current.workspaceIndexTree !== changeSet.afterWorkspaceIndexTree) {
-    throw new Error('任务完成后文件又有新改动，为避免覆盖新内容已拒绝撤销。')
-  }
-  const restoredIndexTree = await workspaceIndexAfterUndo(current, changeSet.baselineWorkspaceIndexTree, current.indexTree!)
-  const beforeUndoIndexTree = current.indexTree!
-  const applyArgs = ['apply', '--binary', '--whitespace=nowarn', changeSet.patchPath]
-  await git(current.repoRoot, ['apply', '--reverse', '--check', ...applyArgs.slice(1)])
-  try {
-    await git(current.repoRoot, ['apply', '--reverse', ...applyArgs.slice(1)])
-    await git(current.repoRoot, ['read-tree', restoredIndexTree])
-    const restored = await captureWorkspaceTree(workspacePath)
-    if (!restored || restored.worktreeTree !== changeSet.baselineTree || restored.indexTree !== restoredIndexTree || restored.workspaceIndexTree !== changeSet.baselineWorkspaceIndexTree) throw new Error('撤销后的工作区校验失败。')
-  } catch (error) {
-    await git(current.repoRoot, ['apply', ...applyArgs.slice(1)]).catch(() => undefined)
-    await git(current.repoRoot, ['read-tree', beforeUndoIndexTree]).catch(() => undefined)
-    throw error
-  }
 }
