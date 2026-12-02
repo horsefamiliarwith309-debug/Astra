@@ -56,11 +56,22 @@ export async function startThreadWithAuthRecovery(
 export async function readAuth(executable: string): Promise<AuthInfo> {
   try {
     const { stdout } = await runCli(executable, ['auth', 'status'])
-    const signedIn = /signed in/i.test(stdout)
-    const summary = stdout.split('\n').filter((line) => /signed in|not signed|expired|login/i.test(line)).join(' · ')
-    return { signedIn, summary: summary || (signedIn ? 'Signed in to MOI.' : 'Sign-in status unavailable.') }
+    return parseAuthStatus(stdout)
   } catch (error) {
-    return { signedIn: false, summary: cliError(error).message }
+    return { signedIn: false, summary: cliError(error).message, loginState: 'idle' }
+  }
+}
+
+export function parseAuthStatus(stdout: string): AuthInfo {
+  const signedOut = /not\s+(?:signed|logged)\s+in|signed\s+out|logged\s+out|\bexpired\b/i.test(stdout)
+  const signedIn = !signedOut && /\b(?:signed|logged)\s+in\b/i.test(stdout)
+  const summary = stdout.split('\n')
+    .filter((line) => /signed\s+in|signed\s+out|logged\s+in|logged\s+out|not\s+(?:signed|logged)|expired|login/i.test(line))
+    .join(' · ')
+  return {
+    signedIn,
+    summary: summary || (signedIn ? 'Signed in to MOI.' : 'Sign-in status unavailable.'),
+    loginState: 'idle',
   }
 }
 
