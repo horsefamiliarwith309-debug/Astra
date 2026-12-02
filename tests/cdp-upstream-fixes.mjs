@@ -87,6 +87,9 @@ try {
   assert.equal(initial.build.appVersion, '0.1.3')
   assert.equal(initial.astraVersion, '0.2.15-test')
   assert.equal(initial.auth.signedIn, true)
+  assert.equal(await evaluate('typeof window.astraDesktop.checkForUpdates'), 'undefined')
+  assert.equal(await evaluate('typeof window.astraDesktop.undoConversationChanges'), 'undefined')
+  assert.equal(await evaluate('typeof window.astraDesktop.restoreConversationCheckpoint'), 'undefined')
 
   const approvalConversation = await evaluate('window.astraDesktop.newConversation()')
   await sendPrompt('请执行需要审批的检查，并分段输出结果。')
@@ -129,6 +132,7 @@ try {
   const settingsText = await evaluate('document.querySelector(".settings-version-button").textContent')
   assert(settingsText.includes('桌面版 0.1.3'))
   assert(settingsText.includes('Astra CLI 0.2.15-test'))
+  assert.equal(await evaluate('document.querySelector(".ant-drawer-open")?.textContent.includes("请退出应用，再手动安装发布渠道提供的新版 DMG")'), true)
   await screenshot('settings-1440')
   await screenshot('settings-390', 390, 844)
   const narrow = await evaluate('({ viewport: innerWidth, body: document.body.scrollWidth, root: document.documentElement.scrollWidth })')
@@ -148,6 +152,7 @@ try {
     approvalSurvivedStreamingRefresh: true,
     quietApprovalContinued: true,
     quietDelayCompletedWithoutInterrupt: true,
+    previewMutationApisRemoved: true,
     keyboardFocusReturned: true,
     narrow,
     errors,
