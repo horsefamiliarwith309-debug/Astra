@@ -14,6 +14,9 @@ const api: DesktopApi = {
   checkVoicePermissions: () => ipcRenderer.invoke('astra:checkVoicePermissions'),
   requestVoicePermissions: () => ipcRenderer.invoke('astra:requestVoicePermissions'),
   openVoicePrivacySettings: (section) => ipcRenderer.invoke('astra:openVoicePrivacySettings', section),
+  checkForUpdates: () => ipcRenderer.invoke('astra:checkForUpdates'),
+  downloadUpdate: () => ipcRenderer.invoke('astra:downloadUpdate'),
+  installUpdate: () => ipcRenderer.invoke('astra:installUpdate'),
   chooseWorkspace: () => ipcRenderer.invoke('astra:chooseWorkspace'),
   addWorkspace: (path) => ipcRenderer.invoke('astra:addWorkspace', path),
   createWorkspace: (name) => ipcRenderer.invoke('astra:createWorkspace', name),
@@ -120,6 +123,7 @@ const api: DesktopApi = {
   onSnapshot: (listener) => subscribe('astra:snapshot', listener),
   onBrowserState: (listener) => subscribe('astra:browserState', listener),
   onAutomationState: (listener) => subscribe('astra:automationState', listener),
+  onUpdateState: (listener) => subscribe('astra:updateState', listener),
   onVoiceState: (listener) => subscribe('astra:voiceState', listener),
   onCodexImportProgress: (listener) => subscribe('astra:codexImportProgress', listener),
 }

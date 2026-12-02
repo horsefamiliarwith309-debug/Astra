@@ -848,6 +848,29 @@ export interface FileAccessSnapshot {
   showGuide: boolean
 }
 
+export type UpdatePhase = 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'installing' | 'up-to-date' | 'unconfigured' | 'unsupported' | 'error'
+
+export interface UpdateProgressSnapshot {
+  percent: number
+  bytesPerSecond: number
+  transferred: number
+  total: number
+}
+
+export interface UpdateSnapshot {
+  phase: UpdatePhase
+  currentVersion: string
+  availableVersion?: string
+  releaseNotes?: string
+  progress?: UpdateProgressSnapshot
+  checkedAt?: string
+  error?: string
+  restartError?: string
+  feedConfigured: boolean
+  canDownload: boolean
+  canInstall: boolean
+}
+
 export interface DesktopSnapshot {
   auth: AuthInfo & { signedIn: boolean }
   authRevision: number
@@ -869,6 +892,7 @@ export interface DesktopSnapshot {
   scheduledTasks?: ScheduledTask[]
   scheduledRuns?: ScheduledTaskRun[]
   voice?: VoiceInputState
+  update?: UpdateSnapshot
   runningConversationIds: string[]
   quietConversationIds?: string[]
   revision?: number
@@ -904,6 +928,9 @@ export type DesktopApi = {
   checkVoicePermissions(): Promise<VoicePermissionSnapshot>
   requestVoicePermissions(): Promise<VoicePermissionSnapshot>
   openVoicePrivacySettings(section: 'microphone' | 'speech' | 'dictation'): Promise<void>
+  checkForUpdates(): Promise<UpdateSnapshot>
+  downloadUpdate(): Promise<UpdateSnapshot>
+  installUpdate(): Promise<void>
   chooseWorkspace(): Promise<Workspace | null>
   addWorkspace(path: string): Promise<Workspace>
   createWorkspace(name: string): Promise<Workspace>
@@ -1010,6 +1037,7 @@ export type DesktopApi = {
   onSnapshot(listener: (snapshot: DesktopSnapshot) => void): () => void
   onBrowserState(listener: (state: BrowserSnapshot) => void): () => void
   onAutomationState(listener: (state: AutomationState) => void): () => void
+  onUpdateState(listener: (state: UpdateSnapshot) => void): () => void
   onVoiceState(listener: (state: VoiceInputState) => void): () => void
   onCodexImportProgress(listener: (progress: CodexImportProgress) => void): () => void
 }

@@ -61,7 +61,7 @@ import {
 import zhCN from 'antd/locale/zh_CN'
 import { MAX_FILE_ATTACHMENTS } from '@shared/constants'
 import { classifyFile, FILE_ACCEPT, formatFileSize, maxBytesForFile } from '@shared/files'
-import type { AuthInfo, AutomationState, ChatMessage, CodexDetection, CodexImportOptions, CodexImportProgress, Conversation, ConversationMetadataPatch, DesktopApi, DesktopSnapshot, DocumentPreview, ExternalCapabilities, FileAttachmentInput, McpTestResult, NotificationTarget, PermissionMode, TaskCheckpoint, Workspace, WorkspaceMetadataPatch } from '@shared/types'
+import type { AuthInfo, AutomationState, ChatMessage, CodexDetection, CodexImportOptions, CodexImportProgress, Conversation, ConversationMetadataPatch, DesktopApi, DesktopSnapshot, DocumentPreview, ExternalCapabilities, FileAttachmentInput, McpTestResult, NotificationTarget, PermissionMode, TaskCheckpoint, UpdateSnapshot, Workspace, WorkspaceMetadataPatch } from '@shared/types'
 import { VISIBLE_PERMISSION_MODES } from '@shared/types'
 import { DEFAULT_APPEARANCE, normalizeAppearance, resolveThemeMode, type AppearancePreferences, type ResolvedThemeMode } from '@shared/appearance'
 import { AstraMark } from './AstraMark'
@@ -88,6 +88,7 @@ import { CollaborationCenter } from './CollaborationCenter'
 import { FileAccessControl } from './FileAccessControl'
 import { BuildFossil, WycccMoment, WycccObservatory } from './WycccSecrets'
 import { isWycccQuery, nextClickTimes, useWycccSecrets } from './wyccc-secrets'
+import { UpdateSettings } from './UpdateSettings'
 import { acceptSnapshot, applyMessageDelta } from './streamed-messages'
 import { MemoryCenter } from './MemoryCenter'
 import { NotificationButton, NotificationSettings } from './NotificationCenter'
@@ -853,6 +854,15 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   // Selected or pasted files stay in the composer until the message is sent.
   const [pendingFiles, setPendingFiles] = useState<FileAttachmentInput[]>([])
   const [sending, setSending] = useState(false)
+  const [updateState, setUpdateState] = useState<UpdateSnapshot>()
+  const [updateBusy, setUpdateBusy] = useState(false)
+  const [updateActionError, setUpdateActionError] = useState('')
+  const [updateRestarting, setUpdateRestarting] = useState(false)
+  const updateClick = useRef(false)
+  const updateHandoff = useRef(false)
+  const composerDirty = useRef(false)
+  const attachmentReads = useRef(0)
+  composerDirty.current = Boolean(draft || pendingFiles.length || sending)
   const [error, setError] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [moiLoginOpen, setMoiLoginOpen] = useState(false)
@@ -932,6 +942,8 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
       setError(cause instanceof Error ? cause.message : String(cause))
     }
   }, [])
+
+  useEffect(() => window.astraDesktop.onUpdateState(setUpdateState), [])
 
   useEffect(() => {
     const unsubscribe = window.astraDesktop.onSnapshot((next) => {
@@ -1474,6 +1486,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
+      if (updateHandoff.current) return
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'n') {
         event.preventDefault()
         newConversation()
@@ -1664,7 +1677,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   }, [])
 
   async function addFiles(files: File[]) {
-    if (files.length === 0) return
+    if (files.length === 0 || updateHandoff.current) return
     const available = MAX_FILE_ATTACHMENTS - pendingFiles.length
     if (available <= 0) {
       message.warning('每条消息最多添加 4 个文件。')
@@ -1672,15 +1685,21 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
     }
     if (files.length > available) message.warning(`每条消息最多添加 4 个文件，已忽略多余文件。`)
     const revision = accountRevisionRef.current
+    attachmentReads.current += 1
     const results = await Promise.allSettled(files.slice(0, available).map(readAttachment))
+    attachmentReads.current -= 1
     if (revision !== accountRevisionRef.current) return
     const accepted = results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])
-    if (accepted.length) setPendingFiles((current) => [...current, ...accepted].slice(0, MAX_FILE_ATTACHMENTS))
+    if (accepted.length) {
+      composerDirty.current = true
+      setPendingFiles((current) => [...current, ...accepted].slice(0, MAX_FILE_ATTACHMENTS))
+    }
     const rejected = results.find((result) => result.status === 'rejected')
     if (rejected?.status === 'rejected') message.error(rejected.reason instanceof Error ? rejected.reason.message : String(rejected.reason))
   }
 
   async function submit() {
+    if (updateHandoff.current) return
     const text = draft.trim()
     if (conversationReadOnly || (!text && pendingFiles.length === 0) || sending || checkpointBusy) return
     const files = pendingFiles
@@ -1691,6 +1710,33 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
     await execute(() => window.astraDesktop.sendMessage(text, files, snapshot?.authRevision))
     setSending(false)
     inputRef.current?.focus()
+  }
+
+  const update = updateState ?? snapshot?.update
+
+  async function updateAndRestart() {
+    if (!update || updateClick.current || !(update.canInstall || update.canDownload)) return
+    updateClick.current = true
+    setUpdateActionError('')
+    setUpdateBusy(true)
+    try {
+      if (!update.canInstall) {
+        const downloaded = await window.astraDesktop.downloadUpdate()
+        if (!downloaded.canInstall) throw new Error(downloaded.error || '下载未返回可安装的更新包。')
+      }
+      if (composerDirty.current || attachmentReads.current) {
+        throw new Error('更新已下载。请先处理未发送的消息或附件，再更新并重启。')
+      }
+      updateHandoff.current = true
+      setUpdateRestarting(true)
+      await window.astraDesktop.installUpdate()
+    } catch (error) {
+      setUpdateActionError(error instanceof Error ? error.message : String(error))
+      updateHandoff.current = false
+      setUpdateRestarting(false)
+      updateClick.current = false
+      setUpdateBusy(false)
+    }
   }
 
   if (!snapshot) {
@@ -1894,11 +1940,22 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   }
 
   return (
-    <div className="desktop-shell">
+    <div className="desktop-shell" inert={updateRestarting || undefined}>
       <div className={`desktop-navigation ${conversationPanelOpen ? '' : 'is-collapsed'}`}>
         <div className="desktop-sidebar"><Sidebar {...sidebarProps} /></div>
       </div>
       <main className="main-panel">
+        {update && (update.canDownload || update.canInstall || update.restartError || updateBusy) && (
+          <Alert
+            className="update-banner"
+            showIcon
+            type={updateActionError || update.error || update.restartError ? 'error' : 'info'}
+            title={updateRestarting ? '正在准备更新并重启' : update.restartError ? '上次更新失败' : `Astra Desktop ${update.availableVersion} 可更新`}
+            description={updateActionError || update.restartError || update.error}
+            action={(update.canDownload || update.canInstall || updateBusy)
+              && <Button type="primary" loading={updateBusy} onClick={() => void updateAndRestart()}>更新并重启</Button>}
+          />
+        )}
         {view === 'scheduled' ? (
           <ScheduledTasksCenter key={snapshot.authRevision} snapshot={snapshot} onBack={() => setView('chat')} onRefreshSnapshot={refresh} />
         ) : view === 'work' ? (
@@ -2694,7 +2751,15 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
           </section>
           <section className="settings-section">
             <h3>应用更新</h3>
-            <p className="settings-help">请退出应用，再手动安装发布渠道提供的新版 DMG。</p>
+            {update && (
+              <UpdateSettings
+                value={update}
+                updating={updateBusy}
+                actionError={updateActionError}
+                onCheck={() => window.astraDesktop.checkForUpdates()}
+                onUpdate={() => void updateAndRestart()}
+              />
+            )}
           </section>
           <section className="settings-section settings-connection">
             <h3>连接</h3>

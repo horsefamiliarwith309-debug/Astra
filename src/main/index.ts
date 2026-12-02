@@ -1,8 +1,10 @@
 import { app, BrowserWindow, clipboard, dialog, powerMonitor, protocol, shell } from 'electron'
-import type { ChildProcessWithoutNullStreams } from 'node:child_process'
-import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
+import electronUpdater from 'electron-updater'
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { access, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { UpdateService } from './update-service'
 import { AstraProcess, turnParams } from './astra-process'
 import { AppCloseGuard } from './app-close-guard'
 import { describeTurnError, delay, isIntentionalInterruption, withActiveRunRetry } from './turn-recovery'
@@ -116,6 +118,8 @@ let collaborationServiceStatus: CollaborationServiceStatus = {
   detail: '协作服务正在启动。',
   updatedAt: new Date().toISOString(),
 }
+const updateReadyPath = process.env.ASTRA_DESKTOP_UPDATE_READY_PATH
+delete process.env.ASTRA_DESKTOP_UPDATE_READY_PATH
 const singleInstanceLock = app.requestSingleInstanceLock()
 let window: BrowserWindow | null = null
 const desktopIpc = new DesktopIpc(() => window)
@@ -123,6 +127,8 @@ let browserManager: BrowserManager | null = null
 let desktopDriver: DesktopAutomationDriver | null = null
 let automationService: AutomationService | null = null
 let automationBridge: AutomationBridge | null = null
+let updateService: UpdateService | null = null
+let updateCheckTimer: NodeJS.Timeout | undefined
 let voiceInputService: VoiceInputService | null = null
 let scheduledTaskService: ScheduledTaskService | null = null
 const scheduledRunWaiters = new Map<string, () => void>()
@@ -301,6 +307,7 @@ async function snapshot(publish = false): Promise<DesktopSnapshot> {
     works: data.works.filter((work) => work.moiOwner === moiOwner(auth.session)),
     scheduledTasks,
     scheduledRuns: data.scheduledRuns.filter((run) => scheduledTasks.some((task) => task.id === run.taskId)),
+    update: updateService?.snapshot(),
     voice: voiceInputService?.snapshot() || { status: 'idle', locale: 'zh-CN', elapsedMs: 0 },
     runningConversationIds: runningConversationIds().filter((id) => visibleIds.has(id)),
     quietConversationIds: [...activeTurns.values()].filter((turn) => turn.quiet && visibleIds.has(turn.conversationId))
@@ -332,6 +339,10 @@ function isConversationBusy(id: string): boolean {
 
 function runningTaskCount(): number {
   return runningConversationIds().length
+}
+
+function hasActiveUpdateOperations(): boolean {
+  return Boolean(authChange || authTasksRunning() || oauthFlows.size)
 }
 
 function trackTurnSettlement(settlement: Promise<void>): void {
@@ -2889,6 +2900,57 @@ function desktopCommands(): DesktopCommands {
       return voiceInputService.requestPermissions()
     },
     openVoicePrivacySettings: (section) => openVoicePrivacySettings(section, (url) => shell.openExternal(url)),
+    checkForUpdates: () => requireUpdateService().check(),
+    downloadUpdate: () => requireUpdateService().download(),
+    installUpdate: async () => {
+      if (hasActiveUpdateOperations()) throw new Error('请等待本机任务和收尾操作完成后再安装更新。')
+      const service = requireUpdateService()
+      const installation = service.installation()
+      if (!installation) throw new Error('更新尚未下载完成。')
+      service.markInstalling()
+      const helperPath = path.join(process.resourcesPath, 'app.asar.unpacked', 'out', 'main', 'update-restart.mjs')
+      const appPath = path.dirname(path.dirname(path.dirname(process.execPath)))
+      try {
+        await access(helperPath)
+        const restart = spawn(process.execPath, [
+          helperPath,
+          appPath,
+          String(process.pid),
+          installation.version,
+          installation.file,
+          installation.sha512,
+          installation.verifyPublisher ? 'developer-id' : 'local-test',
+          path.join(app.getPath('userData'), 'update-install-error.log'),
+          ...process.argv.slice(1),
+        ], {
+          detached: true,
+          stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+          env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+        })
+        try {
+          await new Promise<void>((resolve, reject) => {
+            restart.once('message', (reply: string | { error: string; detail: string }) => {
+              if (reply === 'prepared') resolve()
+              else if (typeof reply === 'object') reject(new Error(reply.error, { cause: reply.detail }))
+              else reject(new Error(`安装进程返回了未知状态：${String(reply)}`))
+            })
+            restart.once('error', reject)
+            restart.once('exit', (code, signal) => reject(new Error(`安装进程在准备完成前退出（${code ?? signal}）。`)))
+          })
+          if (hasActiveUpdateOperations()) throw new Error('请等待本机任务和收尾操作完成后再安装更新。')
+          restart.send('commit')
+          restart.unref()
+          app.quit()
+        } catch (error) {
+          if (restart.connected) restart.disconnect()
+          throw error
+        }
+      } catch (error) {
+        console.error('Astra Desktop 无法准备更新：', error)
+        service.installationFailed(error)
+        throw error
+      }
+    },
     chooseWorkspace: async () => {
       const result = await dialog.showOpenDialog(window!, {
         title: 'Choose an Astra project',
@@ -3426,6 +3488,15 @@ async function setupFeatureServices(): Promise<void> {
   voiceInputService.subscribe((state) => {
     window?.webContents.send('astra:voiceState', state)
   })
+  updateService = new UpdateService({
+    packaged: app.isPackaged,
+    currentVersion: app.getVersion(),
+    defaultFeedUrl: buildInfo.updateFeedUrl,
+    runtimeFeedUrl: buildInfo.updateTest ? process.env.ASTRA_DESKTOP_UPDATE_FEED_URL : undefined,
+    allowLoopback: buildInfo.updateTest,
+    updater: electronUpdater.autoUpdater,
+  })
+  updateService.subscribe((state) => desktopIpc.send('astra:updateState', state))
   scheduledTaskService = new ScheduledTaskService({
     store,
     launcher: launchScheduledTask,
@@ -3448,6 +3519,11 @@ async function setupFeatureServices(): Promise<void> {
       onError: (error) => console.error('Scheduled task error:', errorText(error)),
     },
   })
+}
+
+function requireUpdateService(): UpdateService {
+  if (!updateService) throw new Error('更新服务尚未就绪。')
+  return updateService
 }
 
 function requireScheduledTaskService(): ScheduledTaskService {
@@ -3529,6 +3605,24 @@ if (!singleInstanceLock) {
     desktopIpc.register(desktopCommands())
     await setupFeatureServices()
     await createWindow()
+    const autoCheckUpdate = () => {
+      const service = updateService
+      if (!service || ['downloading', 'downloaded', 'installing'].includes(service.snapshot().phase)) return
+      void service.check().catch((error) => console.error('自动检查更新失败：', error))
+    }
+    autoCheckUpdate()
+    updateCheckTimer = setInterval(autoCheckUpdate, 60 * 60_000)
+    const updateFailurePath = path.join(app.getPath('userData'), 'update-install-error.log')
+    try {
+      await access(updateFailurePath)
+      const previousFailurePath = path.join(app.getPath('userData'), 'update-last-error.log')
+      await rename(updateFailurePath, previousFailurePath)
+      const failure = await readFile(previousFailurePath, 'utf8')
+      console.error('Astra Desktop 上次更新失败：', failure)
+      requireUpdateService().reportRestartFailure(`${failure.split('\n', 1)[0]}。诊断记录在 ${previousFailurePath}`)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
     notificationCenter.setPreferences((await store.load()).settings)
     notificationCenter.start()
     await ensureImportedResourcesActivated(
@@ -3547,6 +3641,7 @@ if (!singleInstanceLock) {
     await recoverCollaborationTasksAfterRestart()
     await scheduledTaskService?.start()
     await broadcast()
+    if (updateReadyPath) await writeFile(updateReadyPath, `${process.pid}:${app.getVersion()}`, { flag: 'wx', mode: 0o600 })
   }).catch((error) => {
     console.error('Astra Desktop failed to start:', error)
     dialog.showErrorBox('Astra Desktop could not start', errorText(error))
@@ -3562,6 +3657,7 @@ if (!singleInstanceLock) {
   app.on('before-quit', (event) => {
     if (waitForAuthBeforeQuit(event) || closeGuard.handleClose(event)) return
     clearInterval(turnStallWatchdog)
+    clearInterval(updateCheckTimer)
     void collaborationServer?.stop()
     collaborationServer = null
     memoryStore?.close()
@@ -3573,6 +3669,7 @@ if (!singleInstanceLock) {
     void automationBridge?.stop()
     void scheduledTaskService?.stop()
     voiceInputService?.dispose()
+    updateService?.dispose()
     notificationCenter.destroy()
   })
   app.on('activate', () => {

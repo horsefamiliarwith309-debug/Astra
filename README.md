@@ -58,7 +58,7 @@ Astra Desktop 是一个运行在 macOS 上的本地 Agent 工作台。它通过 
 - 已覆盖多工作区会话、子智能体、会话协作、消息排队与中断、MCP/OAuth、Skills 与插件诊断、内置浏览器、macOS 自动化、Codex 只读导入、检查点/继续/分支和本地发布。
 - Astra Desktop 当前通过 Astra CLI 的本地 stdio App Server 执行任务，不直接兼容 Codex App Server 协议。
 - 尚未对齐 Codex 的远程控制、Cloud Tasks、原生 fork/worktree、顶层 Agents 管理、独立 `review` 命令和 `migrate-rollouts`。
-- Codex Hooks 与 Apps 目前仅做兼容性诊断，尚未提供运行时执行；预览版通过 DMG 手动更新，不再提供在线更新器。
+- Codex Hooks 与 Apps 目前仅做兼容性诊断，尚未提供运行时执行；临时签名预览版通过 DMG 手动更新，配置了更新源的正式签名版支持应用内更新。
 
 ### 自动化与资源兼容
 
