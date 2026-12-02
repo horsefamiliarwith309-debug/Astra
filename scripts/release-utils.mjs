@@ -1,8 +1,11 @@
+import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { promisify } from 'node:util'
 
 export const RELEASE_MANIFEST = 'release-manifest.json'
+const execute = promisify(execFile)
 
 export async function sha256File(filePath) {
   const digest = createHash('sha256')
@@ -22,7 +25,7 @@ async function createMacUpdateMetadata({ releaseDir, version, artifactPaths, bui
       size: (await stat(artifactPath)).size,
     }
   }))
-  const primary = files[0]
+  const primary = files.find((file) => file.file.endsWith(`-${process.arch}-mac.zip`)) || files[0]
   const lines = [
     `version: ${version}`,
     'files:',
@@ -137,4 +140,14 @@ export async function verifyReleaseManifest(manifestPath) {
     await verifyInstalledApp(manifest.installation.path, appEntry.asarSha256)
   }
   return manifest
+}
+
+export async function assertAppArchitecture(appPath, arch) {
+  if (!['arm64', 'x64'].includes(arch)) throw new Error(`不支持的发布架构：${arch}`)
+  const executable = path.join(appPath, 'Contents', 'MacOS', 'Astra Desktop')
+  const { stdout } = await execute('/usr/bin/file', ['-b', executable])
+  const expected = arch === 'arm64' ? 'arm64' : 'x86_64'
+  if (!new RegExp(`Mach-O 64-bit executable ${expected}(?:\\s|$)`).test(stdout)) {
+    throw new Error(`发布架构不匹配：期望 ${arch}，实际 ${stdout.trim()}`)
+  }
 }

@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import electronBuilder from 'electron-builder'
 import {
+  assertAppArchitecture,
   assertReleasableStatus,
   createReleaseManifest,
   installedProcessPattern,
@@ -176,7 +177,7 @@ try {
     config: {
       ...packageJson.build,
       directories: { ...packageJson.build.directories, output: releaseDir },
-      electronDist: path.join(repoRoot, 'node_modules', 'electron', 'dist'),
+      ...(allArchs ? {} : { electronDist: path.join(repoRoot, 'node_modules', 'electron', 'dist') }),
     },
   })
   const releaseArtifacts = artifactPaths.filter((artifact) => artifact.endsWith('.dmg') || artifact.endsWith('.zip') || artifact.endsWith('latest-mac.yml'))
@@ -187,6 +188,7 @@ try {
       { arch: 'x64', appPath: path.join(releaseDir, 'mac', 'Astra Desktop.app') },
     ]
     : [{ arch: process.arch, appPath: path.join(releaseDir, appOutDir, 'Astra Desktop.app') }]
+  await Promise.all(appEntries.map(({ appPath, arch }) => assertAppArchitecture(appPath, arch)))
   const { manifest } = await createReleaseManifest({
     repoRoot,
     releaseDir,

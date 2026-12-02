@@ -3,7 +3,7 @@ import { access, readFile, readdir } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { createReleaseManifest } from './release-utils.mjs'
+import { assertAppArchitecture, createReleaseManifest } from './release-utils.mjs'
 
 const execute = promisify(execFile)
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -19,6 +19,7 @@ for (const [arch, directory] of [['arm64', 'mac-arm64'], ['x64', 'mac']]) {
   const appPath = path.join(releaseDir, directory, 'Astra Desktop.app')
   try {
     await access(path.join(appPath, 'Contents', 'Resources', 'app.asar'))
+    await assertAppArchitecture(appPath, arch)
     appEntries.push({ arch, appPath })
   } catch {
     // This architecture was not part of the current build.
