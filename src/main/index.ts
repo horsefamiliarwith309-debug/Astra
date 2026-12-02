@@ -7,6 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AstraProcess, turnParams } from './astra-process'
+import { AstraLoginFlow } from './auth-login'
 import { AppCloseGuard } from './app-close-guard'
 import { describeTurnError, delay, isIntentionalInterruption, withActiveRunRetry } from './turn-recovery'
 import { pauseRunningTurns } from './turn-shutdown'
@@ -131,7 +132,11 @@ let scheduledTaskService: ScheduledTaskService | null = null
 const scheduledRunWaiters = new Map<string, () => void>()
 let executable = ''
 let version = ''
-let auth: AuthInfo = { signedIn: false, summary: 'Checking Astra…' }
+let auth: AuthInfo = { signedIn: false, summary: 'Checking Astra…', loginState: 'idle' }
+const loginFlow = new AstraLoginFlow({
+  readStatus: () => readAuth(executable),
+  onChange: updateAuth,
+})
 let models: ModelInfo[] = []
 let documentsAccessStatus: DocumentsAccessStatus = 'unknown'
 interface ActiveTurn {
@@ -388,6 +393,13 @@ async function snapshot(): Promise<DesktopSnapshot> {
 async function broadcast(): Promise<void> {
   if (!window || window.isDestroyed()) return
   window.webContents.send('astra:snapshot', await snapshot())
+}
+
+async function updateAuth(next: AuthInfo): Promise<void> {
+  const nextModels = next.signedIn ? await readModels(executable).catch(() => models) : models
+  models = nextModels
+  auth = next
+  await broadcast()
 }
 
 function emitEvent(conversationId: string, method: string, params: Record<string, unknown>): void {
@@ -3138,11 +3150,12 @@ function registerIpc(): void {
     takeoverAutomation: async () => requireDesktopDriver().takeover(),
     resumeAutomation: async () => requireDesktopDriver().resume(),
     stopAutomation: async () => requireDesktopDriver().stop(),
-    refreshAuth: async () => {
-      auth = await readAuth(executable)
-      await broadcast()
+    startLogin: async () => {
+      if (!executable) throw new Error('正在检测 Astra CLI，请稍后重试。')
+      await loginFlow.start(executable)
       return auth
     },
+    refreshAuth: () => loginFlow.refresh(),
     openWorkspace: async (id) => {
       const data = await store.load()
       const selected = id
@@ -3495,7 +3508,7 @@ if (!singleInstanceLock) {
         await store.save()
       }
     } catch (error) {
-      auth = { signedIn: false, summary: errorText(error) }
+      auth = { signedIn: false, summary: errorText(error), loginState: 'idle' }
     }
     await recoverCollaborationTasksAfterRestart()
     await scheduledTaskService?.start()
@@ -3519,6 +3532,7 @@ if (!singleInstanceLock) {
     collaborationServer = null
     memoryStore?.close()
     memoryStore = null
+    loginFlow.stop()
     for (const conversationId of subagentPollers.keys()) stopSubagentPolling(conversationId)
     for (const current of liveProcesses) void stopProcessInstance(current)
     for (const current of workProcesses.values()) current.kill()
