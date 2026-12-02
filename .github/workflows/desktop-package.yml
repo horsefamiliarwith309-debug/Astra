@@ -55,9 +55,9 @@ jobs:
             fi
           done
           umask 077
-          export APPLE_API_KEY
-          APPLE_API_KEY="$(mktemp "$RUNNER_TEMP/astra-notary.XXXXXX")"
-          trap 'rm -f "$APPLE_API_KEY"' EXIT
+          notary_dir="$(mktemp -d "$RUNNER_TEMP/astra-notary.XXXXXX")"
+          export APPLE_API_KEY="$notary_dir/AuthKey.p8"
+          trap 'rm -f "$APPLE_API_KEY"; rmdir "$notary_dir"' EXIT
           printf '%s\n' "$APPLE_NOTARY_KEY" > "$APPLE_API_KEY"
           unset APPLE_NOTARY_KEY
           pnpm dist --publish never --mac dmg zip --arm64 --x64 \

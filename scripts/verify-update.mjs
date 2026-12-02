@@ -303,6 +303,8 @@ try {
     await client.waitFor(`document.body.textContent.includes('请等待本机任务和收尾操作完成后再安装更新')`, '运行中的任务没有阻止重启。')
     if ((await appPids())[0] !== initialPids[0]) throw new Error('运行中的任务被更新打断。')
     await client.waitFor('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.runningConversationIds.length === 0)', '测试任务未结束。')
+    // The terminal notification precedes subprocess shutdown and the final queued-message drain.
+    await delay(800)
   }
 
   const zipRequestsBeforeClick = requests.filter((request) => request.file.endsWith('.zip')).length

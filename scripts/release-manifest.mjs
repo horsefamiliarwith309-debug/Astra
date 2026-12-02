@@ -44,6 +44,35 @@ for (const [arch, directory] of [['arm64', 'mac-arm64'], ['x64', 'mac']]) {
   }
 }
 
+if (updateFeedUrl) {
+  const { APPLE_API_KEY, APPLE_API_KEY_ID, APPLE_API_ISSUER } = process.env
+  if (!APPLE_API_KEY || !APPLE_API_KEY_ID || !APPLE_API_ISSUER) {
+    throw new Error('正式 DMG 公证需要 APPLE_API_KEY、APPLE_API_KEY_ID 和 APPLE_API_ISSUER。')
+  }
+  await Promise.all(artifactPaths.filter((file) => file.endsWith('.dmg')).map(async (dmgPath) => {
+    await execute('codesign', ['--verify', '--strict', dmgPath])
+    const { stdout, stderr } = await execute('xcrun', [
+      'notarytool', 'submit', dmgPath, '--key', APPLE_API_KEY, '--key-id', APPLE_API_KEY_ID,
+      '--issuer', APPLE_API_ISSUER, '--wait', '--output-format', 'json',
+    ])
+    let receipt
+    try {
+      receipt = JSON.parse(stdout)
+    } catch (error) {
+      throw new Error(`无法读取 ${path.basename(dmgPath)} 的 Apple 公证回执。
+${stdout}
+${stderr}`, { cause: error })
+    }
+    if (receipt.status !== 'Accepted') {
+      throw new Error(`Apple 未接受 ${path.basename(dmgPath)} 的公证。
+${stdout}
+${stderr}`)
+    }
+    await execute('xcrun', ['stapler', 'staple', dmgPath])
+    await execute('xcrun', ['stapler', 'validate', dmgPath])
+  }))
+}
+
 const { manifestPath } = await createReleaseManifest({
   repoRoot, releaseDir, artifactPaths, appEntries, commit: commitOutput.trim(), updateFeedUrl,
 })

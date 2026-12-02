@@ -21,7 +21,7 @@ ASTRA_DESKTOP_PREVIEW_SIGNING=1 pnpm release:sync -- --no-install
 
 ## GitHub 手动打包
 
-在 Actions 中打开 **Package Astra Desktop**，点击 **Run workflow**。选 `preview` 生成临时签名的双架构 DMG，选 `signed` 生成正式签名更新附件。构建完成后，可在运行记录的 Artifacts 下载文件。
+在 Actions 中打开 **Package Astra Desktop**，点击 **Run workflow**。选 `preview` 生成临时签名的双架构 DMG，选 `signed` 生成已签名、公证的双架构 DMG 和更新 ZIP。构建完成后，可在运行记录的 Artifacts 下载文件。
 
 `signed` 使用仓库变量 `ASTRA_DESKTOP_UPDATE_FEED_URL`。组织仓库使用 `https://github.com/matrixorigin/astra-desktop/releases/latest/download`。在仓库设置中配置以下 Secrets。
 
