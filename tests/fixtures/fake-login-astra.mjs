@@ -11,7 +11,7 @@ function signedIn() {
 }
 
 if (args.includes('--version')) {
-  console.log('astra 0.0.0-login-test')
+  console.log('astra 0.2.15-login-test')
   process.exit(0)
 }
 

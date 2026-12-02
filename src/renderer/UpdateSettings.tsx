@@ -60,6 +60,8 @@ export function UpdateSettings({ value, feedUrl, onSaveFeedUrl, onCheck, onDownl
     primaryAction = <Button className="update-primary-action" type="primary" icon={<CloudDownloadOutlined />} loading={busy === 'download'} disabled={Boolean(busy)} onClick={startDownload}>{value.canDownload && value.phase === 'error' ? '重试下载' : '下载更新'}</Button>
   } else if (value.phase === 'downloading') {
     primaryAction = <Button className="update-primary-action" type="primary" icon={<CloudDownloadOutlined />} loading disabled>下载中</Button>
+  } else if (value.phase === 'downloaded' && value.installUnavailableReason) {
+    primaryAction = <Button className="update-primary-action" type="primary" icon={<RocketOutlined />} disabled>安装并重启</Button>
   } else if (value.phase === 'downloaded') {
     primaryAction = (
       <Popconfirm
@@ -99,7 +101,8 @@ export function UpdateSettings({ value, feedUrl, onSaveFeedUrl, onCheck, onDownl
       {value.phase === 'unsupported' && <Alert type="warning" showIcon title="仅安装版支持自动更新" description="请使用已安装的 Astra Desktop 应用检查和安装更新。" />}
       {value.phase === 'error' && <Alert type="error" showIcon title="更新未完成" description={value.error || '请稍后重试。'} />}
       {value.phase === 'available' && <Alert type="info" showIcon title={`发现版本 ${value.availableVersion || ''}`} description="更新包会在下载时校验完整性，安装前不会改动当前应用。" />}
-      {value.phase === 'downloaded' && <Alert type="success" showIcon title={`版本 ${value.availableVersion || ''} 已准备安装`} description="点击“安装并重启”后自动替换应用并重新打开。" />}
+      {value.phase === 'downloaded' && value.installUnavailableReason && <Alert type="warning" showIcon title="请使用 DMG 手动更新" description={value.installUnavailableReason} />}
+      {value.phase === 'downloaded' && !value.installUnavailableReason && <Alert type="success" showIcon title={`版本 ${value.availableVersion || ''} 已准备安装`} description="点击“安装并重启”后自动替换应用并重新打开。" />}
 
       {value.phase === 'downloading' && (
         <div className="update-progress">

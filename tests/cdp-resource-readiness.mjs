@@ -40,13 +40,20 @@ for (const [name, manifest] of [
 }
 
 let tokenBody = ''
+let holdAuthorization = false
+let heldAuthorization = null
 const provider = http.createServer(async (request, response) => {
   const url = new URL(request.url || '/', 'http://127.0.0.1')
   if (url.pathname === '/authorize') {
     const callback = new URL(url.searchParams.get('redirect_uri') || '')
     callback.searchParams.set('code', 'dummy-code')
     callback.searchParams.set('state', url.searchParams.get('state') || '')
-    response.writeHead(302, { location: callback.toString() }).end()
+    const complete = () => response.writeHead(302, { location: callback.toString() }).end()
+    if (holdAuthorization) {
+      heldAuthorization = complete
+      return
+    }
+    complete()
     return
   }
   if (url.pathname === '/token') {
@@ -124,6 +131,13 @@ async function screenshot(name, width = 1440, height = 900) {
   const result = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
   await writeFile(path.join(evidence, `${name}.png`), Buffer.from(result.data, 'base64'))
 }
+async function waitForHeldAuthorization() {
+  for (let attempt = 0; attempt < 240; attempt++) {
+    if (heldAuthorization) return heldAuthorization
+    await new Promise((resolve) => setTimeout(resolve, 250))
+  }
+  throw new Error('OAuth authorization did not reach the browser provider.')
+}
 
 try {
   await send('Runtime.enable')
@@ -170,6 +184,41 @@ try {
   assert.ok(new URLSearchParams(tokenBody).get('code_verifier'))
   assert.equal(await evaluate('document.body.textContent.includes("dummy-oauth-token")'), false)
 
+  const beforeSwitch = await evaluate('window.astraDesktop.getSnapshot()')
+  const originWorkspace = beforeSwitch.workspaces.find((item) => item.id === beforeSwitch.settings.activeWorkspaceId)
+  const otherWorkspace = await evaluate(`window.astraDesktop.addWorkspace(${JSON.stringify(path.join(profile, 'oauth-other-workspace'))})`)
+  await evaluate(`window.astraDesktop.activateWorkspace(${JSON.stringify(originWorkspace.id)})`)
+  holdAuthorization = true
+  await evaluate(`(() => {
+    window.__oauthSwitchResult = undefined
+    window.__oauthSwitchResult = window.astraDesktop.startMcpOAuth(${JSON.stringify({
+      name: 'qa-oauth-switch',
+      scope: 'project',
+      config: JSON.stringify({ type: 'streamable_http', url: `${providerUrl}/mcp` }),
+      enabled: true,
+      oauth: {
+        authorizationUrl: `${providerUrl}/authorize`,
+        tokenUrl: `${providerUrl}/token`,
+        clientId: 'desktop-client',
+        clientSecret: 'dummy-client-secret',
+        scope: 'read',
+      },
+    })}).then(() => ({ status: 'fulfilled' }), (error) => ({ status: 'rejected', message: error.message }))
+    return undefined
+  })()`)
+  const releaseAuthorization = await waitForHeldAuthorization()
+  await evaluate(`window.astraDesktop.activateWorkspace(${JSON.stringify(otherWorkspace.id)})`)
+  releaseAuthorization()
+  heldAuthorization = null
+  holdAuthorization = false
+  await waitFor('Boolean(window.__oauthSwitchResult)', 30_000)
+  const switchedResult = await evaluate('window.__oauthSwitchResult')
+  assert.equal(switchedResult.status, 'fulfilled', switchedResult.message)
+  const pinnedConfig = JSON.parse(await readFile(path.join(originWorkspace.path, '.astra', 'mcp.json'), 'utf8'))
+  assert.equal(pinnedConfig.mcpServers['qa-oauth-switch'].auth_token, 'dummy-oauth-token')
+  await assert.rejects(readFile(path.join(otherWorkspace.path, '.astra', 'mcp.json'), 'utf8'), { code: 'ENOENT' })
+  await evaluate(`window.astraDesktop.activateWorkspace(${JSON.stringify(originWorkspace.id)})`)
+
   await clickButton('.ant-tabs-tab', '插件')
   await waitFor('document.body.textContent.includes("部分可用") && document.body.textContent.includes("待配置") && document.body.textContent.includes("可迁移")')
   await evaluate(`(() => {
@@ -184,8 +233,9 @@ try {
   const narrow = await evaluate('({ viewport: window.innerWidth, body: document.body.scrollWidth })')
   assert.deepEqual(narrow, { viewport: 390, body: 390 })
   assert.deepEqual(errors, [])
-  console.log(JSON.stringify({ tokenWizard: true, oauthPkce: true, pluginDiagnostics: true, narrow, errors }, null, 2))
+  console.log(JSON.stringify({ tokenWizard: true, oauthPkce: true, oauthWorkspacePinned: true, pluginDiagnostics: true, narrow, errors }, null, 2))
 } finally {
   socket.close()
+  if (heldAuthorization) heldAuthorization()
   await new Promise((resolve) => provider.close(resolve))
 }

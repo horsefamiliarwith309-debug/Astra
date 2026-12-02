@@ -4,6 +4,7 @@ import { access, lstat, mkdtemp, readFile, readdir, realpath, rename, rm } from 
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import { assertMatchingUpdatePublisher } from './update-publisher'
 
 const execute = promisify(execFile)
 const inheritedEnvironmentKeys = ['HOME', 'ASTRA_LOCAL_STATE_ROOT', 'ASTRA_DESKTOP_UPDATE_FEED_URL']
@@ -95,6 +96,7 @@ async function installAndRestart(): Promise<void> {
     await access(path.join(extractedAppPath, 'Contents', 'MacOS', 'Astra Desktop'))
     await assertSafeSymlinks(extractedAppPath)
     await execute('codesign', ['--verify', '--deep', '--strict', extractedAppPath])
+    assertMatchingUpdatePublisher(appPath, extractedAppPath)
     const currentIdentifier = await plistValue(appPath, 'CFBundleIdentifier')
     const nextIdentifier = await plistValue(extractedAppPath, 'CFBundleIdentifier')
     const nextVersion = await plistValue(extractedAppPath, 'CFBundleShortVersionString')

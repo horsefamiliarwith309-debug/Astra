@@ -4,11 +4,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { app } from 'electron'
-import type { WorkspaceChangeSet, WorkspaceFileChange } from '@shared/types'
+import type { Workspace, WorkspaceChangeSet, WorkspaceFileChange } from '@shared/types'
 
 const execute = promisify(execFile)
 const MAX_PATCH_BYTES = 10 * 1024 * 1024
 const MAX_LISTED_FILES = 200
+const SHARED_WORKSPACE_UNDO_REASON = '共享工作区只支持审阅改动。为避免误删任务期间的用户修改，撤销和检查点恢复仅限任务专用 worktree。'
 
 export type WorkspaceTreeSnapshot = {
   repoRoot: string
@@ -16,6 +17,21 @@ export type WorkspaceTreeSnapshot = {
   worktreeTree: string
   indexTree: string | null
   workspaceIndexTree: string | null
+}
+
+export function workspaceUndoUnavailableReason(workspace: Pick<Workspace, 'managed'>): string | null {
+  return workspace.managed ? null : SHARED_WORKSPACE_UNDO_REASON
+}
+
+export function applyWorkspaceUndoPolicy(changeSet: WorkspaceChangeSet, workspace: Pick<Workspace, 'managed'>): WorkspaceChangeSet {
+  const reason = workspaceUndoUnavailableReason(workspace)
+  if (reason && !changeSet.undoUnavailableReason) changeSet.undoUnavailableReason = reason
+  return changeSet
+}
+
+export function assertWorkspaceUndoAllowed(workspace: Pick<Workspace, 'managed'>): void {
+  const reason = workspaceUndoUnavailableReason(workspace)
+  if (reason) throw new Error(reason)
 }
 
 type GitOptions = { env?: NodeJS.ProcessEnv }

@@ -89,6 +89,7 @@ import { FileAccessControl } from './FileAccessControl'
 import { UpdateSettings } from './UpdateSettings'
 import { BuildFossil, WycccMoment, WycccObservatory } from './WycccSecrets'
 import { isWycccQuery, nextClickTimes, useWycccSecrets } from './wyccc-secrets'
+import { acceptSnapshot, applyMessageDelta } from './streamed-messages'
 import { MemoryCenter } from './MemoryCenter'
 import { NotificationButton, NotificationSettings } from './NotificationCenter'
 import { WorkCenter } from './WorkCenter'
@@ -885,18 +886,22 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
 
   const refresh = useCallback(async () => {
     try {
-      const next = await window.astraDesktop.getSnapshot()
-      setSnapshot(next)
-      setAutomation(next.automation)
+      await window.astraDesktop.refreshSnapshot()
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     }
   }, [])
 
   useEffect(() => {
-    const unsubscribe = window.astraDesktop.onSnapshot(setSnapshot)
+    const unsubscribe = window.astraDesktop.onSnapshot((next) => setSnapshot((current) => acceptSnapshot(current, next)))
+    const unsubscribeEvents = window.astraDesktop.onEvent((event) => {
+      if (event.messageDelta) setSnapshot((current) => applyMessageDelta(current, event))
+    })
     void refresh()
-    return unsubscribe
+    return () => {
+      unsubscribe()
+      unsubscribeEvents()
+    }
   }, [refresh])
 
   useEffect(() => window.astraDesktop.onUpdateState((update) => {
@@ -1848,7 +1853,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
           <UsageDashboard
             snapshot={snapshot}
             onBack={() => setView('chat')}
-            onRefresh={() => window.astraDesktop.getSnapshot().then(setSnapshot)}
+            onRefresh={refresh}
             onSelectConversation={(id) => {
               setView('chat')
               void execute(() => window.astraDesktop.selectConversation(id))
@@ -2010,6 +2015,9 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
                 />
                 )
               })}
+              {running && !approval && snapshot.quietConversationIds?.includes(conversation.id) && (
+                <Alert type="info" showIcon title="Astra 暂时没有新输出，任务仍在运行。你可以继续等待，或手动停止任务。" />
+              )}
               {approval && <ApprovalCard approval={approval} busy={approvalBusy} onRespond={(decision) => {
                 setApprovalBusy(true)
                 void execute(async () => {

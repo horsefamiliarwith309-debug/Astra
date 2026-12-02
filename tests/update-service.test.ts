@@ -129,6 +129,17 @@ describe('UpdateService', () => {
     expect(instance.snapshot().phase).toBe('installing')
   })
 
+  it('keeps a downloaded update manual-only when publisher identity cannot be established', async () => {
+    const reason = '当前临时签名预览版不能安全校验在线更新发布者。'
+    const { instance, updater } = service({ defaultFeedUrl: 'https://updates.example.com', installUnavailableReason: reason })
+    updater.checkResult = result()
+    await instance.check()
+    await instance.download()
+
+    expect(instance.snapshot()).toMatchObject({ phase: 'downloaded', canInstall: false, installUnavailableReason: reason })
+    expect(() => instance.markInstalling()).toThrow(reason)
+  })
+
   it('does not start another check while an update is ready to install', async () => {
     const { instance, updater } = service({ defaultFeedUrl: 'https://updates.example.com' })
     updater.checkResult = result()

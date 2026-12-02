@@ -21,6 +21,7 @@ interface UpdateServiceOptions {
   getFeedUrl: () => string | undefined
   updater: UpdateUpdater
   now?: () => Date
+  installUnavailableReason?: string | null
 }
 
 export function normalizeUpdateFeedUrl(value: string): string {
@@ -202,6 +203,7 @@ export class UpdateService {
   }
 
   markInstalling(): void {
+    if (this.options.installUnavailableReason) throw new Error(this.options.installUnavailableReason)
     if (this.state.phase !== 'downloaded' || !this.installation()) throw new Error('更新尚未下载完成。')
     this.patch({ phase: 'installing', error: undefined })
   }
@@ -223,6 +225,7 @@ export class UpdateService {
       feedConfigured: configured,
       canDownload: false,
       canInstall: false,
+      ...(this.options.installUnavailableReason ? { installUnavailableReason: this.options.installUnavailableReason } : {}),
     }
   }
 
@@ -234,7 +237,7 @@ export class UpdateService {
       phase,
       feedConfigured: Boolean(this.feedUrl),
       canDownload: phase === 'available' || (phase === 'error' && Boolean(this.state.availableVersion)),
-      canInstall: phase === 'downloaded',
+      canInstall: phase === 'downloaded' && !this.options.installUnavailableReason,
     }
     this.emit()
   }

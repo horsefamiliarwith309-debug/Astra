@@ -253,36 +253,54 @@ try {
   await client.waitFor('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.update?.phase === "downloaded")', '修复更新源后重试下载未完成。')
   const update = await client.evaluate('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.update)')
   const phases = await client.evaluate('window.__updateAcceptancePhases')
-  if (!update.canInstall || !phases.some((state) => state.phase === 'downloading' && state.progress?.percent > 0)) throw new Error('未观察到下载进度或可安装状态。')
+  if (!phases.some((state) => state.phase === 'downloading' && state.progress?.percent > 0)) throw new Error('未观察到下载进度。')
+  if (!update.canInstall && !update.installUnavailableReason) throw new Error('更新下载完成后没有可用的安装路径。')
   if (!requests.some((request) => request.file.endsWith('.zip'))) throw new Error('更新服务器未收到 ZIP 请求。')
   await client.screenshot('update-downloaded-1440', 1440, 900)
 
-  await client.clickButton('安装并重启')
-  await client.waitFor(`(() => { const popup = document.querySelector('.ant-popconfirm'); return Boolean(popup && getComputedStyle(popup).display !== 'none') })()`, '安装确认框未出现。')
-  await client.screenshot('update-install-confirm', 1440, 900)
-  await client.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
-  await client.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
-  await client.waitFor(`(() => { const popup = document.querySelector('.ant-popconfirm'); return Boolean(!popup || getComputedStyle(popup).display === 'none') })() && window.astraDesktop.getSnapshot().then((snapshot) => snapshot.update?.phase === "downloaded")`, '取消安装后状态发生变化。')
+  const manualOnly = Boolean(update.installUnavailableReason)
+  let restarted = { build: initial.build }
+  let previousTargetId = initialTarget.id
+  if (manualOnly) {
+    const installState = await client.evaluate(`(() => {
+      const button = [...document.querySelectorAll('.update-actions button')].find((item) => item.textContent.trim() === '安装并重启')
+      return { disabled: button?.disabled, reason: ${JSON.stringify(update.installUnavailableReason)} }
+    })()`)
+    if (!installState.disabled) throw new Error('临时签名预览版仍允许点击在线安装。')
+    const directError = await client.evaluate('window.astraDesktop.installUpdate().then(() => "").catch((error) => error.message)')
+    if (!directError.includes('DMG 手动更新')) throw new Error(`临时签名预览版未拒绝直接安装：${directError}`)
+    const preserved = await client.evaluate('window.astraDesktop.getSnapshot().then((snapshot) => ({ build: snapshot.build, phase: snapshot.update?.phase }))')
+    if (preserved.build.appVersion !== initial.build.appVersion || preserved.phase !== 'downloaded') throw new Error('拒绝在线安装后当前应用状态发生变化。')
+    await client.screenshot('update-manual-required-1440', 1440, 900)
+  } else {
+    await client.clickButton('安装并重启')
+    await client.waitFor(`(() => { const popup = document.querySelector('.ant-popconfirm'); return Boolean(popup && getComputedStyle(popup).display !== 'none') })()`, '安装确认框未出现。')
+    await client.screenshot('update-install-confirm', 1440, 900)
+    await client.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+    await client.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+    await client.waitFor(`(() => { const popup = document.querySelector('.ant-popconfirm'); return Boolean(!popup || getComputedStyle(popup).display === 'none') })() && window.astraDesktop.getSnapshot().then((snapshot) => snapshot.update?.phase === "downloaded")`, '取消安装后状态发生变化。')
 
-  await client.clickButton('安装并重启')
-  await client.waitFor(`[...document.querySelectorAll('.ant-popconfirm button')].some((button) => button.textContent.trim() === '安装并重启' && button.offsetWidth > 0)`, '安装确认框未再次出现。')
-  await client.evaluate(`(() => [...document.querySelectorAll('.ant-popconfirm button')].find((button) => button.textContent.trim() === '安装并重启').click())()`)
-  socket?.close()
-  const restartedTarget = await waitForTarget(initialTarget.id)
-  client = await connect(restartedTarget)
-  await client.waitFor('Boolean(document.querySelector(".desktop-shell") && window.astraDesktop)', '升级后的工作台未加载。')
-  const restarted = await client.evaluate('window.astraDesktop.getSnapshot().then((snapshot) => ({ build: snapshot.build, update: snapshot.update }))')
-  if (restarted.build.appVersion !== expectedVersion) throw new Error(`重启版本不正确：${restarted.build.appVersion}`)
-  await client.waitFor('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.update?.phase === "up-to-date")', '重启后未继承更新源或未恢复为最新版本。')
-  const pids = await appPids()
-  if (pids.length !== 1) throw new Error(`升级后验收实例数量异常：${pids.length}`)
-  const { stdout: command } = await execute('ps', ['-p', String(pids[0]), '-o', 'command='])
-  if (!command.includes(`--user-data-dir=${electronDir}`) || !command.includes(`--remote-debugging-port=${debuggingPort}`)) throw new Error('升级重启未保留隔离目录和验收端口参数。')
-  await client.evaluate('document.querySelector(\'button[aria-label="设置"]\').click()')
-  await client.waitFor('Boolean(document.querySelector(".update-settings"))', '升级后设置页更新区域未加载。')
-  await client.evaluate('document.querySelector(".update-settings").scrollIntoView({ block: "center" })')
-  await client.screenshot('update-restarted-1440', 1440, 900)
-  await waitForInstallerCleanup()
+    await client.clickButton('安装并重启')
+    await client.waitFor(`[...document.querySelectorAll('.ant-popconfirm button')].some((button) => button.textContent.trim() === '安装并重启' && button.offsetWidth > 0)`, '安装确认框未再次出现。')
+    await client.evaluate(`(() => [...document.querySelectorAll('.ant-popconfirm button')].find((button) => button.textContent.trim() === '安装并重启').click())()`)
+    socket?.close()
+    const restartedTarget = await waitForTarget(initialTarget.id)
+    previousTargetId = restartedTarget.id
+    client = await connect(restartedTarget)
+    await client.waitFor('Boolean(document.querySelector(".desktop-shell") && window.astraDesktop)', '升级后的工作台未加载。')
+    restarted = await client.evaluate('window.astraDesktop.getSnapshot().then((snapshot) => ({ build: snapshot.build, update: snapshot.update }))')
+    if (restarted.build.appVersion !== expectedVersion) throw new Error(`重启版本不正确：${restarted.build.appVersion}`)
+    await client.waitFor('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.update?.phase === "up-to-date")', '重启后未继承更新源或未恢复为最新版本。')
+    const pids = await appPids()
+    if (pids.length !== 1) throw new Error(`升级后验收实例数量异常：${pids.length}`)
+    const { stdout: command } = await execute('ps', ['-p', String(pids[0]), '-o', 'command='])
+    if (!command.includes(`--user-data-dir=${electronDir}`) || !command.includes(`--remote-debugging-port=${debuggingPort}`)) throw new Error('升级重启未保留隔离目录和验收端口参数。')
+    await client.evaluate('document.querySelector(\'button[aria-label="设置"]\').click()')
+    await client.waitFor('Boolean(document.querySelector(".update-settings"))', '升级后设置页更新区域未加载。')
+    await client.evaluate('document.querySelector(".update-settings").scrollIntoView({ block: "center" })')
+    await client.screenshot('update-restarted-1440', 1440, 900)
+    await waitForInstallerCleanup()
+  }
 
   await quitAcceptanceApp()
   await execute('open', ['-n', '-a', appPath,
@@ -290,7 +308,7 @@ try {
     '--env', `ASTRA_LOCAL_STATE_ROOT=${stateDir}`,
     '--args', `--remote-debugging-port=${debuggingPort}`, `--user-data-dir=${electronDir}`,
   ])
-  const unconfiguredTarget = await waitForTarget(restartedTarget.id)
+  const unconfiguredTarget = await waitForTarget(previousTargetId)
   client = await connect(unconfiguredTarget)
   await client.waitFor('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.update?.phase === "unconfigured")', '无更新源时未显示未配置状态。')
   await client.evaluate('document.querySelector(\'button[aria-label="设置"]\').click()')
@@ -308,9 +326,11 @@ try {
     checksumFailure: checksumFailure.error,
     retrySucceeded: update.phase === 'downloaded',
     observedDownloadProgress: true,
-    installConfirmationCanceled: true,
-    installerCleanupVerified: true,
-    restartPreservedLaunchArgs: true,
+    installConfirmationCanceled: !manualOnly,
+    installerCleanupVerified: !manualOnly,
+    restartPreservedLaunchArgs: !manualOnly,
+    onlineInstallBlockedForUnsignedPreview: manualOnly,
+    manualUpdatePreservedRunningApp: manualOnly,
     unconfiguredStateVerified: true,
     requests,
     narrow,

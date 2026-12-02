@@ -2,7 +2,7 @@
 
 Astra Desktop 是一个运行在 macOS 上的本地 Agent 工作台。它通过 Astra CLI 执行模型任务，把多工作区会话、文件修改、子智能体、浏览器与桌面自动化、资源导入和版本发布集中在一个 Electron 应用中。
 
-当前版本：`0.1.2`，仍在快速迭代。源码仓库为私有仓库，暂未选择开源许可证。
+当前版本：`0.1.3`，仍在快速迭代。源码仓库为私有仓库，暂未选择开源许可证。
 
 ## 下载与安装
 
@@ -10,9 +10,9 @@ Astra Desktop 是一个运行在 macOS 上的本地 Agent 工作台。它通过 
 
 1. 在发布页的 **Assets** 中选择对应的 macOS DMG。M 系列芯片选择 **Apple Silicon（arm64）**，Intel 芯片选择 **Intel（x86_64）**。
 2. 打开 DMG，将 **Astra Desktop** 拖到「应用程序」，再从「应用程序」打开。
-3. 使用对话功能前，请安装 Astra CLI，并配置可用的模型账号或供应商。应用会尝试自动发现 Astra CLI。[运行要求](#运行要求)
+3. 安装并登录 Astra CLI 0.2.15 或更新版本。打开桌面应用，在「设置 → 连接」确认 CLI 版本和登录状态，再选择工作区并新建对话。[运行要求](#运行要求)
 
-0.1.2 的安装包使用临时签名，未通过 Apple 公证。首次打开时，macOS 可能拦截。确认安装包来自上方发布页后，可按 [Apple 的说明](https://support.apple.com/zh-cn/102445)在「系统设置 → 隐私与安全性」中允许打开。
+预览安装包使用临时签名，未通过 Apple 公证。首次打开时，macOS 可能拦截。确认安装包来自上方发布页后，可按 [Apple 的说明](https://support.apple.com/zh-cn/102445)在「系统设置 → 隐私与安全性」中允许打开。
 
 ## 核心能力
 
@@ -30,7 +30,7 @@ Astra Desktop 是一个运行在 macOS 上的本地 Agent 工作台。它通过 
 - 在任务开始时捕获 Git 工作区基线。
 - 任务结束后展示文件变更、增删行数、Diff 和统计。
 - 撤销任务修改前检查后续变更，避免覆盖新的用户内容。
-- 在任务开始、工具步骤完成、任务完成、失败、中断和手动操作时创建检查点。
+- 在任务开始、完成、失败、中断和手动操作时创建文件检查点；工具步骤只冻结对话快照，不执行逐工具 Git 和磁盘捕获。
 - 最新检查点可在原会话继续；历史检查点可创建分支，也可确认后恢复文件并继续。
 - 检查点冻结消息快照并通过命名空间 Git ref 保留工作区与索引状态，支持崩溃恢复、80 条保留上限和跨对话恢复锁。
 
@@ -61,7 +61,7 @@ Astra Desktop 是一个运行在 macOS 上的本地 Agent 工作台。它通过 
 - 已覆盖多工作区会话、子智能体、会话协作、消息排队与中断、MCP/OAuth、Skills 与插件诊断、内置浏览器、macOS 自动化、Codex 只读导入、检查点/继续/分支和本地发布。
 - Astra Desktop 当前通过 Astra CLI 的本地 stdio App Server 执行任务，不直接兼容 Codex App Server 协议。
 - 尚未对齐 Codex 的远程控制、Cloud Tasks、原生 fork/worktree、顶层 Agents 管理、独立 `review` 命令和 `migrate-rollouts`。
-- Codex Hooks 与 Apps 目前仅做兼容性诊断，尚未提供运行时执行；在线更新也未接入。
+- Codex Hooks 与 Apps 目前仅做兼容性诊断，尚未提供运行时执行；临时签名预览版使用 DMG 手动更新，Developer ID 正式版支持在线更新。
 
 ### 自动化与资源兼容
 
@@ -89,11 +89,13 @@ Astra Desktop 是一个运行在 macOS 上的本地 Agent 工作台。它通过 
 ## 运行要求
 
 - macOS。当前真实安装与验收环境为 Apple Silicon（arm64）。
-- Node.js 26 和 pnpm 11。
+- 从源码构建需要 Node.js 26、pnpm 11 和 Xcode 命令行工具。
 - Git。
-- 可执行的 Astra CLI，以及可用的模型账号或供应商配置。
+- 可执行的 Astra CLI 0.2.15 或更新版本，以及可用的模型账号或供应商配置。
 
-应用会尝试自动发现 Astra CLI，也可以显式指定：
+使用 MOI 托管版时，使用部署提供的 Astra / MOI 安装程序，然后运行 `astra --version` 和 `astra login` 检查版本并登录。已有安装可用 `astra update check` 检查更新。安装方式见 [MOI CLI 文档](https://github.com/matrixorigin/moi-cli#requirements-and-installation)。
+
+应用会自动搜索 CLI，也支持显式指定路径。找不到 CLI 或版本过低时，「设置 → 连接」会显示安装或配置提示：
 
 ```sh
 export ASTRA_DESKTOP_BIN=/absolute/path/to/astra
@@ -115,6 +117,8 @@ pnpm dev
 ```
 
 Electron 使用 `electron-vite` 构建，React 渲染进程通过 preload 暴露受控 IPC API；主进程负责 Astra CLI、文件、Git、MCP、自动化和本地数据。
+
+CLI 的 stdio 回执决定会话绑定和任务结果。桌面只保存本地对话视图、工作区和文件交互状态。主进程的通信、会话持久化和 IPC 分别位于 `src/main/turn-execution.ts`、`src/main/conversation-persistence.ts` 和 `src/main/desktop-ipc.ts`。
 
 ## 检查与测试
 
@@ -157,7 +161,7 @@ cd /path/to/astra-desktop-worktrees/feat/my-feature
 ### 一键本地发布
 
 ```sh
-pnpm release:sync
+ASTRA_DESKTOP_PREVIEW_SIGNING=1 pnpm release:sync
 ```
 
 默认流程包括：
@@ -173,7 +177,7 @@ pnpm release:sync
 只打包、不替换正式应用：
 
 ```sh
-pnpm release:sync -- --no-install
+ASTRA_DESKTOP_PREVIEW_SIGNING=1 pnpm release:sync -- --no-install
 ```
 
 独立校验已有发布：
@@ -192,7 +196,7 @@ pnpm release:verify
    ```sh
    ASTRA_DESKTOP_UPDATE_FEED_URL=https://updates.example.com/astra/0.1.1 pnpm dist
    ```
-4. 用户启动应用时会自动检查；只有点击“下载更新”后才下载，下载完成后由用户确认“安装并重启”。
+4. 用户启动应用时会自动检查；只有点击“下载更新”后才下载。Developer ID 正式版由用户确认“安装并重启”；临时签名预览版会显示 DMG 手动更新提示，不执行在线替换。
 
 更新源地址优先级为：用户设置、运行时环境变量、打包时环境变量。除本机验收外只接受 HTTPS，地址不能携带账号、查询参数或片段。仓库和发布清单都不保存凭据。
 

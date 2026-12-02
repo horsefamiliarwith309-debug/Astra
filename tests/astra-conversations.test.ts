@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -48,5 +48,15 @@ describe('Astra conversation snapshots', () => {
   it('refuses to read a snapshot outside the desktop directory', async () => {
     const outside = path.join(state.userData, '..', 'outside.json')
     expect(await readAstraConversationSnapshot(outside)).toBeNull()
+  })
+
+  it('distinguishes a damaged snapshot from a missing file', async () => {
+    const file = path.join(astraConversationRoot(), 'damaged.json')
+    await mkdir(astraConversationRoot(), { recursive: true })
+    await writeFile(file, '{"version":', { flag: 'wx' })
+
+    await expect(readAstraConversationSnapshot(file)).rejects.toThrow(/已损坏.*原文件已保留/)
+    expect(await readFile(file, 'utf8')).toBe('{"version":')
+    expect(await readAstraConversationSnapshot(path.join(astraConversationRoot(), 'missing.json'))).toBeNull()
   })
 })

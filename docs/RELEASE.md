@@ -4,8 +4,10 @@
 
 ## 一键同步到安装版
 
+预览构建通过 `ASTRA_DESKTOP_PREVIEW_SIGNING=1` 显式允许临时签名。正式构建使用有效的 Developer ID 签名并校验签名完整性。已有的正式签名会保留。
+
 ```sh
-pnpm release:sync
+ASTRA_DESKTOP_PREVIEW_SIGNING=1 pnpm release:sync
 ```
 
 默认流程：
@@ -24,13 +26,13 @@ pnpm release:sync
 只生成安装包、不替换正式应用：
 
 ```sh
-pnpm release:sync -- --no-install
+ASTRA_DESKTOP_PREVIEW_SIGNING=1 pnpm release:sync -- --no-install
 ```
 
 同时构建 Intel 与 Apple Silicon 的 DMG、更新 ZIP，并安装当前 Mac 架构：
 
 ```sh
-pnpm release:sync -- --all-archs
+ASTRA_DESKTOP_PREVIEW_SIGNING=1 pnpm release:sync -- --all-archs
 ```
 
 重复构建且已单独完成检查时，可使用 `--skip-checks`。`--allow-dirty` 只用于开发验收，不作为正式发布依据。
@@ -50,11 +52,12 @@ pnpm release:verify
 `release/update-feed/` 是完整的待托管目录，至少包含 `latest-mac.yml`、`release-manifest.json`、更新 ZIP 和 DMG；`update-manifest.json` 额外记录每个文件的 SHA-256。macOS 自动更新实际下载 ZIP，DMG 用于首次安装和分享。发布时必须将该目录整体上传到固定 HTTPS 地址，不能只上传 YAML。
 
 - 地址按版本保存，例如 `/astra/0.1.1/`，不要用同一个 `latest` 目录覆盖历史版本。
-- 双架构分享包使用 `pnpm dist` 生成；`release:sync` 只适合当前 Mac 架构的本地安装。
+- 双架构分享包使用 `ASTRA_DESKTOP_PREVIEW_SIGNING=1 pnpm dist` 生成；`release:sync` 只适合当前 Mac 架构的本地安装。
 - 用户可在设置页保存地址；发布者也可通过 `ASTRA_DESKTOP_UPDATE_FEED_URL` 将其写入构建。包内 `app-update.yml` 只提供不可路由的占位地址，运行时必须由上述配置覆盖。
 - 应用启动时只检查更新。下载与安装均由用户明确触发，安装前再次确认。
+- 在线替换要求当前应用和更新包使用同一 Team Identifier 的 Developer ID Application 签名。临时签名预览版只允许手动 DMG 更新，下载完成后不会开放“安装并重启”。
 - `latest-mac.yml` 的 SHA-512 由 electron-updater 校验；发布清单的 SHA-256 用于发布审计。
-- 安装器会再次校验 ZIP 的 SHA-512，拒绝越界路径和符号链接，验证 `codesign`、应用标识与目标版本，然后原子替换应用；失败时恢复旧包，成功后保留启动参数并清理备份。
+- 正式版安装器会再次校验 ZIP 的 SHA-512，拒绝越界路径和符号链接，验证 `codesign`、发布者 Team Identifier、应用标识与目标版本，然后原子替换应用；失败时恢复旧包，成功后保留启动参数并清理备份。
 - 私有仓库不是匿名更新源。不要将 GitHub token 写入更新地址、构建变量或安装包。
 
 ## 发布检查清单
@@ -68,4 +71,4 @@ pnpm release:verify
 - 设置 → 连接中直接显示“桌面版 版本号 · 提交”。
 - 1440x900 和 390x844 设置页没有横向溢出。
 - 安装失败时旧应用恢复且能够重新打开。
-- `scripts/verify-update.mjs` 已在真实安装包上覆盖启动检查、禁止自动下载、损坏包拒绝、重试、确认取消、升级重启和临时文件清理。
+- `scripts/verify-update.mjs` 已在真实安装包上覆盖启动检查、禁止自动下载、损坏包拒绝、重试、确认取消、临时签名更新拒绝，以及正式签名版本的升级重启和临时文件清理。

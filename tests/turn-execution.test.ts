@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { resolveTurnExecutionContext, scheduledTaskExecution } from '../src/main/turn-execution'
+import { describe, expect, it, vi } from 'vitest'
+import { bindConversationThread, markQuietTurns, resolveTurnExecutionContext, scheduledTaskExecution, TurnNotifications } from '../src/main/turn-execution'
 import type { DesktopSnapshot, ScheduledTask } from '../src/shared/types'
 
 const settings: DesktopSnapshot['settings'] = {
@@ -45,5 +45,68 @@ describe('turn execution context', () => {
     })
     expect(settings.model).toBe('global-model')
     expect(settings.permissionMode).toBe('bypass')
+  })
+})
+
+describe('bindConversationThread', () => {
+  it('uses the acknowledged CLI session for an imported conversation', async () => {
+    const request = vi.fn()
+    const startThread = vi.fn(async () => 'cli-session')
+    await expect(bindConversationThread({ request }, { id: 'import', source: 'codex' }, startThread, false))
+      .resolves.toEqual({ threadId: 'cli-session', created: true, restartedRuntime: false })
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('binds to the existing server session after the CLI acknowledges resume', async () => {
+    const request = vi.fn(async () => ({}))
+    const startThread = vi.fn()
+    await expect(bindConversationThread({ request }, { id: 'desktop-id', runtimeId: 'existing' }, startThread, false))
+      .resolves.toEqual({ threadId: 'existing', created: false, restartedRuntime: false })
+    expect(request).toHaveBeenCalledWith('thread/resume', { threadId: 'existing' })
+    expect(startThread).not.toHaveBeenCalled()
+  })
+
+  it('creates a replacement session only after a definitive missing-session response', async () => {
+    const request = vi.fn().mockRejectedValueOnce(new Error('selected Server session has no restorable canonical state'))
+      .mockRejectedValueOnce(new Error('resume authentication failed'))
+    const startThread = vi.fn(async () => 'replacement')
+    await expect(bindConversationThread({ request }, { id: 'missing' }, startThread, false))
+      .resolves.toEqual({ threadId: 'replacement', created: true, restartedRuntime: true })
+    await expect(bindConversationThread({ request }, { id: 'existing' }, startThread, false))
+      .rejects.toThrow('resume authentication failed')
+    expect(startThread).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('turn notification delivery', () => {
+  it('buffers a same-chunk terminal notification until the acknowledged turn is active', async () => {
+    const handled: string[] = []
+    const settlements: Array<Promise<void>> = []
+    const notifications = new TurnNotifications(
+      async (method) => { handled.push(method) },
+      async () => { handled.push('exit') },
+      (settlement) => { settlements.push(settlement) },
+      vi.fn(),
+    )
+
+    notifications.receive('turn/completed', { turn: { id: 'turn-1' }, status: 'completed' })
+    expect(handled).toEqual([])
+    notifications.activate('turn-1')
+    await Promise.all(settlements)
+    notifications.receive('turn/completed', { turn: { id: 'turn-1' }, status: 'completed' })
+    notifications.receive('turn/completed', { turn: { id: 'older-turn' }, status: 'failed' })
+
+    expect(handled).toEqual(['turn/completed'])
+    expect(settlements).toHaveLength(1)
+  })
+
+  it('marks a quiet turn without interrupting the owning CLI process', () => {
+    const interrupt = vi.fn()
+    const turn = { lastActivityAt: 1_000, quiet: false, interrupt }
+
+    expect(markQuietTurns([turn], 301_001, 300_000)).toBe(true)
+    expect(turn.quiet).toBe(true)
+    expect(interrupt).not.toHaveBeenCalled()
+    expect(markQuietTurns([turn], 600_000, 300_000)).toBe(false)
   })
 })
