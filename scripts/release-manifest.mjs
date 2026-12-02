@@ -13,12 +13,13 @@ const { stdout: commitOutput } = await execute('git', ['rev-parse', 'HEAD'], { c
 const updateFeedUrl = process.env.ASTRA_DESKTOP_UPDATE_FEED_URL
 const preview = process.env.ASTRA_DESKTOP_PREVIEW_SIGNING === '1'
 const test = process.env.ASTRA_DESKTOP_UPDATE_TEST === '1'
+const notarize = Boolean(updateFeedUrl) && !preview
 if (updateFeedUrl) {
   const url = new URL(updateFeedUrl)
-  if (preview || test) throw new Error('只有正式签名构建可以配置公开更新源。')
+  if (test) throw new Error('本机验收构建不能配置公开更新源。')
   if (url.origin !== 'https://github.com' || !/^\/[\w.-]+\/[\w.-]+\/releases\/latest\/download\/?$/.test(url.pathname)
     || url.username || url.password || url.search || url.hash) {
-    throw new Error('正式更新源必须是 GitHub Releases 的稳定版附件地址。')
+    throw new Error('公开更新源必须是 GitHub Releases 的稳定版附件地址。')
   }
 }
 
@@ -30,11 +31,11 @@ for (const [arch, directory] of [['arm64', 'mac-arm64'], ['x64', 'mac']]) {
     await access(path.join(appPath, 'Contents', 'Resources', 'app.asar'))
   } catch (error) {
     if (error.code !== 'ENOENT') throw error
-    if (updateFeedUrl) throw new Error(`正式分发缺少 ${arch} 应用包。`, { cause: error })
+    if (updateFeedUrl) throw new Error(`更新分发缺少 ${arch} 应用包。`, { cause: error })
     continue
   }
   await assertAppArchitecture(appPath, arch)
-  if (updateFeedUrl) await execute('xcrun', ['stapler', 'validate', appPath])
+  if (notarize) await execute('xcrun', ['stapler', 'validate', appPath])
   appEntries.push({ arch, appPath })
   const baseName = `${packageJson.name}-${packageJson.version}-${arch}`
   for (const extension of updateFeedUrl || test ? ['dmg', 'zip'] : ['dmg']) {
@@ -44,7 +45,7 @@ for (const [arch, directory] of [['arm64', 'mac-arm64'], ['x64', 'mac']]) {
   }
 }
 
-if (updateFeedUrl) {
+if (notarize) {
   const { APPLE_API_KEY, APPLE_API_KEY_ID, APPLE_API_ISSUER } = process.env
   if (!APPLE_API_KEY || !APPLE_API_KEY_ID || !APPLE_API_ISSUER) {
     throw new Error('正式 DMG 公证需要 APPLE_API_KEY、APPLE_API_KEY_ID 和 APPLE_API_ISSUER。')

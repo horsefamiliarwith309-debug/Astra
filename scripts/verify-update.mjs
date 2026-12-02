@@ -21,12 +21,13 @@ if (!appPathInput || !feedDir || !expectedVersion || !acceptanceRoot) {
 const appPath = await realpath(appPathInput)
 const scenario = process.argv[2] ?? 'blocked'
 if (!['blocked', 'clean', 'rollback', 'publisher'].includes(scenario)) throw new Error(`Unknown update acceptance scenario: ${scenario}`)
+const preview = process.env.ASTRA_UPDATE_ACCEPTANCE_PREVIEW === '1'
+const previewRepository = '/test-owner/astra-desktop'
+const previewFeedPath = `${previewRepository}/releases/latest/download`
 const manifest = load(await readFile(path.join(feedDir, 'latest-mac.yml'), 'utf8'))
-for (const entry of manifest.files) {
-  if (entry.url.startsWith('https:')) entry.url = decodeURIComponent(path.basename(new URL(entry.url).pathname))
-}
-if (manifest.path.startsWith('https:')) manifest.path = decodeURIComponent(path.basename(new URL(manifest.path).pathname))
-const servedManifest = dump(manifest)
+const versionedAssetPath = `${previewRepository}/releases/download/v${manifest.version}/`
+let servedManifest
+let wrongRepositoryManifest
 
 const evidenceDir = path.join(acceptanceRoot, 'evidence')
 const stateDir = path.join(acceptanceRoot, 'state')
@@ -73,17 +74,39 @@ async function appPids() {
 }
 
 let corruptUpdate = scenario === 'blocked'
+let serveWrongRepository = preview && scenario === 'blocked'
 const requests = []
+const redirects = []
 const server = createServer(async (request, response) => {
   try {
     if (!['GET', 'HEAD'].includes(request.method || '')) {
       response.writeHead(405).end()
       return
     }
-    const pathname = decodeURIComponent(new URL(request.url || '/', 'http://127.0.0.1').pathname)
+    let pathname = decodeURIComponent(new URL(request.url || '/', 'http://127.0.0.1').pathname)
+    if (preview) {
+      if (pathname === `${previewFeedPath}/latest-mac.yml`) {
+        const location = `${versionedAssetPath}latest-mac.yml`
+        redirects.push({ from: pathname, location })
+        response.writeHead(302, { Location: location }).end()
+        return
+      }
+      if (pathname.startsWith(versionedAssetPath)) {
+        const location = `/release-assets/${path.basename(pathname)}`
+        redirects.push({ from: pathname, location })
+        response.writeHead(302, { Location: location }).end()
+        return
+      }
+      if (!pathname.startsWith('/release-assets/')) {
+        response.writeHead(404).end()
+        return
+      }
+      pathname = pathname.slice('/release-assets'.length)
+    }
     if (pathname === '/latest-mac.yml') {
       requests.push({ method: request.method, file: 'latest-mac.yml' })
-      response.writeHead(200, { 'Content-Type': 'text/yaml' }).end(request.method === 'HEAD' ? undefined : servedManifest)
+      const body = serveWrongRepository ? wrongRepositoryManifest : servedManifest
+      response.writeHead(200, { 'Content-Type': 'text/yaml' }).end(request.method === 'HEAD' ? undefined : body)
       return
     }
     const filePath = path.resolve(feedDir, pathname.replace(/^\/+/, ''))
@@ -126,7 +149,16 @@ await new Promise((resolve, reject) => {
   server.once('error', reject)
 })
 const serverPort = server.address().port
-const feedUrl = `http://127.0.0.1:${serverPort}`
+const origin = `http://127.0.0.1:${serverPort}`
+const feedUrl = preview ? origin + previewFeedPath : origin
+function fixtureAssetUrl(url) {
+  const name = decodeURIComponent(path.basename(new URL(url, origin).pathname))
+  return preview ? `${origin}${versionedAssetPath}${name}` : name
+}
+for (const entry of manifest.files) entry.url = fixtureAssetUrl(entry.url)
+manifest.path = fixtureAssetUrl(manifest.path)
+servedManifest = dump(manifest)
+wrongRepositoryManifest = servedManifest.replace(manifest.files[0].url, manifest.files[0].url.replace(previewRepository, '/other-owner/astra-desktop'))
 const debuggingPort = await freePort()
 let socket
 
@@ -252,6 +284,18 @@ try {
   }
   const initial = await client.evaluate('window.astraDesktop.getSnapshot().then((snapshot) => ({ build: snapshot.build, update: snapshot.update }))')
   if (initial.build.appVersion === expectedVersion) throw new Error('验收基线版本不能与目标版本相同。')
+  let rejectedWrongRepository = false
+  if (serveWrongRepository) {
+    await client.waitFor('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.update?.phase === "error")', '未拒绝引用其他仓库的更新清单。')
+    const invalid = await client.evaluate('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.update)')
+    if (!invalid.error?.includes('缺少预期的版本附件') || invalid.canDownload
+      || requests.some((request) => request.file.endsWith('.zip'))) {
+      throw new Error(`拒绝其他仓库时出现意外的更新状态或 ZIP 请求：${JSON.stringify(invalid)}`)
+    }
+    rejectedWrongRepository = true
+    serveWrongRepository = false
+    await client.evaluate('window.astraDesktop.checkForUpdates()')
+  }
   await client.waitFor(`window.astraDesktop.getSnapshot().then((snapshot) => snapshot.update?.phase === 'available' && snapshot.update?.availableVersion === ${JSON.stringify(expectedVersion)})`, '启动时自动检查未发现目标版本。')
   const afterAutoCheck = await client.evaluate('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.update)')
   if (requests.some((request) => request.file.endsWith('.zip'))) throw new Error('启动检查阶段发生了自动下载。')
@@ -363,7 +407,9 @@ try {
       verifiedRollback: scenario === 'rollback',
       installerCleanupVerified: true,
       restartPreservedLaunchArgs: true,
+      rejectedWrongRepository,
       requests,
+      redirects,
       narrow,
     }
     await writeFile(path.join(evidenceDir, 'result.json'), `${JSON.stringify(result, null, 2)}\n`)

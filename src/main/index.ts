@@ -2919,7 +2919,7 @@ function desktopCommands(): DesktopCommands {
           installation.version,
           installation.file,
           installation.sha512,
-          installation.verifyPublisher ? 'developer-id' : 'local-test',
+          installation.signing,
           path.join(app.getPath('userData'), 'update-install-error.log'),
           ...process.argv.slice(1),
         ], {
@@ -3492,6 +3492,7 @@ async function setupFeatureServices(): Promise<void> {
     packaged: app.isPackaged,
     currentVersion: app.getVersion(),
     defaultFeedUrl: buildInfo.updateFeedUrl,
+    preview: buildInfo.updatePreview,
     runtimeFeedUrl: buildInfo.updateTest ? process.env.ASTRA_DESKTOP_UPDATE_FEED_URL : undefined,
     allowLoopback: buildInfo.updateTest,
     updater: electronUpdater.autoUpdater,

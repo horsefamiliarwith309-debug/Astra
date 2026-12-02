@@ -94,7 +94,7 @@ async function installAndRestart(): Promise<void> {
   const [appPath, previousPid, targetVersion, archivePath, expectedSha512, publisherCheck, failurePath, ...launchArgs] = process.argv.slice(2)
   const pid = Number(previousPid)
   if (!process.send || !appPath || !Number.isInteger(pid) || pid <= 0 || !targetVersion || !archivePath
-    || !expectedSha512 || !failurePath || !['developer-id', 'local-test'].includes(publisherCheck)) {
+    || !expectedSha512 || !failurePath || !['developer-id', 'preview', 'local-test'].includes(publisherCheck)) {
     throw new Error('更新安装参数无效。')
   }
 
@@ -114,7 +114,8 @@ async function installAndRestart(): Promise<void> {
     if (digest.digest('base64') !== expectedSha512) throw new Error('更新包 SHA-512 校验失败。')
     await assertSafeArchive(archivePath)
     await execute('tar', ['-xf', archivePath, '-C', stagingRoot])
-    await access(path.join(extractedAppPath, 'Contents', 'MacOS', 'Astra Desktop'), constants.X_OK)
+    const executable = path.join(extractedAppPath, 'Contents', 'MacOS', 'Astra Desktop')
+    await access(executable, constants.X_OK)
     await assertSafeSymlinks(extractedAppPath)
     const verify = ['--verify', '--deep', '--strict']
     await execute('codesign', [...verify, extractedAppPath])
@@ -125,6 +126,21 @@ async function installAndRestart(): Promise<void> {
       const requirement = /^(?:# )?designated => (.+)$/m.exec(stderr)?.[1]
       if (!requirement) throw new Error('无法读取当前应用的发布者签名要求。')
       await execute('codesign', ['--verify', '--strict', '-R', `=(${developerId}) and (${requirement})`, extractedAppPath])
+    } else if (publisherCheck === 'preview') {
+      await execute('codesign', [...verify, appPath])
+      for (const bundle of [appPath, extractedAppPath]) {
+        const { stderr } = await execute('codesign', ['-dv', '--verbose=4', bundle], { env: { ...process.env, LC_ALL: 'C' } })
+        if (!/^Signature=adhoc\s*$/m.test(stderr)) {
+          throw new Error(`预览更新需要临时签名：${bundle}\n${stderr.trim()}`)
+        }
+      }
+      const filename = path.basename(archivePath)
+      const targetArch = /-(arm64|x64)\.zip$/.exec(filename)?.[1]
+      const { stdout } = await execute('/usr/bin/file', ['-b', executable], { env: { ...process.env, LC_ALL: 'C' } })
+      const actualArch = /^Mach-O 64-bit executable (arm64|x86_64)(?:\s|$)/.exec(stdout)?.[1]
+      if (!targetArch || actualArch !== (targetArch === 'x64' ? 'x86_64' : targetArch)) {
+        throw new Error(`更新包架构与附件名称不匹配：${filename}，实际 ${stdout.trim()}`)
+      }
     }
     const currentIdentifier = await plistValue(appPath, 'CFBundleIdentifier')
     const nextIdentifier = await plistValue(extractedAppPath, 'CFBundleIdentifier')

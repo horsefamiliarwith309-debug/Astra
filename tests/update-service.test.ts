@@ -46,6 +46,20 @@ function result(available = true): UpdateCheckResult {
   return { isUpdateAvailable: available, updateInfo: info(available ? '0.1.1' : '0.1.0'), versionInfo: info() } as UpdateCheckResult
 }
 
+const previewOrigin = 'https://github.com'
+const previewRepo = 'owner/astra-desktop'
+const previewFeed = `${previewOrigin}/${previewRepo}/releases/latest/download`
+
+function previewResult(origin = previewOrigin): UpdateCheckResult {
+  const preview = result()
+  preview.updateInfo.files = ['arm64', 'x64'].map((arch) => ({
+    url: `${origin}/${previewRepo}/releases/download/v0.1.1/astra-desktop-0.1.1-${arch}.zip`,
+    sha512: Buffer.alloc(64, arch === 'arm64' ? 1 : 2).toString('base64'),
+    size: 100,
+  }))
+  return preview
+}
+
 function service(options: Partial<ConstructorParameters<typeof UpdateService>[0]> = {}) {
   const updater = new FakeUpdater()
   const instance = new UpdateService({
@@ -109,6 +123,65 @@ describe('UpdateService', () => {
     expect(updater.feedUrls).toEqual([{ provider: 'generic', url: 'https://updates.example.com/feed' }])
   })
 
+  it('uses preview signing for the verified versioned GitHub ZIP', async () => {
+    const { instance, updater } = service({ defaultFeedUrl: previewFeed, preview: true })
+    updater.checkResult = previewResult()
+    const update = updater.checkResult.updateInfo
+    updater.downloadResult = { ...update, downloadedFile: '/tmp/astra-desktop-0.1.1-arm64.zip' }
+    expect(await instance.check()).toMatchObject({ phase: 'available', canDownload: true })
+    expect(await instance.download()).toMatchObject({ phase: 'downloaded', canInstall: true })
+    expect(instance.installation()).toEqual({
+      file: updater.downloadResult.downloadedFile, sha512: update.files[0].sha512, version: update.version, signing: 'preview',
+    })
+  })
+
+  it('applies the preview signature policy during an explicit loopback test', async () => {
+    const origin = 'http://127.0.0.1:4321'
+    const { instance, updater } = service({ runtimeFeedUrl: `${origin}/${previewRepo}/releases/latest/download`, preview: true, allowLoopback: true })
+    updater.checkResult = previewResult(origin)
+    updater.downloadResult = { ...updater.checkResult.updateInfo, downloadedFile: '/tmp/astra-desktop-0.1.1-arm64.zip' }
+    await instance.check()
+    await instance.download()
+    expect(instance.installation()?.signing).toBe('preview')
+  })
+
+  it.each([
+    ['另一个仓库', (url: string) => url.replace('/owner/', '/other-owner/')],
+    ['另一个主机', (url: string) => url.replace('github.com', 'example.com')],
+    ['另一个标签', (url: string) => url.replace('/v0.1.1/', '/v0.1.2/')],
+    ['带参数的 URL', (url: string) => url + '?test=1'],
+    ['相对路径', (url: string) => new URL(url).pathname],
+  ])('在提示和下载之前拒绝预览附件中的%s', async (_label, transformUrl) => {
+    const { instance, updater } = service({ defaultFeedUrl: previewFeed, preview: true })
+    updater.checkResult = previewResult()
+    const info = updater.checkResult.updateInfo
+    info.files[0].url = transformUrl(info.files[0].url)
+    const publish = vi.fn()
+    instance.subscribe(publish)
+    const check = instance.check()
+    updater.emit('update-available', info)
+    expect(await check).toMatchObject({ phase: 'error', canDownload: false, canInstall: false, error: expect.stringContaining('缺少预期的版本附件') })
+    expect(publish.mock.calls.some(([state]) => state.canDownload)).toBe(false)
+    await expect(instance.download()).rejects.toThrow('请先检查')
+    expect(updater.downloadCalls).toBe(0)
+  })
+
+  it('rejects preview manifests missing an architecture or a valid digest', async () => {
+    const { instance, updater } = service({ defaultFeedUrl: previewFeed, preview: true })
+    updater.checkResult = previewResult()
+    updater.checkResult.updateInfo.files.pop()
+    expect(await instance.check()).toMatchObject({ phase: 'error', error: expect.stringContaining('两个 ZIP') })
+    updater.checkResult = previewResult()
+    updater.checkResult.updateInfo.files[1].sha512 = 'invalid'
+    expect(await instance.check()).toMatchObject({ phase: 'error', canDownload: false, error: expect.stringContaining('SHA-512') })
+  })
+
+  it('rejects a non-GitHub HTTPS preview feed before loading it', async () => {
+    const { instance, updater } = service({ preview: true, defaultFeedUrl: previewFeed.replace('github.com', 'example.com') })
+    expect(await instance.check()).toMatchObject({ phase: 'error', feedConfigured: false, error: expect.stringContaining('GitHub Releases') })
+    expect(updater.checkCalls).toBe(0)
+  })
+
   it('reports when the installed version is current', async () => {
     const { instance, updater } = service({ defaultFeedUrl: 'https://updates.example.com' })
     updater.checkResult = result(false)
@@ -123,7 +196,7 @@ describe('UpdateService', () => {
     updater.emit('download-progress', { percent: 42, bytesPerSecond: 1024, transferred: 42, total: 100 })
     expect(instance.snapshot()).toMatchObject({ phase: 'downloading', progress: { percent: 42, transferred: 42, total: 100 } })
     expect(await downloading).toMatchObject({ phase: 'downloaded', canInstall: true })
-    expect(instance.installation()).toEqual({ file: '/tmp/update.zip', sha512: 'expected-checksum', version: '0.1.1', verifyPublisher: true })
+    expect(instance.installation()).toEqual({ file: '/tmp/update.zip', sha512: 'expected-checksum', version: '0.1.1', signing: 'developer-id' })
     instance.markInstalling()
     expect(instance.installation()).toBeNull()
     expect(instance.snapshot().phase).toBe('installing')
@@ -180,7 +253,7 @@ describe('UpdateService', () => {
     updater.checkResult = result()
     await instance.check()
     await instance.download()
-    expect(instance.installation()?.verifyPublisher).toBe(false)
+    expect(instance.installation()?.signing).toBe('local-test')
     instance.markInstalling()
     instance.installationFailed(new Error('task still running'))
     expect(instance.snapshot()).toMatchObject({ phase: 'downloaded', canInstall: true, error: 'task still running' })
@@ -192,7 +265,7 @@ describe('UpdateService', () => {
     updater.checkResult = result()
     await instance.check()
     await instance.download()
-    expect(instance.installation()?.verifyPublisher).toBe(true)
+    expect(instance.installation()?.signing).toBe('developer-id')
   })
 
   it('surfaces check errors and allows retry', async () => {

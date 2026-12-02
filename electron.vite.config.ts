@@ -12,6 +12,7 @@ export default defineConfig({
       __ASTRA_BUILD_COMMIT__: JSON.stringify(buildCommit),
       __ASTRA_BUILD_TIME__: JSON.stringify(buildTime),
       __ASTRA_UPDATE_FEED_URL__: JSON.stringify(process.env.ASTRA_DESKTOP_UPDATE_FEED_URL || ''),
+      __ASTRA_UPDATE_PREVIEW__: process.env.ASTRA_DESKTOP_PREVIEW_SIGNING === '1',
       __ASTRA_UPDATE_TEST__: process.env.ASTRA_DESKTOP_UPDATE_TEST === '1',
     },
     plugins: [externalizeDepsPlugin()],

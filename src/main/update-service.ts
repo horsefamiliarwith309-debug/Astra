@@ -20,6 +20,7 @@ interface UpdateServiceOptions {
   currentVersion: string
   defaultFeedUrl?: string
   runtimeFeedUrl?: string
+  preview?: boolean
   allowLoopback?: boolean
   updater: UpdateUpdater
   now?: () => Date
@@ -60,8 +61,9 @@ export class UpdateService {
   private checkPromise: Promise<UpdateSnapshot> | null = null
   private downloadPromise: Promise<UpdateSnapshot> | null = null
   private downloadedEvent: UpdateDownloadedEvent | null = null
-  private downloaded: { file: string; sha512: string; version: string; verifyPublisher: boolean } | null = null
+  private downloaded: { file: string; sha512: string; version: string; signing: 'developer-id' | 'preview' | 'local-test' } | null = null
   private feedUrl = ''
+  private previewReleaseBase = ''
   private state: UpdateSnapshot
 
   constructor(private readonly options: UpdateServiceOptions) {
@@ -73,27 +75,23 @@ export class UpdateService {
     this.options.updater.disableDifferentialDownload = true
     this.state = this.baseState()
     try {
-      this.feedUrl = normalizeUpdateFeedUrl(this.options.runtimeFeedUrl || this.options.defaultFeedUrl || '', this.options.allowLoopback)
+      const feedUrl = normalizeUpdateFeedUrl(this.options.runtimeFeedUrl || this.options.defaultFeedUrl || '', this.options.allowLoopback)
+      if (feedUrl && this.options.preview) {
+        const feed = new URL(feedUrl)
+        const repository = /^\/([\w.-]+\/[\w.-]+)\/releases\/latest\/download$/.exec(feed.pathname)?.[1]
+        // normalizeUpdateFeedUrl permits HTTP only for explicitly enabled loopback tests.
+        if (!repository || (feed.origin !== 'https://github.com' && feed.protocol !== 'http:')) {
+          throw new Error('预览更新源必须是 GitHub Releases 的稳定版附件地址。')
+        }
+        this.previewReleaseBase = `${feed.origin}/${repository}/releases/download/`
+      }
+      this.feedUrl = feedUrl
       if (this.feedUrl) this.options.updater.setFeedURL({ provider: 'generic', url: this.feedUrl })
       this.state = this.baseState()
     } catch (error) {
       this.state = { ...this.baseState(), phase: 'error', error: errorMessage(error) }
     }
     this.options.updater.on('checking-for-update', () => this.patch({ phase: 'checking', error: undefined }))
-    this.options.updater.on('update-available', (info: UpdateInfo) => this.patch({
-      phase: 'available',
-      checkedAt: (this.options.now?.() ?? new Date()).toISOString(),
-      availableVersion: info.version,
-      releaseNotes: releaseNotesText(info.releaseNotes),
-      error: undefined,
-    }))
-    this.options.updater.on('update-not-available', () => this.patch({
-      phase: 'up-to-date',
-      checkedAt: (this.options.now?.() ?? new Date()).toISOString(),
-      error: undefined,
-      availableVersion: undefined,
-      releaseNotes: undefined,
-    }))
     this.options.updater.on('download-progress', (progress: ProgressInfo) => this.patch({
       phase: 'downloading',
       progress: {
@@ -142,7 +140,8 @@ export class UpdateService {
         const result = await this.options.updater.checkForUpdates()
         if (!result?.isUpdateAvailable) {
           this.patch({ phase: 'up-to-date', checkedAt: (this.options.now?.() ?? new Date()).toISOString(), error: undefined })
-        } else if (this.state.phase === 'checking') {
+        } else {
+          if (this.options.preview) this.assertPreviewFiles(result.updateInfo)
           this.patch({
             phase: 'available',
             availableVersion: result.updateInfo.version,
@@ -180,12 +179,12 @@ export class UpdateService {
         // The top-level SHA-512 can belong to the other architecture.
         const files = event.files.filter((file) => path.basename(decodeURIComponent(new URL(file.url, this.feedUrl + '/').pathname)) === filename)
         if (files.length !== 1 || !files[0].sha512) throw new Error(`更新清单缺少 ${filename} 的唯一校验值。`)
+        const requiresDeveloperId = Boolean(this.options.defaultFeedUrl) || new URL(this.feedUrl).protocol !== 'http:'
         this.downloaded = {
           file: event.downloadedFile,
           sha512: files[0].sha512,
           version: event.version,
-          // Only packaged tests without a built-in feed can use ad-hoc signatures over loopback HTTP.
-          verifyPublisher: Boolean(this.options.defaultFeedUrl) || new URL(this.feedUrl).protocol !== 'http:',
+          signing: this.options.preview ? 'preview' : requiresDeveloperId ? 'developer-id' : 'local-test',
         }
         this.patch({
           phase: 'downloaded',
@@ -223,6 +222,24 @@ export class UpdateService {
   dispose(): void {
     this.options.updater.removeAllListeners()
     this.listeners.clear()
+  }
+
+  private assertPreviewFiles(info: UpdateInfo): void {
+    if (!Array.isArray(info.files) || info.files.length !== 2) {
+      throw new Error('预览更新清单必须包含 Apple Silicon 和 Intel 的两个 ZIP。')
+    }
+    for (const arch of ['arm64', 'x64']) {
+      // Match the tag and asset naming used by the release manifest.
+      const filename = `astra-desktop-${info.version}-${arch}.zip`
+      const expectedUrl = `${this.previewReleaseBase}v${info.version}/${encodeURIComponent(filename)}`
+      const file = info.files.find((entry) => entry?.url === expectedUrl)
+      if (!file) throw new Error(`预览更新清单缺少预期的版本附件：${expectedUrl}`)
+      const checksum = typeof file.sha512 === 'string' ? Buffer.from(file.sha512, 'base64') : null
+      if (checksum?.length !== 64 || checksum.toString('base64') !== file.sha512
+        || typeof file.size !== 'number' || !Number.isSafeInteger(file.size) || file.size <= 0) {
+        throw new Error(`预览更新清单的 SHA-512 或文件大小无效：${filename}`)
+      }
+    }
   }
 
   private baseState(): UpdateSnapshot {

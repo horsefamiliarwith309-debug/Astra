@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       signing:
-        description: Build a manual-install preview or a signed update bundle
+        description: Build an ad-hoc preview or a notarized update bundle
         type: choice
         options:
           - preview
@@ -33,11 +33,13 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm typecheck
           pnpm test
-      - name: Package preview DMGs
+      - name: Package preview macOS update
         if: inputs.signing == 'preview'
         env:
           ASTRA_DESKTOP_PREVIEW_SIGNING: '1'
-        run: pnpm dist --publish never
+          ASTRA_DESKTOP_UPDATE_FEED_URL: ${{ github.server_url }}/${{ github.repository }}/releases/latest/download
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: pnpm dist --publish never --mac dmg zip --arm64 --x64
       - name: Package signed macOS update
         if: inputs.signing == 'signed'
         env:
@@ -62,14 +64,12 @@ jobs:
           unset APPLE_NOTARY_KEY
           pnpm dist --publish never --mac dmg zip --arm64 --x64 \
             --config.forceCodeSigning=true --config.mac.hardenedRuntime=true --config.dmg.sign=true
-      - name: Upload preview DMGs
+      - name: Upload preview update bundle
         if: inputs.signing == 'preview'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: astra-desktop-preview
-          path: |
-            release/*.dmg
-            release/release-manifest.json
+          path: release/update-feed/
           if-no-files-found: error
           compression-level: 0
       - name: Upload signed update bundle
