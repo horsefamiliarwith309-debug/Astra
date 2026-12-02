@@ -1,6 +1,6 @@
 {
   "name": "astra-desktop",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "A native macOS workspace for the local Astra agent CLI",
   "private": true,
   "type": "module",
@@ -65,7 +65,8 @@
     "asarUnpack": [
       "out/main/desktop-input",
       "out/main/astra-speech.app/**/*",
-      "out/main/update-restart.mjs"
+      "out/main/update-restart.mjs",
+      "out/main/chunks/update-publisher-*.js"
     ],
     "afterSign": "scripts/adhoc-sign.cjs",
     "mac": {
@@ -88,8 +89,6 @@
       ],
       "hardenedRuntime": false,
       "gatekeeperAssess": false,
-      "entitlements": "entitlements.mac.plist",
-      "entitlementsInherit": "entitlements.mac.plist",
       "extendInfo": {
         "NSDocumentsFolderUsageDescription": "Astra Desktop needs access to your project folders in Documents so you can open and edit project files.",
         "NSMicrophoneUsageDescription": "Astra Desktop records your voice when you start voice input so it can be transcribed locally.",

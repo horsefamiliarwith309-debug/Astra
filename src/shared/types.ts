@@ -551,6 +551,8 @@ export interface Conversation {
   references?: ConversationReference[]
   referencesSeeded?: boolean
   resumeUnavailable?: boolean
+  recoveryError?: string
+  recoveryResumeUnavailable?: boolean
   pinnedGlobal?: boolean
   pinnedWorkspace?: boolean
   groupName?: string
@@ -829,6 +831,16 @@ export interface AstraEvent {
   conversationId: string
   method: string
   params: Record<string, unknown>
+  messageDelta?: MessageStreamDelta & { revision: number }
+}
+
+export interface MessageStreamDelta {
+  messageId: string
+  updatedAt: string
+  offset: number
+  text: string
+  stepId?: string
+  steps?: RunStep[]
 }
 
 export type DocumentsAccessStatus = 'unknown' | 'granted' | 'denied' | 'unavailable'
@@ -859,6 +871,7 @@ export interface UpdateSnapshot {
   feedConfigured: boolean
   canDownload: boolean
   canInstall: boolean
+  installUnavailableReason?: string
 }
 
 export interface DesktopSnapshot {
@@ -881,6 +894,8 @@ export interface DesktopSnapshot {
   voice?: VoiceInputState
   update?: UpdateSnapshot
   runningConversationIds: string[]
+  quietConversationIds?: string[]
+  revision?: number
   approvals: Approval[]
   notifications: DesktopNotificationSnapshot
   automation: AutomationState
@@ -902,6 +917,7 @@ export interface DesktopSnapshot {
 
 export type DesktopApi = {
   getSnapshot(): Promise<DesktopSnapshot>
+  refreshSnapshot(): Promise<void>
   requestDocumentsAccess(): Promise<FileAccessSnapshot>
   openFileAccessSettings(): Promise<void>
   dismissFileAccessGuide(): Promise<FileAccessSnapshot>

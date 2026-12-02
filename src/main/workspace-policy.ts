@@ -38,6 +38,10 @@ export function workspaceDefinition(workspacePath: string) {
   return { name, directory: name }
 }
 
+export function workspaceName(workspacePath: string): string {
+  return workspaceDefinition(workspacePath).name
+}
+
 export function isAllowedWorkspacePath(workspacePath: string): boolean {
   const resolved = path.resolve(workspacePath)
   return resolved !== path.parse(resolved).root

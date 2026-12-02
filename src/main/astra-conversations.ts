@@ -14,6 +14,13 @@ interface AstraConversationSnapshot {
   messages: ChatMessage[]
 }
 
+export class AstraConversationReadError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'AstraConversationReadError'
+  }
+}
+
 export function astraConversationRoot(): string {
   return path.join(app.getPath('userData'), 'conversations', 'astra')
 }
@@ -49,10 +56,21 @@ export async function saveAstraConversationSnapshot(conversation: Conversation):
 
 export async function readAstraConversationSnapshot(filePath: string): Promise<AstraConversationSnapshot | null> {
   if (!isAstraConversationPath(filePath)) return null
+  let serialized: string
   try {
-    const snapshot = JSON.parse(await readFile(filePath, 'utf8')) as AstraConversationSnapshot
-    return snapshot.version === 1 && snapshot.source === 'astra' && Array.isArray(snapshot.messages) ? snapshot : null
-  } catch {
-    return null
+    serialized = await readFile(filePath, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw new AstraConversationReadError(`无法读取会话快照 ${filePath}。原文件已保留，请检查磁盘和文件权限。`, { cause: error })
   }
+  let snapshot: AstraConversationSnapshot
+  try {
+    snapshot = JSON.parse(serialized) as AstraConversationSnapshot
+  } catch (error) {
+    throw new AstraConversationReadError(`会话快照 ${filePath} 已损坏。原文件已保留，请从备份恢复。`, { cause: error })
+  }
+  if (snapshot.version !== 1 || snapshot.source !== 'astra' || !Array.isArray(snapshot.messages)) {
+    throw new AstraConversationReadError(`会话快照 ${filePath} 格式无效。原文件已保留，请从备份恢复。`)
+  }
+  return snapshot
 }

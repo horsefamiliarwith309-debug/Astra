@@ -26,6 +26,46 @@ describe('DesktopStore conversation metadata', () => {
     await rm(root, { recursive: true, force: true })
   })
 
+  it.each(['{"workspaces":', '{"workspaces":[]}'])('preserves an invalid workspace index', async (contents) => {
+    const file = path.join(root, 'workspace.json')
+    await writeFile(file, contents)
+    const store = new DesktopStore()
+
+    await expect(store.load()).rejects.toThrow(/工作区索引.*原文件已保留/)
+    await expect(store.save()).rejects.toThrow(/工作区索引.*原文件已保留/)
+    expect(await readFile(file, 'utf8')).toBe(contents)
+    await expect(readFile(`${file}.tmp`)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('surfaces a read failure without replacing the workspace index', async () => {
+    const file = path.join(root, 'workspace.json')
+    await mkdir(file)
+    const store = new DesktopStore()
+
+    await expect(store.save()).rejects.toThrow(/无法读取工作区索引/)
+    await expect(readFile(file)).rejects.toMatchObject({ code: 'EISDIR' })
+  })
+
+  it('keeps subsequent saves in order after a temporary write failure', async () => {
+    const file = path.join(root, 'workspace.json')
+    const store = new DesktopStore()
+    const data = await store.load()
+    await store.save()
+    const original = await readFile(file, 'utf8')
+    await mkdir(`${file}.tmp`)
+    data.settings.model = 'failed-write'
+    await expect(store.save()).rejects.toMatchObject({ code: 'EISDIR' })
+    expect(await readFile(file, 'utf8')).toBe(original)
+
+    await rm(`${file}.tmp`, { recursive: true })
+    data.settings.model = 'first-retry'
+    const first = store.save()
+    await Promise.resolve()
+    data.settings.model = 'last-retry'
+    await Promise.all([first, store.save()])
+    expect(JSON.parse(await readFile(file, 'utf8')).settings.model).toBe('last-retry')
+  })
+
   it('defaults missing deletion tombstones to an empty list', async () => {
     await writeFile(path.join(root, 'workspace.json'), JSON.stringify({
       workspaces: [{ id: 'workspace', path: root, name: 'test' }],
@@ -45,12 +85,12 @@ describe('DesktopStore conversation metadata', () => {
     expect((await store.load()).settings.notificationDoNotDisturb).toBe(false)
   })
 
-  it('defaults the legacy restriction flag while preserving machine-specific workspaces', async () => {
-    const allowed = path.join(root, 'matirxflow')
+  it('defaults legacy state to unrestricted while preserving machine-specific workspaces', async () => {
+    const allowed = path.join(root, 'sample-app')
     const other = path.join(root, 'other-project')
     await writeFile(path.join(root, 'workspace.json'), JSON.stringify({
       workspaces: [
-        { id: 'allowed', path: allowed, name: 'matirxflow' },
+        { id: 'allowed', path: allowed, name: 'sample-app' },
         { id: 'other', path: other, name: 'other-project' },
       ],
       conversations: [
@@ -62,18 +102,18 @@ describe('DesktopStore conversation metadata', () => {
     }))
     const store = new DesktopStore()
     const data = await store.load()
-    expect(data.restrictWorkspaces).toBe(true)
+    expect(data.restrictWorkspaces).toBe(false)
     expect(data.workspaces.map((workspace) => workspace.id)).toEqual(['allowed', 'other'])
     expect(data.conversations.map((conversation) => conversation.id)).toEqual(['allowed-chat', 'other-chat'])
     expect(data.settings.activeWorkspaceId).toBe('other')
   })
 
   it('re-enables the workspace policy for legacy Codex imports even when the flag was false', async () => {
-    const allowed = path.join(root, 'matirxflow')
+    const allowed = path.join(root, 'sample-app')
     const other = path.join(root, 'test1127')
     await writeFile(path.join(root, 'workspace.json'), JSON.stringify({
       workspaces: [
-        { id: 'allowed', path: allowed, name: 'matirxflow' },
+        { id: 'allowed', path: allowed, name: 'sample-app' },
         { id: 'other', path: other, name: 'test1127', managed: true, codexSourcePath: other },
       ],
       conversations: [],
@@ -88,13 +128,13 @@ describe('DesktopStore conversation metadata', () => {
   })
 
   it('remaps related records when duplicate workspaces are merged', async () => {
-    const source = path.join(root, 'A to A')
+    const source = path.join(root, 'Sample Project')
     const copy = path.join(root, 'workspaces', 'codex', 'copy')
     const now = new Date().toISOString()
     await writeFile(path.join(root, 'workspace.json'), JSON.stringify({
       workspaces: [
-        { id: 'native', path: source, name: 'A to A' },
-        { id: 'copy', path: copy, name: 'A to A（Codex 快照）', managed: true, codexSourcePath: source },
+        { id: 'native', path: source, name: 'Sample Project' },
+        { id: 'copy', path: copy, name: 'Sample Project（Codex 快照）', managed: true, codexSourcePath: source },
       ],
       conversations: [
         { id: 'native-chat', workspaceId: 'native', title: 'Native', model: 'test', messages: [], createdAt: now, updatedAt: now },
@@ -121,11 +161,11 @@ describe('DesktopStore conversation metadata', () => {
   })
 
   it('keeps dynamically discovered workspaces when the legacy policy is enabled', async () => {
-    const allowed = path.join(root, 'matirxflow')
+    const allowed = path.join(root, 'sample-app')
     const other = path.join(root, 'other-project')
     await writeFile(path.join(root, 'workspace.json'), JSON.stringify({
       workspaces: [
-        { id: 'allowed', path: allowed, name: 'matirxflow' },
+        { id: 'allowed', path: allowed, name: 'sample-app' },
         { id: 'other', path: other, name: 'other-project' },
       ],
       conversations: [
@@ -168,7 +208,7 @@ describe('DesktopStore conversation metadata', () => {
   })
 
   it('starts fresh installs outside Documents and shows the file access guide', async () => {
-    await mkdir(path.join(state.home, 'Documents', 'ChatGPT', 'A to A'), { recursive: true })
+    await mkdir(path.join(state.home, 'Documents', 'ChatGPT', 'Sample Project'), { recursive: true })
     const store = new DesktopStore()
     const data = await store.load()
     expect(data.workspaces[0].path).toBe(state.home)

@@ -10,7 +10,7 @@ vi.mock('electron', () => ({
   app: { getPath: (name: string) => name === 'userData' ? state.userData : '/tmp' },
 }))
 
-import { captureWorkspaceTree, createWorkspaceChangeSet, readWorkspaceChangeSetPatch, undoWorkspaceChangeSet } from '../src/main/change-set'
+import { applyWorkspaceUndoPolicy, assertWorkspaceUndoAllowed, captureWorkspaceTree, createWorkspaceChangeSet, readWorkspaceChangeSetPatch, undoWorkspaceChangeSet } from '../src/main/change-set'
 
 const execute = promisify(execFile)
 const git = (cwd: string, args: string[]) => execute('git', ['-C', cwd, ...args])
@@ -78,6 +78,21 @@ describe('workspace change sets', () => {
 
     await expect(undoWorkspaceChangeSet(repo, changeSet!)).rejects.toThrow('又有新改动')
     expect(await readFile(path.join(repo, 'tracked.txt'), 'utf8')).toBe('newer user change\n')
+  })
+
+  it('refuses task-level undo in a shared workspace without deleting independent edits', async () => {
+    const baseline = await captureWorkspaceTree(repo)
+    await writeFile(path.join(repo, 'tracked.txt'), 'task change\n')
+    await writeFile(path.join(repo, 'independent-note.txt'), 'user note during task\n')
+    const changeSet = await createWorkspaceChangeSet('workspace', 'message', repo, baseline!)
+    applyWorkspaceUndoPolicy(changeSet!, { managed: false })
+
+    expect(() => assertWorkspaceUndoAllowed({ managed: false })).toThrow(/共享工作区/)
+    expect(() => assertWorkspaceUndoAllowed({ managed: true })).not.toThrow()
+    await expect(undoWorkspaceChangeSet(repo, changeSet!)).rejects.toThrow(/共享工作区/)
+    expect(await readFile(path.join(repo, 'tracked.txt'), 'utf8')).toBe('task change\n')
+    expect(await readFile(path.join(repo, 'independent-note.txt'), 'utf8')).toBe('user note during task\n')
+    expect(applyWorkspaceUndoPolicy({ ...changeSet!, undoUnavailableReason: undefined }, { managed: true }).undoUnavailableReason).toBeUndefined()
   })
 
   it('supports workspaces that are repository subdirectories', async () => {
