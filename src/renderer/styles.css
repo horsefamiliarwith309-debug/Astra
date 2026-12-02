@@ -295,6 +295,10 @@ button:focus-visible, textarea:focus-visible { outline: 2px solid var(--color-ac
 .model-select { width: 186px; }
 .permission-select { width: 126px; }
 .connection-alert, .error-alert { flex: 0 0 auto; margin: 12px var(--space-page) 0; }
+.connection-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+@media (max-width: 600px) {
+  .connection-recheck { display: none; }
+}
 .automation-bar { flex: 0 0 auto; display: flex; align-items: center; gap: 10px; margin: 12px var(--space-page) 0; padding: 10px 12px; border: 1px solid var(--color-border); border-radius: var(--radius-panel); background: var(--color-canvas); }
 .automation-bar-icon { flex: 0 0 auto; color: var(--color-accent); font-size: 16px; }
 .automation-bar-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }

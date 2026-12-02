@@ -940,6 +940,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   const codexHistoryOnly = conversation?.source === 'codex' && conversation.resumeUnavailable
   const queuedMessages = conversation?.messages.filter((message) => message.role === 'user' && message.status === 'queued') || []
   const running = snapshot?.runningConversationIds.includes(conversation?.id || '') || false
+  const authWaiting = snapshot?.auth.loginState === 'waiting'
   const approval = snapshot?.approvals.find((item) => item.conversationId === conversation?.id) || null
   const scheduledApproval = snapshot?.approvals.find((item) => item.scheduledRunId && (view !== 'chat' || item.conversationId !== conversation?.id)) || null
   const activeWorkspace = snapshot?.workspaces.find((item) => item.id === snapshot?.settings.activeWorkspaceId)
@@ -1932,11 +1933,25 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
         {!snapshot.auth.signedIn && (
           <Alert
             className="connection-alert"
-            type="warning"
+            type={snapshot.auth.loginState === 'error' ? 'error' : 'warning'}
             showIcon
-            title="Astra 尚未连接"
+            title={authWaiting ? '等待浏览器授权' : snapshot.auth.loginState === 'error' ? 'Astra 登录未完成' : 'Astra 尚未连接'}
             description={snapshot.auth.summary}
-            action={<Button size="small" loading={snapshot.astraVersion === ''} onClick={() => void execute(() => window.astraDesktop.refreshAuth(), '登录状态已刷新')}>重新检查</Button>}
+            action={(
+              <div className="connection-actions">
+                <Button
+                  type="primary"
+                  size="small"
+                  icon={<LinkOutlined />}
+                  loading={authWaiting}
+                  disabled={authWaiting || !snapshot.astraPath}
+                  onClick={() => void execute(() => window.astraDesktop.startLogin())}
+                >
+                  {authWaiting ? '等待授权' : snapshot.auth.loginState === 'error' ? '重新登录' : '登录并连接'}
+                </Button>
+                {!authWaiting && <Button className="connection-recheck" size="small" onClick={() => void execute(() => window.astraDesktop.refreshAuth(), '登录状态已刷新')}>重新检查</Button>}
+              </div>
+            )}
           />
         )}
         {error && <Alert className="error-alert" type="error" showIcon closable={{ onClose: () => setError('') }} title="操作失败" description={error} />}
@@ -2564,10 +2579,23 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
               />
             )}
           </section>
-          <section className="settings-section">
+          <section className="settings-section settings-connection">
             <h3>连接</h3>
-            <div className="connection-status"><span className={`account-dot ${snapshot.auth.signedIn ? 'online' : ''}`} /><div><strong>{snapshot.auth.signedIn ? '已登录 MOI' : '未登录'}</strong><p>{snapshot.auth.summary}</p></div></div>
-            <Button icon={<ReloadOutlined />} onClick={() => void execute(() => window.astraDesktop.refreshAuth(), '登录状态已刷新')}>刷新登录状态</Button>
+            <div className="connection-status"><span className={`account-dot ${snapshot.auth.signedIn ? 'online' : ''}`} /><div><strong>{snapshot.auth.signedIn ? '已登录 MOI' : authWaiting ? '等待浏览器授权' : '未登录'}</strong><p>{snapshot.auth.summary}</p></div></div>
+            <div className="settings-button-row">
+              {!snapshot.auth.signedIn && (
+                <Button
+                  type="primary"
+                  icon={<LinkOutlined />}
+                  loading={authWaiting}
+                  disabled={authWaiting || !snapshot.astraPath}
+                  onClick={() => void execute(() => window.astraDesktop.startLogin())}
+                >
+                  {authWaiting ? '等待授权' : snapshot.auth.loginState === 'error' ? '重新登录' : '登录并连接'}
+                </Button>
+              )}
+              <Button icon={<ReloadOutlined />} onClick={() => void execute(() => window.astraDesktop.refreshAuth(), '登录状态已刷新')}>刷新登录状态</Button>
+            </div>
             <button
               type="button"
               className="settings-meta settings-version-button"

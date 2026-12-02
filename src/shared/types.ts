@@ -32,6 +32,7 @@ export interface ModelInfo {
 export interface AuthInfo {
   signedIn: boolean
   summary: string
+  loginState: 'idle' | 'waiting' | 'error'
 }
 
 export interface Workspace {
@@ -1019,6 +1020,7 @@ export type DesktopApi = {
   takeoverAutomation(): Promise<AutomationState>
   resumeAutomation(): Promise<AutomationState>
   stopAutomation(): Promise<AutomationState>
+  startLogin(): Promise<AuthInfo>
   refreshAuth(): Promise<AuthInfo>
   openWorkspace(id?: string): Promise<void>
   browser: {

@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AstraProcess, turnParams } from './astra-process'
+import { AstraLoginFlow } from './auth-login'
 import { AppCloseGuard } from './app-close-guard'
 import { describeTurnError, delay, isIntentionalInterruption, withActiveRunRetry } from './turn-recovery'
 import { pauseRunningTurns } from './turn-shutdown'
@@ -133,7 +134,11 @@ let scheduledTaskService: ScheduledTaskService | null = null
 const scheduledRunWaiters = new Map<string, () => void>()
 let executable = ''
 let version = ''
-let auth: AuthInfo = { signedIn: false, summary: 'Checking Astra…' }
+let auth: AuthInfo = { signedIn: false, summary: 'Checking Astra…', loginState: 'idle' }
+const loginFlow = new AstraLoginFlow({
+  readStatus: () => readAuth(executable),
+  onChange: updateAuth,
+})
 let models: ModelInfo[] = []
 let documentsAccessStatus: DocumentsAccessStatus = 'unknown'
 interface ActiveTurn {
@@ -320,6 +325,13 @@ async function broadcast(): Promise<void> {
   if (window && !window.isDestroyed()) await snapshot(true)
 }
 
+async function updateAuth(next: AuthInfo): Promise<void> {
+  const nextModels = next.signedIn ? await readModels(executable).catch(() => models) : models
+  models = nextModels
+  auth = next
+  await broadcast()
+}
+
 function setRunning(): void {
   desktopIpc.send('astra:running', runningConversationIds())
 }
@@ -364,7 +376,7 @@ async function refreshCliConnection(): Promise<AuthInfo> {
     executable = ''
     version = ''
     models = []
-    auth = { signedIn: false, summary: errorText(error) }
+    auth = { signedIn: false, summary: errorText(error), loginState: 'idle' }
   }
   return auth
 }
@@ -3058,10 +3070,19 @@ function desktopCommands(): DesktopCommands {
     takeoverAutomation: async () => requireDesktopDriver().takeover(),
     resumeAutomation: async () => requireDesktopDriver().resume(),
     stopAutomation: async () => requireDesktopDriver().stop(),
+    startLogin: async () => {
+      if (!executable) throw new Error('正在检测 Astra CLI，请稍后重试。')
+      await loginFlow.start(executable)
+      return auth
+    },
     refreshAuth: async () => {
       const connection = await refreshCliConnection()
-      await broadcast()
-      return connection
+      if (connection.signedIn) {
+        loginFlow.stop()
+        await broadcast()
+        return connection
+      }
+      return loginFlow.refresh()
     },
     openWorkspace: async (id) => {
       const data = await store.load()
@@ -3397,6 +3418,7 @@ if (!singleInstanceLock) {
     collaborationServer = null
     memoryStore?.close()
     memoryStore = null
+    loginFlow.stop()
     for (const conversationId of subagentPollers.keys()) stopSubagentPolling(conversationId)
     for (const current of liveProcesses) void stopProcessInstance(current)
     for (const current of workProcesses.values()) current.kill()
