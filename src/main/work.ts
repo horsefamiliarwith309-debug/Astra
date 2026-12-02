@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import type { WorkActivity, WorkRecord, WorkStartInput, WorkStatus, WorkTask, WorkTaskStatus } from '@shared/types'
-import { cliError, runCli } from './cli'
+import type { MoiSession, WorkActivity, WorkRecord, WorkStartInput, WorkStatus, WorkTask, WorkTaskStatus } from '@shared/types'
+import { cliError, moiCliArgs, runCli } from './cli'
 
 type JsonObject = Record<string, unknown>
 
@@ -192,6 +192,7 @@ export function normalizeWorkRecord(value: unknown, context: WorkObservationCont
   const doneWhen = normalizeDoneWhen(doneWhenValue)
   return {
     id: context.id,
+    moiOwner: context.existing?.moiOwner,
     workspaceId: context.workspaceId,
     goal: goalText,
     doneWhen: doneWhen.length > 0 ? doneWhen : context.existing?.doneWhen || context.doneWhen || [],
@@ -217,10 +218,12 @@ function launchWorkProcess(
   workspacePath: string,
   args: string[],
   initial: WorkRecord,
+  session: MoiSession | undefined,
   callbacks: WorkLaunchCallbacks,
 ): Promise<WorkLaunchResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(executable, args, { cwd: workspacePath, stdio: ['pipe', 'pipe', 'pipe'] })
+    const child = spawn(executable, [...moiCliArgs(session), ...args], { cwd: workspacePath, stdio: ['pipe', 'pipe', 'pipe'] })
+    child.stdin.end()
     let stderr = ''
     let buffer = ''
     let settled = false
@@ -253,9 +256,9 @@ function launchWorkProcess(
     })
     child.stdout.resume()
     child.on('error', (error) => fail(error))
-    child.on('exit', (code, signal) => {
+    child.on('close', (code, signal) => {
       if (!settled) {
-        fail(new Error(stderr.trim() || `Astra Work 启动失败（${code ?? signal ?? 'unknown'}）。`))
+        fail(new Error(`Astra ${args.slice(0, 2).join(' ')} 结束（${code ?? signal}）。${stderr.trim()}`, { cause: { code, signal, stderr } }))
         return
       }
       if (launchedRecord) callbacks.onExit?.(launchedRecord, code, signal, stderr)
@@ -269,6 +272,7 @@ export async function launchAstraWorkStart(
   workspacePath: string,
   input: WorkStartInput,
   workspaceId: string,
+  session?: MoiSession,
   callbacks: WorkLaunchCallbacks = {},
 ): Promise<WorkLaunchResult> {
   const goal = input.goal.trim()
@@ -291,7 +295,7 @@ export async function launchAstraWorkStart(
     updatedAt: now,
     lastSyncedAt: now,
   }
-  return launchWorkProcess(executable, workspacePath, args, initial, callbacks)
+  return launchWorkProcess(executable, workspacePath, args, initial, session, callbacks)
 }
 
 export async function launchAstraWorkContinue(
@@ -299,6 +303,7 @@ export async function launchAstraWorkContinue(
   workspacePath: string,
   existing: WorkRecord,
   message: string,
+  session?: MoiSession,
   callbacks: WorkLaunchCallbacks = {},
 ): Promise<WorkLaunchResult> {
   const normalized = message.trim()
@@ -310,11 +315,11 @@ export async function launchAstraWorkContinue(
     updatedAt: new Date().toISOString(),
     lastSyncedAt: new Date().toISOString(),
   }
-  return launchWorkProcess(executable, workspacePath, ['work', 'continue', existing.id, normalized], initial, callbacks)
+  return launchWorkProcess(executable, workspacePath, ['work', 'continue', existing.id, normalized], initial, session, callbacks)
 }
 
-export async function showAstraWork(executable: string, workspacePath: string, id: string, workspaceId: string, existing?: WorkRecord): Promise<WorkRecord> {
-  const { stdout } = await runCli(executable, ['work', 'show', id, '--json'], workspacePath, 30_000).catch((error) => { throw cliError(error) })
+export async function showAstraWork(executable: string, workspacePath: string, id: string, workspaceId: string, existing?: WorkRecord, session?: MoiSession): Promise<WorkRecord> {
+  const { stdout } = await runCli(executable, [...moiCliArgs(session), 'work', 'show', id, '--json'], workspacePath, 30_000).catch((error) => { throw cliError(error) })
   const parsed = parseJsonOutput(stdout)
   if (!parsed) throw new Error('Astra 返回了无法解析的 Work 状态。')
   return normalizeWorkRecord(parsed, { id, workspaceId, existing })

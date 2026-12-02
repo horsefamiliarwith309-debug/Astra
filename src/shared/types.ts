@@ -29,9 +29,19 @@ export interface ModelInfo {
   active: boolean
 }
 
+export interface MoiSession {
+  environment: string
+  astraUrl: string
+  subject: string
+  generation: string
+}
+
 export interface AuthInfo {
-  signedIn: boolean
-  summary: string
+  state: 'checking' | 'no_cli' | 'not_configured' | 'signed_out' | 'authorizing' | 'signing_out'
+    | 'signed_in' | 'refresh_in_progress' | 'reauthentication_required' | 'error'
+  session?: MoiSession
+  summary?: string
+  operationError?: string
 }
 
 export interface Workspace {
@@ -105,6 +115,7 @@ export type ChatMessage = {
   usage?: TokenUsage
   model?: string
   collaborationTaskId?: string
+  moiGeneration?: string
   continuationOfTaskId?: string
   changes?: WorkspaceChangeSet
   checkpointIds?: string[]
@@ -349,6 +360,7 @@ export interface WorkArtifact {
 
 export interface WorkRecord {
   id: string
+  moiOwner?: string
   workspaceId: string
   goal: string
   doneWhen: string[]
@@ -411,6 +423,7 @@ export interface ScheduledTask {
   createdAt: string
   updatedAt: string
   lastRunAt?: string
+  moiOwner?: string
   lastError?: string
 }
 
@@ -422,6 +435,7 @@ export interface ScheduledTaskRun {
   reasoningEffort?: string
   permissionMode: ScheduledTaskPermissionMode
   trigger: ScheduledTaskRunTrigger
+  moiGeneration?: string
   scheduledFor?: string
   status: ScheduledTaskRunStatus
   createdAt: string
@@ -564,6 +578,7 @@ export interface Conversation {
   subagent?: SubagentMetadata
   scheduledTaskId?: string
   scheduledRunId?: string
+  moiOwner?: string
 }
 
 export type ConversationMetadataPatch = {
@@ -862,7 +877,10 @@ export interface UpdateSnapshot {
 }
 
 export interface DesktopSnapshot {
-  auth: AuthInfo
+  auth: AuthInfo & { signedIn: boolean }
+  authRevision: number
+  moiDeployment?: string
+  modelError?: string
   collaborationTasks?: CollaborationTask[]
   build?: {
     commit: string
@@ -897,6 +915,7 @@ export interface DesktopSnapshot {
     notificationsEnabled?: boolean
     notificationDoNotDisturb?: boolean
     updateFeedUrl?: string
+    moiDeployment?: string
   }
 }
 
@@ -939,9 +958,9 @@ export type DesktopApi = {
   updateSettings(input: Partial<DesktopSnapshot['settings']>): Promise<void>
   newConversation(): Promise<Conversation>
   getWorkspaceBriefing(workspaceId?: string): Promise<WorkspaceBriefing>
-  startWork(input: WorkStartInput): Promise<WorkRecord>
+  startWork(input: WorkStartInput, revision: number): Promise<WorkRecord>
   refreshWork(id: string): Promise<WorkRecord>
-  continueWork(input: WorkContinueInput): Promise<WorkRecord>
+  continueWork(input: WorkContinueInput, revision: number): Promise<WorkRecord>
   createScheduledTask(input: ScheduledTaskInput): Promise<ScheduledTask>
   updateScheduledTask(id: string, patch: ScheduledTaskPatch): Promise<ScheduledTask>
   setScheduledTaskEnabled(id: string, enabled: boolean): Promise<ScheduledTask>
@@ -981,7 +1000,7 @@ export type DesktopApi = {
   branchFromMessage(conversationId: string, messageId: string): Promise<Conversation>
   resendMessage(conversationId: string, messageId: string, text: string): Promise<void>
   regenerateMessage(conversationId: string, messageId: string): Promise<void>
-  sendMessage(text: string, files?: FileAttachmentInput[]): Promise<void>
+  sendMessage(text: string, files?: FileAttachmentInput[], revision?: number): Promise<void>
   updateQueuedMessage(conversationId: string, messageId: string, text: string): Promise<void>
   cancelQueuedMessage(conversationId: string, messageId: string): Promise<void>
   flushQueuedMessages(conversationId: string): Promise<void>
@@ -1004,6 +1023,8 @@ export type DesktopApi = {
   resumeAutomation(): Promise<AutomationState>
   stopAutomation(): Promise<AutomationState>
   refreshAuth(): Promise<AuthInfo>
+  loginMoi(deployment: string): Promise<AuthInfo>
+  logoutMoi(): Promise<AuthInfo>
   openWorkspace(id?: string): Promise<void>
   browser: {
     open(url?: string): Promise<BrowserSnapshot>
