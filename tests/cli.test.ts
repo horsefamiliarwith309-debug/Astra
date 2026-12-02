@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { findExecutable, isProfileLoginError, parseAuthStatus, requireSupportedVersion, startThreadWithAuthRecovery } from '../src/main/cli'
+import { findExecutable, isProfileLoginError, parseAuthStatus, readAuth, requireSupportedVersion, startThreadWithAuthRecovery } from '../src/main/cli'
 
 const profileError = "profile 'moi-environment-ext_account' is not logged in"
 
@@ -63,21 +63,36 @@ describe('startThreadWithAuthRecovery', () => {
   })
 })
 
-describe('parseAuthStatus', () => {
-  it('recognizes an active MOI session', () => {
-    expect(parseAuthStatus('Signed in to MOI.\nAccount: test')).toMatchObject({
-      signedIn: true,
-      summary: 'Signed in to MOI.',
+
+describe('Astra CLI authentication status', () => {
+  it.each([
+    ['signed_in', true],
+    ['refresh_in_progress', true],
+    ['reauthentication_required', false],
+    ['not_configured', false],
+    ['signed_out', false],
+  ])('reads the structured CLI state %s', (state, signedIn) => {
+    expect(parseAuthStatus(JSON.stringify({ version: 1, state }))).toMatchObject({ signedIn, loginState: 'idle' })
+  })
+
+  it.each([
+    'Unable to check whether the user is signed in.',
+    'Signed in to MOI.',
+    '{"version":1,"state":',
+    '{"version":1,"state":"future_state","subject":"signed in fixture"}',
+    '{"version":2,"state":"signed_in"}',
+    '{"state":"signed_in"}',
+    'null',
+  ])('keeps login available for an unreadable status %s', (output) => {
+    expect(parseAuthStatus(output)).toMatchObject({
+      signedIn: false,
+      summary: expect.stringContaining('请重试登录'),
       loginState: 'idle',
     })
   })
 
-  it.each([
-    'Not signed in to MOI.',
-    'Not logged in. Run astra login.',
-    'MOI session is logged out; run astra login',
-    'MOI session expired; run astra login',
-  ])('does not treat a signed-out status as authenticated: %s', (status) => {
-    expect(parseAuthStatus(status).signedIn).toBe(false)
+  it('reports a failed CLI invocation as a retryable status read', async () => {
+    const auth = await readAuth('/dev/null/not-an-astra-executable')
+    expect(auth).toEqual(parseAuthStatus(''))
   })
 })

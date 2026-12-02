@@ -1,20 +1,6 @@
-import { EventEmitter } from 'node:events'
-import { PassThrough } from 'node:stream'
-import type { ChildProcess } from 'node:child_process'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { AuthInfo } from '../src/shared/types'
 import { AstraLoginFlow } from '../src/main/auth-login'
-
-class FakeLoginChild extends EventEmitter {
-  stderr = new PassThrough()
-  exitCode: number | null = null
-  killed = false
-
-  kill(): boolean {
-    this.killed = true
-    return true
-  }
-}
 
 function status(signedIn: boolean): AuthInfo {
   return {
@@ -24,108 +10,69 @@ function status(signedIn: boolean): AuthInfo {
   }
 }
 
-const flows: AstraLoginFlow[] = []
-
-afterEach(() => {
-  for (const flow of flows.splice(0)) flow.stop()
-})
-
 describe('AstraLoginFlow', () => {
-  it('starts one CLI login and automatically connects after authorization', async () => {
-    let signedIn = false
-    const child = new FakeLoginChild()
-    const launcher = vi.fn(() => {
-      queueMicrotask(() => child.emit('spawn'))
-      return child as unknown as ChildProcess
-    })
+  it('starts one login, then connects after the CLI finishes and confirms authorization', async () => {
+    const login = Promise.withResolvers<void>()
+    const launch = vi.fn(() => login.promise)
+    const readStatus = vi.fn().mockResolvedValueOnce(status(false)).mockResolvedValueOnce(status(true))
     const onChange = vi.fn()
-    const flow = new AstraLoginFlow({
-      readStatus: async () => status(signedIn),
-      onChange,
-      launcher,
-      pollIntervalMs: 5,
-    })
-    flows.push(flow)
+    const flow = new AstraLoginFlow({ readStatus, onChange, launch })
 
-    await Promise.all([flow.start('/test/astra'), flow.start('/test/astra')])
-    expect(launcher).toHaveBeenCalledTimes(1)
-    expect(launcher).toHaveBeenCalledWith('/test/astra')
+    const first = flow.start('/test/astra')
+    await flow.start('/test/astra')
     expect(flow.pending).toBe(true)
-    expect(onChange).toHaveBeenLastCalledWith({
-      signedIn: false,
-      summary: '请在浏览器中完成 Astra 授权，桌面会自动连接。',
-      loginState: 'waiting',
-    })
+    await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(1))
+    expect(launch).toHaveBeenCalledWith('/test/astra', expect.any(AbortSignal))
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ loginState: 'waiting' }))
 
-    signedIn = true
-    await vi.waitFor(() => expect(onChange).toHaveBeenLastCalledWith({
-      signedIn: true,
-      summary: 'Signed in to MOI.',
-      loginState: 'idle',
-    }))
+    login.resolve()
+    await first
+    expect(readStatus).toHaveBeenCalledTimes(2)
+    expect(onChange).toHaveBeenLastCalledWith(status(true))
     expect(flow.pending).toBe(false)
   })
 
-  it('does not open another login when the CLI is already authenticated', async () => {
-    const launcher = vi.fn()
+  it('reuses an authenticated CLI session', async () => {
+    const launch = vi.fn()
     const onChange = vi.fn()
-    const flow = new AstraLoginFlow({ readStatus: async () => status(true), onChange, launcher })
-    flows.push(flow)
+    const flow = new AstraLoginFlow({ readStatus: async () => status(true), onChange, launch })
 
     await flow.start('/test/astra')
-    expect(launcher).not.toHaveBeenCalled()
-    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ signedIn: true, loginState: 'idle' }))
+    expect(launch).not.toHaveBeenCalled()
+    expect(onChange).toHaveBeenLastCalledWith(status(true))
   })
 
-  it('surfaces a CLI failure and allows a later retry', async () => {
-    const child = new FakeLoginChild()
+  it('shows a retryable error when the CLI exits without an authenticated session', async () => {
+    const readStatus = vi.fn()
+      .mockResolvedValueOnce(status(false)).mockResolvedValueOnce(status(false))
+      .mockResolvedValueOnce(status(false)).mockResolvedValueOnce(status(true))
     const onChange = vi.fn()
-    const flow = new AstraLoginFlow({
-      readStatus: async () => status(false),
-      onChange,
-      launcher: () => {
-        queueMicrotask(() => child.emit('spawn'))
-        return child as unknown as ChildProcess
-      },
-      pollIntervalMs: 1_000,
-    })
-    flows.push(flow)
+    const flow = new AstraLoginFlow({ readStatus, onChange, launch: async () => {} })
 
     await flow.start('/test/astra')
-    child.stderr.write('Could not open the authorization browser.\n')
-    child.exitCode = 1
-    child.emit('exit', 1)
-
-    await vi.waitFor(() => expect(onChange).toHaveBeenLastCalledWith({
-      signedIn: false,
-      summary: 'Astra 登录未完成：Could not open the authorization browser.',
-      loginState: 'error',
-    }))
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ signedIn: false, loginState: 'error' }))
     expect(flow.pending).toBe(false)
-  })
-
-  it('stops polling and restores a retryable error after a timeout', async () => {
-    const child = new FakeLoginChild()
-    const onChange = vi.fn()
-    const flow = new AstraLoginFlow({
-      readStatus: async () => status(false),
-      onChange,
-      launcher: () => {
-        queueMicrotask(() => child.emit('spawn'))
-        return child as unknown as ChildProcess
-      },
-      pollIntervalMs: 1_000,
-      timeoutMs: 10,
-    })
-    flows.push(flow)
 
     await flow.start('/test/astra')
-    await vi.waitFor(() => expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({
-      signedIn: false,
-      loginState: 'error',
-    })))
-    expect(onChange.mock.calls.at(-1)?.[0].summary).toContain('登录等待超时')
-    expect(child.killed).toBe(true)
+    expect(onChange).toHaveBeenLastCalledWith(status(true))
+  })
+
+  it('cancels the CLI on shutdown and ignores a late completion', async () => {
+    const login = Promise.withResolvers<void>()
+    const launch = vi.fn((_executable: string, _signal: AbortSignal) => login.promise)
+    const readStatus = vi.fn().mockResolvedValue(status(false))
+    const onChange = vi.fn()
+    const flow = new AstraLoginFlow({ readStatus, onChange, launch })
+
+    const running = flow.start('/test/astra')
+    await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(1))
+    flow.stop()
+    expect(launch.mock.calls[0][1].aborted).toBe(true)
+
+    login.resolve()
+    await running
+    expect(readStatus).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenCalledTimes(1)
     expect(flow.pending).toBe(false)
   })
 })

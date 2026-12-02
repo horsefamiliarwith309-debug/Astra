@@ -21,7 +21,7 @@ await mkdir(userData, { recursive: true })
 await mkdir(stateRoot, { recursive: true })
 await mkdir(workspace, { recursive: true })
 await mkdir(evidence, { recursive: true })
-await writeFile(loginState, 'signed-out')
+await writeFile(loginState, 'malformed')
 await writeFile(loginBehavior, 'fail')
 await writeFile(loginLog, '')
 await writeFile(path.join(userData, 'workspace.json'), JSON.stringify({
@@ -37,7 +37,7 @@ await writeFile(path.join(userData, 'workspace.json'), JSON.stringify({
   restrictWorkspaces: false,
   deletedConversationIds: [],
   settings: {
-    model: 'login-test-model',
+    model: 'old-model',
     permissionMode: 'prompt',
     activeWorkspaceId: 'workspace',
     activeConversationId: null,
@@ -61,6 +61,7 @@ const child = spawn(electron, ['.', `--remote-debugging-port=${port}`, `--user-d
     ...process.env,
     ASTRA_DESKTOP_BIN: path.join(root, 'tests', 'fixtures', 'fake-login-astra.mjs'),
     ASTRA_LOCAL_STATE_ROOT: stateRoot,
+    CODEX_HOME: path.join(temporary, 'codex'),
     ASTRA_FAKE_LOGIN_STATE: loginState,
     ASTRA_FAKE_LOGIN_BEHAVIOR: loginBehavior,
     ASTRA_FAKE_LOGIN_LOG: loginLog,
@@ -117,7 +118,7 @@ try {
     const deadline = Date.now() + timeout
     while (!await evaluate(expression)) {
       if (Date.now() >= deadline) {
-        const snapshot = await evaluate('window.astraDesktop ? window.astraDesktop.getSnapshot() : null')
+        const snapshot = await evaluate('window.astraDesktop?.getSnapshot().then(({ auth, models }) => ({ auth, models: models.map((model) => model.name) }))')
         const body = await evaluate('document.body.innerText')
         assert.fail(`Timed out waiting for: ${expression}\nSnapshot: ${JSON.stringify(snapshot)}\nBody: ${body}\n${processOutput}`)
       }
@@ -173,7 +174,7 @@ try {
   await send('Runtime.enable')
   await send('Page.enable')
   await waitFor('Boolean(window.astraDesktop)')
-  await waitFor('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.astraPath.length > 0 && snapshot.auth.summary.includes("Not signed in"))')
+  await waitFor('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.astraPath.length > 0 && snapshot.auth.summary.includes("无法读取 Astra CLI 登录状态"))')
   const initial = await evaluate('window.astraDesktop.getSnapshot()')
   assert.equal(initial.auth.signedIn, false)
   assert.equal(initial.auth.loginState, 'idle')
@@ -200,7 +201,8 @@ try {
   await key('Enter', 'Enter', 13)
   await waitFor('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.auth.loginState === "error")')
   const failed = await evaluate('window.astraDesktop.getSnapshot()')
-  assert.match(failed.auth.summary, /模拟浏览器启动失败/)
+  assert.match(failed.auth.summary, /登录未完成.*请重试/)
+  assert.ok(!failed.auth.summary.includes('模拟浏览器启动失败'))
   assert.equal((await readFile(loginLog, 'utf8')).trim().split('\n').length, 1)
   layouts.push(await screenshot('failed-1440', 1440, 900))
 
@@ -209,6 +211,7 @@ try {
   await waitFor('Boolean(document.querySelector(".ant-drawer-open"))')
   await scrollSettingsToConnection()
   assert.equal(await evaluate('[...document.querySelectorAll(".ant-drawer button")].some((button) => button.textContent.includes("重新登录"))'), true)
+  await writeFile(loginState, 'signed-out')
   await writeFile(loginBehavior, 'succeed')
   await clickButton('重新登录', true)
   await waitFor('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.auth.loginState === "waiting")')
@@ -231,6 +234,7 @@ try {
   const connected = await evaluate('window.astraDesktop.getSnapshot()')
   assert.equal(connected.auth.loginState, 'idle')
   assert.deepEqual(connected.models.map((model) => model.name), ['login-test-model'])
+  assert.equal(connected.settings.model, 'login-test-model')
   assert.equal(await evaluate('document.querySelector(".connection-alert") === null'), true)
   assert.equal(await evaluate('document.querySelector(".ant-drawer")?.textContent.includes("已登录 MOI")'), true)
   assert.equal(await evaluate('[...document.querySelectorAll(".ant-drawer button")].some((button) => button.textContent.includes("登录并连接") || button.textContent.includes("重新登录"))'), false)
@@ -238,17 +242,28 @@ try {
   layouts.push(await screenshot('connected-settings-1440', 1440, 900))
   await key('Escape', 'Escape', 27)
   await waitFor('!document.querySelector(".ant-drawer-open")')
-  await new Promise((resolve) => setTimeout(resolve, 400))
+  await waitFor('document.activeElement?.getAttribute("aria-label") === "设置"', 3_000)
   assert.equal(await evaluate('document.activeElement?.getAttribute("aria-label")'), '设置')
   layouts.push(await screenshot('connected-1440', 1440, 900))
+  await waitFor('Boolean(document.querySelector(".composer-input"))')
+  await evaluate(`(() => {
+    const editor = document.querySelector('.composer-input')
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(editor, '请回复登录检查结果')
+    editor.dispatchEvent(new Event('input', { bubbles: true }))
+  })()`)
+  await waitFor('Boolean(document.querySelector(".composer-send:not([disabled])"))')
+  await evaluate('document.querySelector(".composer-send").click()')
+  await waitFor('document.querySelector(".assistant-message")?.textContent.includes("登录后首轮对话完成。")')
+  await waitFor('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.runningConversationIds.length === 0)')
   assert.deepEqual(errors, [])
 
   const result = {
-    signedOutDetected: true,
+    malformedStatusKeepsLoginAvailable: true,
     failureVisible: true,
     settingsRetry: true,
     automaticConnection: true,
     modelsRefreshed: true,
+    firstTurnAfterLogin: true,
     keyboardAndFocus: true,
     darkTheme: true,
     waitingControl,

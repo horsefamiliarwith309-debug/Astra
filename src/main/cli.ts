@@ -107,25 +107,42 @@ export async function startThreadWithAuthRecovery(
   }
 }
 
+const unavailableAuthStatus: AuthInfo = {
+  signedIn: false,
+  summary: '无法读取 Astra CLI 登录状态。请重试登录，或在设置中刷新状态。',
+  loginState: 'idle',
+}
+
 export async function readAuth(executable: string): Promise<AuthInfo> {
   try {
-    const { stdout } = await runCli(executable, ['auth', 'status'])
+    const { stdout } = await runCli(executable, ['auth', 'status', '--json'])
     return parseAuthStatus(stdout)
-  } catch (error) {
-    return { signedIn: false, summary: cliError(error).message, loginState: 'idle' }
+  } catch {
+    return unavailableAuthStatus
   }
 }
 
 export function parseAuthStatus(stdout: string): AuthInfo {
-  const signedOut = /not\s+(?:signed|logged)\s+in|signed\s+out|logged\s+out|\bexpired\b/i.test(stdout)
-  const signedIn = !signedOut && /\b(?:signed|logged)\s+in\b/i.test(stdout)
-  const summary = stdout.split('\n')
-    .filter((line) => /signed\s+in|signed\s+out|logged\s+in|logged\s+out|not\s+(?:signed|logged)|expired|login/i.test(line))
-    .join(' · ')
-  return {
-    signedIn,
-    summary: summary || (signedIn ? 'Signed in to MOI.' : 'Sign-in status unavailable.'),
-    loginState: 'idle',
+  let report: { version?: unknown; state?: unknown } | null
+  try {
+    report = JSON.parse(stdout)
+  } catch {
+    return unavailableAuthStatus
+  }
+  if (report?.version !== 1) return unavailableAuthStatus
+
+  switch (report.state) {
+    case 'signed_in':
+      return { signedIn: true, summary: '已登录 MOI。', loginState: 'idle' }
+    case 'refresh_in_progress':
+      return { signedIn: true, summary: 'CLI 正在刷新登录状态。', loginState: 'idle' }
+    case 'reauthentication_required':
+      return { signedIn: false, summary: '登录已失效，请重新授权。', loginState: 'idle' }
+    case 'signed_out':
+    case 'not_configured':
+      return { signedIn: false, summary: '请登录 Astra 并连接到 MOI。', loginState: 'idle' }
+    default:
+      return unavailableAuthStatus
   }
 }
 
