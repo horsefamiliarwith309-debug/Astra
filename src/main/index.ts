@@ -58,7 +58,7 @@ import { interruptRecoveredConversationRuntime, planCollaborationRecovery } from
 import { buildInfo } from './build-info'
 import { DesktopNotificationCenter } from './notification-center'
 import { captureWorkspaceTree, createWorkspaceChangeSet, readWorkspaceChangeSetPatch, type WorkspaceTreeSnapshot } from './change-set'
-import { appendConversationCheckpoint, checkpointContinuationPrompt, checkpointHistory, isLatestConversationCheckpoint, readTaskCheckpointMessage, removeTaskCheckpointData, retainTaskCheckpointTrees, saveTaskCheckpointMessage } from './task-checkpoints'
+import { appendConversationCheckpoint, checkpointContinuationPrompt, checkpointHistory, isLatestConversationCheckpoint, readTaskCheckpointMessage, removeTaskCheckpointData, saveTaskCheckpointMessage } from './task-checkpoints'
 import { launchAstraWorkContinue, launchAstraWorkStart, showAstraWork } from './work'
 import { bindConversationThread, markQuietTurns, resolveTurnExecutionContext, scheduledTaskExecution, TurnNotifications, type TurnExecutionContext } from './turn-execution'
 import { ScheduledTaskService } from './scheduled-task-service'
@@ -127,10 +127,14 @@ let scheduledTaskService: ScheduledTaskService | null = null
 const scheduledRunWaiters = new Map<string, () => void>()
 let executable = ''
 let version = ''
-let auth: AuthInfo = { signedIn: false, summary: 'Checking Astra…', loginState: 'idle' }
+let auth: AuthInfo = { signedIn: false, summary: '正在检查 Astra CLI…', loginState: 'idle' }
 const loginFlow = new AstraLoginFlow({
-  readStatus: () => readAuth(executable),
-  onChange: updateAuth,
+  readStatus: readAuth,
+  onChange: async (next) => {
+    if (next.signedIn) await replaceCliModels(await readModels(executable).catch(() => []))
+    auth = next
+    await broadcast()
+  },
 })
 let models: ModelInfo[] = []
 let documentsAccessStatus: DocumentsAccessStatus = 'unknown'
@@ -302,13 +306,6 @@ async function broadcast(): Promise<void> {
   if (window && !window.isDestroyed()) await snapshot(true)
 }
 
-async function updateAuth(next: AuthInfo): Promise<void> {
-  const nextModels = next.signedIn ? await readModels(executable).catch(() => models) : models
-  models = nextModels
-  auth = next
-  await broadcast()
-}
-
 function setRunning(): void {
   desktopIpc.send('astra:running', runningConversationIds())
 }
@@ -333,23 +330,31 @@ function trackTurnSettlement(settlement: Promise<void>): void {
   )
 }
 
+async function replaceCliModels(nextModels: ModelInfo[]): Promise<void> {
+  models = nextModels
+  const data = await store.load()
+  if (models.length > 0 && !models.some((model) => model.name === data.settings.model)) {
+    data.settings.model = models[0].name
+    await store.save()
+  }
+}
+
 async function refreshCliConnection(): Promise<AuthInfo> {
+  if (loginFlow.pending) return auth
   try {
     const candidate = await findExecutable()
-    version = await readSupportedVersion(candidate)
-    executable = candidate
+    const nextVersion = await readSupportedVersion(candidate)
     const [nextAuth, nextModels] = await Promise.all([
-      readAuth(executable),
-      readModels(executable).catch(() => []),
+      readAuth(candidate),
+      readModels(candidate).catch(() => []),
     ])
+    if (loginFlow.pending) return auth
+    executable = candidate
+    version = nextVersion
     auth = nextAuth
-    models = nextModels
-    const data = await store.load()
-    if (models.length > 0 && !models.some((model) => model.name === data.settings.model)) {
-      data.settings.model = models[0].name
-      await store.save()
-    }
+    await replaceCliModels(nextModels)
   } catch (error) {
+    if (loginFlow.pending) return auth
     executable = ''
     version = ''
     models = []
@@ -448,8 +453,11 @@ async function startThread(current: AstraProcess, workspace: Workspace): Promise
     try {
       await refreshCredentials(executable, workspace.path)
     } finally {
-      auth = await readAuth(executable)
-      await broadcast()
+      const currentAuth = await readAuth(executable)
+      if (!loginFlow.pending) {
+        auth = currentAuth
+        await broadcast()
+      }
     }
   })
   const id = (result.thread as { id?: string })?.id
@@ -538,7 +546,6 @@ async function createTaskCheckpoint(
     kind: TaskCheckpoint['kind']
     label: string
     status: TaskCheckpoint['status']
-    workspaceTree?: WorkspaceTreeSnapshot | null
     messageSnapshot?: ChatMessage
     runtimeId?: string
     fileCount?: number
@@ -558,11 +565,9 @@ async function createTaskCheckpoint(
     updatedAt: now,
     messageCount: conversation.messages.length,
     ...(input.runtimeId ? { runtimeId: input.runtimeId } : {}),
-    ...(input.workspaceTree ? { workspaceTree: input.workspaceTree } : {}),
     ...(input.fileCount !== undefined ? { fileCount: input.fileCount } : {}),
     ...(input.additions !== undefined ? { additions: input.additions } : {}),
     ...(input.deletions !== undefined ? { deletions: input.deletions } : {}),
-    ...(!input.workspaceTree ? { unavailableReason: '当前工作区不是 Git 仓库，检查点只保存对话状态。' } : {}),
   }
   const sourceMessage = input.messageSnapshot || conversation.messages.find((item) => item.id === input.messageId)
   if (sourceMessage) {
@@ -573,14 +578,6 @@ async function createTaskCheckpoint(
     }
   } else {
     checkpoint.unavailableReason = '检查点对应的消息快照不可用。'
-  }
-  if (checkpoint.workspaceTree) {
-    try {
-      await retainTaskCheckpointTrees(checkpoint)
-    } catch {
-      delete checkpoint.workspaceTree
-      checkpoint.unavailableReason = '无法保留 Git 快照，这个检查点只保存对话状态。'
-    }
   }
   const evicted = appendConversationCheckpoint(conversation, checkpoint)
   await Promise.all(evicted.map((item) => removeTaskCheckpointData(item).catch(() => undefined)))
@@ -605,8 +602,6 @@ async function finalizeTurnCheckpoint(
   checkpoint.status = status
   checkpoint.updatedAt = new Date().toISOString()
   checkpoint.messageCount = conversation.messages.length
-  const workspace = workspaceForConversation(conversation)
-  const tree = await captureWorkspaceTree(workspace.path).catch(() => null)
   if (message?.changes) {
     checkpoint.fileCount = message.changes.fileCount
     checkpoint.additions = message.changes.additions
@@ -617,7 +612,6 @@ async function finalizeTurnCheckpoint(
     kind: status === 'completed' ? 'turn_completed' : status === 'interrupted' ? 'turn_interrupted' : 'turn_failed',
     label: status === 'completed' ? '任务完成' : status === 'interrupted' ? '任务中断' : '任务失败',
     status,
-    workspaceTree: tree,
     messageSnapshot: message ? structuredClone(message) : undefined,
     runtimeId: conversation.runtimeId,
     fileCount: checkpoint.fileCount,
@@ -1856,7 +1850,6 @@ async function startTurn(
       kind: 'turn_started',
       label: `开始 · ${titleSource.slice(0, 80)}`,
       status: 'running',
-      workspaceTree: changeBaseline,
       runtimeId: conversation.runtimeId,
     })
     turnCheckpointId = turnCheckpoint.id
@@ -2306,13 +2299,11 @@ async function createManualTaskCheckpoint(conversationId: string, label?: string
   if (isConversationBusy(conversationId)) throw new Error('请先停止当前任务，再保存检查点。')
   const message = [...conversation.messages].reverse().find((item) => item.role === 'assistant' || item.role === 'user')
   if (!message) throw new Error('空会话没有可保存的检查点。')
-  const tree = await captureWorkspaceTree(workspaceForConversation(conversation).path).catch(() => null)
   const checkpoint = await createTaskCheckpoint(conversation, {
     messageId: message.id,
     kind: 'manual',
     label: label?.trim().slice(0, 80) || `手动检查点 · ${new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`,
     status: 'completed',
-    workspaceTree: tree,
     runtimeId: conversation.runtimeId,
   })
   await persistCheckpointState(conversation)
@@ -2953,18 +2944,14 @@ function desktopCommands(): DesktopCommands {
     resumeAutomation: async () => requireDesktopDriver().resume(),
     stopAutomation: async () => requireDesktopDriver().stop(),
     startLogin: async () => {
-      if (!executable) throw new Error('正在检测 Astra CLI，请稍后重试。')
-      await loginFlow.start(executable)
+      if (!executable || !version) throw new Error('请先安装或配置受支持的 Astra CLI，再重新检查。')
+      void loginFlow.start(executable).catch(() => console.error('Failed to publish Astra login state.'))
       return auth
     },
     refreshAuth: async () => {
       const connection = await refreshCliConnection()
-      if (connection.signedIn) {
-        loginFlow.stop()
-        await broadcast()
-        return connection
-      }
-      return loginFlow.refresh()
+      await broadcast()
+      return connection
     },
     openWorkspace: async (id) => {
       const data = await store.load()
@@ -3246,11 +3233,11 @@ if (!singleInstanceLock) {
   app.on('before-quit', (event) => {
     if (closeGuard.handleClose(event)) return
     clearInterval(turnStallWatchdog)
+    loginFlow.stop()
     void collaborationServer?.stop()
     collaborationServer = null
     memoryStore?.close()
     memoryStore = null
-    loginFlow.stop()
     for (const conversationId of subagentPollers.keys()) stopSubagentPolling(conversationId)
     for (const current of liveProcesses) void stopProcessInstance(current)
     for (const current of workProcesses.values()) current.kill()
