@@ -10,7 +10,7 @@ Astra Desktop 是一个运行在 macOS 上的本地 Agent 工作台。它通过 
 
 1. 在发布页的 **Assets** 中选择对应的 macOS DMG。M 系列芯片选择 **Apple Silicon（arm64）**，Intel 芯片选择 **Intel（x86_64）**。
 2. 打开 DMG，将 **Astra Desktop** 拖到「应用程序」，再从「应用程序」打开。
-3. 安装 Astra CLI 0.2.15 或更新版本；MOI 模式还需要支持 `--expected-auth-generation` 的部署配套 CLI。打开桌面应用，点击「登录 MOI」，填写 Astra 部署地址并在浏览器完成授权。也可以在终端运行 `astra login`，再到桌面「设置 → 连接」刷新状态。桌面显示连接成功后，选择工作区并新建对话。[运行要求](#运行要求)
+3. 安装 Astra CLI 0.2.15 或更新版本。打开桌面应用，点击「登录并连接」，在浏览器完成 Astra CLI 授权。也可以在终端运行 `astra login`，再到桌面「设置 → 连接」刷新状态。桌面显示连接成功后，选择工作区并新建对话。[运行要求](#运行要求)
 
 预览安装包使用临时签名，未通过 Apple 公证。首次打开时，macOS 可能拦截。确认安装包来自上方发布页后，可按 [Apple 的说明](https://support.apple.com/zh-cn/102445)在「系统设置 → 隐私与安全性」中允许打开。
 
@@ -99,7 +99,7 @@ Astra Desktop 是一个运行在 macOS 上的本地 Agent 工作台。它通过 
 
 使用 MOI 托管版时，使用部署提供的 Astra / MOI 安装程序，用 `astra --version` 检查版本。桌面会调用 `astra login` 并在授权完成后加载模型。也可在终端运行 `astra login`，再到「设置 → 连接」刷新状态。已有安装可用 `astra update check` 检查更新。安装方式见 [MOI CLI 文档](https://github.com/matrixorigin/moi-cli#requirements-and-installation)。
 
-桌面与终端共用一套本机登录凭据；两边都保留登录入口，切换账号或退出会影响另一边。MOI 模式要求 CLI 支持 `--expected-auth-generation`，桌面会在登录和读取会话时先检查此能力。不支持时请升级部署配套 CLI 后刷新状态，不能仅按版本号判断（已知本机 0.2.16 不支持）。本地供应商模式仍沿用原有版本要求。
+桌面与终端共用一套本机登录凭据；两边都保留登录入口，切换账号或退出会影响另一边。桌面的一键登录直接运行 `astra login`，不再要求填写部署地址或升级配套 CLI。CLI 支持 `--expected-auth-generation` 时继续保留账号代际防护；不支持时自动省略该可选参数，沿用既有 Astra CLI 登录与执行方式。
 
 升级前尚未绑定 MOI 账号的 Astra 会话，可在「导入 Astra 历史」中选择标记为「待认领」的记录。确认导入后，它们才归属当前账号；不会在首次登录时自动认领所有历史。
 

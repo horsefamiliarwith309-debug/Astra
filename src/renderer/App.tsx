@@ -639,7 +639,7 @@ function Sidebar({
         ) : (
           <button type="button" className="account-row" onClick={moiLoginAvailable(snapshot.auth.state) ? onMoiLogin : onSettings}>
             <span className="account-dot" />
-            <span>{moiLoginAvailable(snapshot.auth.state) ? '登录 MOI' : authLabels[snapshot.auth.state]}</span>
+            <span>{moiLoginAvailable(snapshot.auth.state) ? '登录并连接' : authLabels[snapshot.auth.state]}</span>
             <SettingOutlined />
           </button>
         )}
@@ -868,10 +868,6 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   const attachmentReads = useRef(0)
   const [error, setError] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [moiLoginOpen, setMoiLoginOpen] = useState(false)
-  const [moiDeployment, setMoiDeployment] = useState('')
-  const [moiSubmitting, setMoiSubmitting] = useState(false)
-  const [moiError, setMoiError] = useState('')
   const [workspaceCreatorOpen, setWorkspaceCreatorOpen] = useState(false)
   const [workspaceName, setWorkspaceName] = useState('')
   const [creatingWorkspace, setCreatingWorkspace] = useState(false)
@@ -1904,29 +1900,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   }
   const { auth } = snapshot
   const authBusy = auth.state === 'authorizing' || auth.state === 'signing_out'
-  const showMoiLogin = () => {
-    setSettingsOpen(false)
-    setMoiDeployment(snapshot.moiDeployment || '')
-    setMoiError('')
-    setMoiLoginOpen(true)
-  }
-  const submitMoiLogin = async () => {
-    if (moiSubmitting || !moiDeployment.trim()) return
-    setMoiSubmitting(true)
-    setMoiError('')
-    try {
-      const result = await window.astraDesktop.loginMoi(moiDeployment.trim())
-      if (result.operationError || result.state !== 'signed_in') {
-        setMoiError(result.operationError || result.summary || authLabels[result.state])
-      } else {
-        setMoiLoginOpen(false)
-      }
-    } catch (cause) {
-      setMoiError(cause instanceof Error ? cause.message : String(cause))
-    } finally {
-      setMoiSubmitting(false)
-    }
-  }
+  const startAstraLogin = () => void execute(() => window.astraDesktop.startLogin())
   const confirmMoiLogout = () => {
     setSettingsOpen(false)
     modal.confirm({
@@ -1944,8 +1918,12 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
     })
   }
   const refreshMoiStatus = () => void execute(() => window.astraDesktop.refreshAuth())
-  const moiLoginButton = moiLoginAvailable(auth.state)
-    ? <Button type="primary" onClick={showMoiLogin} disabled={moiSubmitting}>登录 MOI</Button>
+  const astraLoginButton = moiLoginAvailable(auth.state) || auth.state === 'authorizing'
+    ? (
+      <Button type="primary" icon={<LinkOutlined />} loading={auth.state === 'authorizing'} disabled={authBusy || !snapshot.astraVersion} onClick={startAstraLogin}>
+        {auth.state === 'authorizing' ? '等待授权' : auth.state === 'error' ? '重新登录' : '登录并连接'}
+      </Button>
+    )
     : undefined
   const sidebarProps = {
     snapshot,
@@ -1973,7 +1951,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
     onOpenWork: openWorkView,
     onOpenScheduled: openScheduledView,
     onSettings: () => setSettingsOpen(true),
-    onMoiLogin: showMoiLogin,
+    onMoiLogin: startAstraLogin,
     onMoiLogout: confirmMoiLogout,
     onCollapse: () => setConversationPanelOpen(false),
     onToggleBatch: toggleBatch,
@@ -2167,7 +2145,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
             showIcon
             title={authLabels[auth.state]}
             description={auth.operationError || auth.summary}
-            action={moiLoginButton || (auth.state === 'no_cli' || auth.state === 'refresh_in_progress'
+            action={astraLoginButton || (auth.state === 'no_cli' || auth.state === 'refresh_in_progress'
               ? <Button onClick={refreshMoiStatus}>重新检查</Button> : undefined)}
           />
         )}
@@ -2495,29 +2473,6 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
           />
         )}
       </main>
-
-      <Modal
-        open={moiLoginOpen}
-        title={auth.session && auth.state !== 'reauthentication_required' ? '切换 MOI 账号' : '登录 MOI'}
-        okText="登录 MOI"
-        cancelText="取消"
-        onOk={() => void submitMoiLogin()}
-        onCancel={() => { if (!moiSubmitting) setMoiLoginOpen(false) }}
-        confirmLoading={moiSubmitting}
-        okButtonProps={{ disabled: !moiDeployment.trim() }}
-        keyboard={!moiSubmitting}
-        closable={!moiSubmitting}
-        mask={{ closable: !moiSubmitting }}
-        destroyOnHidden
-      >
-        <div className="work-creator">
-          <label htmlFor="moi-deployment">Astra 部署地址</label>
-          <Input id="moi-deployment" value={moiDeployment} disabled={moiSubmitting} onChange={(event) => setMoiDeployment(event.target.value)}
-            autoComplete="url" placeholder="https://astra.example.com" onPressEnter={() => void submitMoiLogin()} />
-          {moiSubmitting && <Alert showIcon type="info" title="请在浏览器中完成登录" />}
-          {moiError && <Alert showIcon type="error" title="MOI 登录未完成" description={moiError} />}
-        </div>
-      </Modal>
 
       <AstraImportModal
         key={`astra-history:${snapshot.authRevision}`}
@@ -2857,9 +2812,9 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
             </div>
             {auth.operationError && <Alert className="work-alert" type="error" showIcon title={auth.operationError} />}
             <div className="settings-button-row">
-              {moiLoginButton}
+              {astraLoginButton}
               <Button icon={<ReloadOutlined />} disabled={authBusy || auth.state === 'checking'} onClick={refreshMoiStatus}>刷新登录状态</Button>
-              {auth.state === 'signed_in' && <Button onClick={showMoiLogin}>切换 MOI 账号</Button>}
+              {auth.state === 'signed_in' && <Button disabled={authBusy} onClick={startAstraLogin}>切换 MOI 账号</Button>}
               {auth.session && !authBusy && auth.state !== 'refresh_in_progress' && (
                 <Button danger onClick={confirmMoiLogout}>退出本机 MOI 登录</Button>
               )}

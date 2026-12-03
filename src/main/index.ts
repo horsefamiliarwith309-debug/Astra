@@ -9,7 +9,7 @@ import { AstraProcess, turnParams } from './astra-process'
 import { AppCloseGuard } from './app-close-guard'
 import { describeTurnError, isIntentionalInterruption, withActiveRunRetry } from './turn-recovery'
 import { countRunningTasks, pauseRunningTurns } from './turn-shutdown'
-import { cliError, findExecutable, loginMoi, logoutMoi, moiCliArgs, moiDeploymentUrl, readAuth, readModels, readSupportedVersion, refreshCredentials, requireMoiCliSupport, runCli, startThreadWithAuthRecovery } from './cli'
+import { cliError, findExecutable, loginAstra, logoutMoi, moiCliArgs, moiDeploymentUrl, readAuth, readModels, readSupportedVersion, refreshCredentials, runCli, startThreadWithAuthRecovery, supportsMoiCliGeneration } from './cli'
 import { DesktopStore } from './store'
 import { DesktopIpc, type DesktopCommands } from './desktop-ipc'
 import { ConversationPersistence } from './conversation-persistence'
@@ -480,12 +480,11 @@ async function readDesktopAuth(): Promise<AuthInfo> {
     try {
       result = await readAuth(executable)
       authReadError = undefined
-      if (result.state === 'signed_in') {
-        try {
-          await requireMoiCliSupport(executable)
-        } catch (error) {
-          authReadError = error
-          result = { ...result, state: 'error', summary: errorText(error) }
+      if (result.state === 'signed_in' && result.session) {
+        const generationSupported = await supportsMoiCliGeneration(executable)
+        result = {
+          ...result,
+          session: { ...result.session, generationSupported },
         }
       }
     } catch (error) {
@@ -545,10 +544,9 @@ function authTasksRunning(): boolean {
     || pendingNativeThreads || store.getCurrent().scheduledRuns.some((run) => !TERMINAL_SCHEDULED_STATUSES.has(run.status)))
 }
 
-async function changeMoiLogin(input?: string): Promise<AuthInfo> {
+async function changeMoiLogin(action: 'login' | 'logout'): Promise<AuthInfo> {
   if (!executable) throw new Error(auth.summary || '尚未检测到 Astra CLI。')
   if (authChange) throw new Error('已有 MOI 登录操作正在进行。')
-  const deployment = input === undefined ? undefined : moiDeploymentUrl(input)
   const expectedRevision = authRevision
   let started = false
   const operation = Promise.resolve().then(async () => {
@@ -556,23 +554,23 @@ async function changeMoiLogin(input?: string): Promise<AuthInfo> {
     if (expectedRevision !== authRevision) throw new Error('MOI 会话已变更，请确认当前账号后重试。')
     if (authTasksRunning()) throw new Error('请等待本机任务和收尾操作完成后再切换账号或退出。')
     if (before.state === 'refresh_in_progress') throw new Error('MOI 凭证正在刷新，请稍后再试。')
-    if (deployment === undefined && !before.session) throw new Error('当前没有可退出的 MOI 会话。')
+    if (action === 'logout' && !before.session) throw new Error('当前没有可退出的 MOI 会话。')
     started = true
-    await publishAuth({ ...before, state: deployment === undefined ? 'signing_out' : 'authorizing', operationError: undefined })
+    await publishAuth({ ...before, state: action === 'logout' ? 'signing_out' : 'authorizing', operationError: undefined })
     let operationError: string | undefined
     try {
-      if (deployment === undefined) await logoutMoi(executable)
-      else await loginMoi(executable, deployment)
+      if (action === 'logout') await logoutMoi(executable)
+      else await loginAstra(executable)
     } catch (error) {
       operationError = errorText(error)
     }
     const after = await readDesktopAuth()
-    if (!operationError && deployment !== undefined && (
-      after.state !== 'signed_in' || after.session?.astraUrl !== deployment || after.session.generation === before.session?.generation
+    if (!operationError && action === 'login' && (
+      after.state !== 'signed_in' || (before.state === 'signed_in' && after.session?.generation === before.session?.generation)
     )) {
-      operationError = '登录命令已结束，所选部署没有发布新的登录会话。'
+      operationError = '登录命令已结束，CLI 尚未确认新的 Astra 登录会话。'
     }
-    if (!operationError && deployment === undefined && after.state !== 'signed_out') {
+    if (!operationError && action === 'logout' && after.state !== 'signed_out') {
       operationError = '退出命令已结束，本机登录状态尚未确认退出。'
     }
     const lastDeployment = after.session?.astraUrl ?? before.session?.astraUrl
@@ -3541,11 +3539,8 @@ function desktopCommands(): DesktopCommands {
       await broadcast()
       return connection
     },
-    loginMoi: (deployment) => {
-      if (typeof deployment !== 'string' || !deployment.trim()) throw new Error('请输入 Astra 部署地址。')
-      return changeMoiLogin(deployment)
-    },
-    logoutMoi: () => changeMoiLogin(),
+    startLogin: () => changeMoiLogin('login'),
+    logoutMoi: () => changeMoiLogin('logout'),
     openWorkspace: async (id) => {
       const data = await store.load()
       const selected = id

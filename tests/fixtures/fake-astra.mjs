@@ -5,7 +5,8 @@ import { randomUUID } from 'node:crypto'
 import readline from 'node:readline'
 
 const args = process.argv.slice(2)
-const deployment = args[0] === '--api-url' ? args.splice(0, 2)[1] : undefined
+const requestedDeployment = args[0] === '--api-url' ? args.splice(0, 2)[1] : undefined
+const deployment = requestedDeployment || process.env.ASTRA_FAKE_MOI_DEPLOYMENT
 const expectedGeneration = args[0] === '--expected-auth-generation' ? args.splice(0, 2)[1] : undefined
 const moiStatePath = process.env.ASTRA_FAKE_MOI_STATE
 if (args.includes('--help')) {
@@ -55,7 +56,8 @@ const protectedCommand = ['refresh', 'work start', 'work continue', 'session sav
 ) || (args.slice(-2).join(' ') === 'serve stdio' ? 'serve stdio' : undefined)
 if (protectedCommand) {
   const status = readMoi()
-  if (expectedGeneration !== status.generation || (expectedGeneration !== undefined && status.astra_url !== deployment)) {
+  if ((expectedGeneration !== undefined && expectedGeneration !== status.generation)
+    || (expectedGeneration !== undefined && status.astra_url !== deployment)) {
     console.error('MOI account or environment changed; restart Astra')
     process.exit(1)
   }

@@ -46,6 +46,7 @@ export interface MoiSession {
   astraUrl: string
   subject: string
   generation: string
+  generationSupported?: boolean
 }
 
 export interface AuthInfo {
@@ -1034,7 +1035,7 @@ export type DesktopApi = {
   resumeAutomation(): Promise<AutomationState>
   stopAutomation(): Promise<AutomationState>
   refreshAuth(): Promise<AuthInfo>
-  loginMoi(deployment: string): Promise<AuthInfo>
+  startLogin(): Promise<AuthInfo>
   logoutMoi(): Promise<AuthInfo>
   openWorkspace(id?: string): Promise<void>
   browser: {

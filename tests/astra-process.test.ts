@@ -267,6 +267,15 @@ describe('AstraProcess', () => {
     })
   })
 
+  it('omits the optional MOI generation argument for an older Astra CLI', () => {
+    expect(serveArgs('test-model', [], {
+      moiSession: {
+        astraUrl: 'https://astra.example.test', environment: 'env-1', subject: 'account-a', generation: 'generation-1',
+        generationSupported: false,
+      },
+    })).toEqual(['--api-url', 'https://astra.example.test', '--model', 'test-model', 'serve', 'stdio'])
+  })
+
   it('waits for exit and escalates when the child ignores SIGTERM', async () => {
     vi.useFakeTimers()
     const child = new SlowExitChild()

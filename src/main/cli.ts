@@ -86,16 +86,22 @@ export function isProfileLoginError(error: unknown): boolean {
   return /profile '[^']+' is not logged in/i.test(message)
 }
 
-export function moiCliArgs(session?: Pick<MoiSession, 'astraUrl' | 'generation'>): string[] {
-  return session ? ['--api-url', session.astraUrl, '--expected-auth-generation', session.generation] : []
+export function moiCliArgs(session?: Pick<MoiSession, 'astraUrl' | 'generation' | 'generationSupported'>): string[] {
+  if (!session) return []
+  return [
+    '--api-url', session.astraUrl,
+    ...(session.generationSupported === false ? [] : ['--expected-auth-generation', session.generation]),
+  ]
 }
 
-export async function requireMoiCliSupport(executable: string): Promise<void> {
+export async function supportsMoiCliGeneration(executable: string): Promise<boolean> {
   try {
     // Help only parses arguments; it does not load credentials or send a request.
     await runCli(executable, ['--expected-auth-generation', '00000000-0000-0000-0000-000000000000', '--help'])
+    return true
   } catch (error) {
-    throw new Error('当前 Astra CLI 无法使用 MOI 账号代际校验（--expected-auth-generation）。请升级到部署提供的配套 CLI，然后在连接设置中刷新状态。桌面与终端仍共用 astra login 的本机凭据。', { cause: error })
+    if (/unexpected argument.*--expected-auth-generation/.test(cliError(error).message)) return false
+    throw error
   }
 }
 
@@ -176,24 +182,8 @@ export async function readAuth(executable: string): Promise<AuthInfo> {
   }
 }
 
-export async function loginMoi(executable: string, deployment: string): Promise<void> {
-  await requireMoiCliSupport(executable)
-  const endpoint = new URL('auth/methods', `${moiDeploymentUrl(deployment)}/`).href
-  try {
-    const response = await fetch(endpoint, { redirect: 'error', signal: AbortSignal.timeout(10_000) })
-    if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`)
-    const { uc } = await response.json()
-    if (!uc || !['issuer', 'client_id', 'moi_api_url', 'scope', 'resource'].every((field) =>
-      typeof uc[field] === 'string' && uc[field].trim())) {
-      throw new Error('部署没有声明有效的 MOI / UC 登录方式。')
-    }
-  } catch (error) {
-    const detail = error instanceof SyntaxError ? '响应不是有效的 JSON。'
-      : error instanceof Error && error.cause instanceof Error ? `${error.message}（${error.cause.message}）`
-        : error instanceof Error ? error.message : String(error)
-    throw new Error(`读取 ${endpoint} 失败。${detail}`, { cause: error })
-  }
-  await runCli(executable, ['--api-url', deployment, 'login'], undefined, 0)
+export async function loginAstra(executable: string): Promise<void> {
+  await runCli(executable, ['login'], undefined, 0)
     .catch((error) => { throw authCommandError('astra login 失败', error) })
 }
 
