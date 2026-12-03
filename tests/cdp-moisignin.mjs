@@ -78,7 +78,8 @@ async function waitFor(expression, timeout = 20_000, label = expression) {
     if (await evaluate(expression)) return
     await delay(150)
   }
-  throw new Error(`Timed out waiting for ${label}`)
+  const details = await evaluate('({ modal: document.querySelector(".astra-import-modal")?.textContent, alerts: [...document.querySelectorAll("[role=alert]")].map((item) => item.textContent) })')
+  throw new Error(`Timed out waiting for ${label}\n${JSON.stringify(details)}`)
 }
 
 async function launch() {
@@ -216,6 +217,7 @@ try {
   assert.equal(signedIn.conversations.length, 0, 'Unowned histories must not be silently assigned at login')
   assert.equal(signedIn.subagents.length, 0)
   assert.equal((await evaluate('window.astraDesktop.getUsageSummary("all")')).totals.total, 0)
+  await waitFor('!document.querySelector(".workspace-briefing")?.textContent.includes("legacy-left-unclaimed")')
   await openAppNavigation(evaluate, waitFor, '导入 Astra 历史')
   await waitFor('document.querySelector(".astra-import-modal")?.textContent.includes("认领旧版历史")')
   await screenshot('moi-legacy-claim-390', 390, 844)
@@ -271,6 +273,7 @@ try {
   assert.equal(switched.conversations.length, 0)
   assert.equal(switched.subagents.length, 0)
   assert.equal((await evaluate('window.astraDesktop.getUsageSummary("all")')).totals.total, 0)
+  await waitFor('!document.querySelector(".workspace-briefing")?.textContent.includes("legacy-owned-later")')
   const otherAccountHistory = await evaluate('window.astraDesktop.listAstraHistory()')
   assert(!otherAccountHistory.some(({ id }) => ['imported-journal', 'legacy-owned-later'].includes(id)))
   const hiddenImport = await evaluate(`window.astraDesktop.importHistory([${JSON.stringify(journalPath)}, "desktop-history:legacy-owned-later"])`)

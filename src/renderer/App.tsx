@@ -2062,6 +2062,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
           />
         ) : view === 'collaboration' ? (
           <CollaborationCenter
+            key={`collaboration:${snapshot.authRevision}`}
             snapshot={snapshot}
             onBack={() => setView('chat')}
             onRefresh={refresh}
@@ -2072,12 +2073,14 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
           />
         ) : view === 'capabilities' ? (
           <CapabilityCenter
+            key={`capabilities:${snapshot.authRevision}`}
             snapshot={snapshot}
             onBack={() => setView('chat')}
             onRefreshSnapshot={refresh}
           />
         ) : view === 'usage' ? (
           <UsageDashboard
+            key={`usage:${snapshot.authRevision}`}
             snapshot={snapshot}
             onBack={() => setView('chat')}
             onRefresh={refresh}
@@ -2263,7 +2266,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
               </div>
               <div className="welcome-hint"><KeyOutlined /> Enter 发送 · Shift + Enter 换行 · 支持粘贴图片与拖拽文件 · ⌘N 新建会话</div>
             </div>
-            {activeWorkspace && <WorkspaceBriefingPanel workspaceId={activeWorkspace.id} compact />}
+            {activeWorkspace && <WorkspaceBriefingPanel key={`${snapshot.authRevision}:${activeWorkspace.id}`} workspaceId={activeWorkspace.id} compact />}
             </div>
           )}
         </div>
@@ -2466,6 +2469,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
         )}
         {view === 'chat' && (
           <ContextDrawer
+            key={`context:${snapshot.authRevision}`}
             open={contextOpen}
             onClose={() => setContextOpen(false)}
             conversation={conversation}
@@ -2516,7 +2520,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
       </Modal>
 
       <AstraImportModal
-        key={snapshot.authRevision}
+        key={`astra-history:${snapshot.authRevision}`}
         authRevision={snapshot.authRevision}
         open={astraImportOpen}
         onClose={() => setAstraImportOpen(false)}
@@ -2528,6 +2532,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
 
       {activeWorkspace && (
         <ConversationReferenceModal
+          key={`references:${snapshot.authRevision}`}
           open={referenceOpen}
           workspace={activeWorkspace}
           currentConversationId={conversation?.id || ''}
