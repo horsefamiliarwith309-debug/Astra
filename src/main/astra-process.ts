@@ -20,16 +20,31 @@ export class AstraProcess {
   private stderr = ''
   private stdinError: NodeJS.ErrnoException | undefined
   private starting: Promise<void> | null = null
+  readonly executable: string
+  readonly cwd: string
+  private readonly model: string
+  private readonly launcher: Launcher
+  private readonly additionalDirectories: readonly string[]
+  private readonly options: { instructionsEnabled?: boolean; moiSession?: MoiSession; environment?: Record<string, string> }
+  private readonly environment: Record<string, string>
 
   constructor(
-    readonly executable: string,
-    readonly cwd: string,
-    private readonly model: string,
-    private readonly launcher: Launcher = spawn,
-    private readonly additionalDirectories: readonly string[] = [],
-    private readonly options: { instructionsEnabled?: boolean; moiSession?: MoiSession; environment?: Record<string, string> } = {},
-    private readonly environment: Record<string, string> = {},
-  ) {}
+    executable: string,
+    cwd: string,
+    model: string,
+    launcher: Launcher = spawn,
+    additionalDirectories: readonly string[] = [],
+    options: { instructionsEnabled?: boolean; moiSession?: MoiSession; environment?: Record<string, string> } = {},
+    environment: Record<string, string> = {},
+  ) {
+    this.executable = executable
+    this.cwd = cwd
+    this.model = model
+    this.launcher = launcher
+    this.additionalDirectories = additionalDirectories
+    this.options = options
+    this.environment = environment
+  }
 
   async start(): Promise<void> {
     if (this.child) return

@@ -1,23 +1,22 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, powerMonitor, protocol, shell } from 'electron'
-import electronUpdater from 'electron-updater'
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { constants } from 'node:fs'
-import { access, mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
+import { app, BrowserWindow, clipboard, dialog, powerMonitor, protocol, shell } from 'electron'
+import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { AstraProcess, turnParams } from './astra-process'
 import { AppCloseGuard } from './app-close-guard'
 import { describeTurnError, delay, isIntentionalInterruption, withActiveRunRetry } from './turn-recovery'
 import { pauseRunningTurns } from './turn-shutdown'
-import { cliError, loginMoi, logoutMoi, moiCliArgs, moiDeploymentUrl, readAuth, readModels, refreshCredentials, runCli, startThreadWithAuthRecovery } from './cli'
+import { cliError, findExecutable, loginMoi, logoutMoi, moiCliArgs, moiDeploymentUrl, readAuth, readModels, readSupportedVersion, refreshCredentials, runCli, startThreadWithAuthRecovery } from './cli'
 import { DesktopStore } from './store'
-import { findAstraJournal, isAstraJournalPath, listAstraJournals, readAstraJournal, resolveAstraJournalSelection } from './journal'
-import { codexImportRoot, detectCodexResources, importCodexSnapshot, isCodexImportConversationPath, migrateCodexWorkspacePaths, readCodexConversationSnapshot, recoverCodexImportMetadata, resetCodexImportFiles } from './codex-import'
+import { DesktopIpc, type DesktopCommands } from './desktop-ipc'
+import { ConversationPersistence } from './conversation-persistence'
+import { extendConversationFromJournal, listAstraJournals, readAstraJournal, resolveAstraJournalSelection } from './journal'
+import { codexImportRoot, detectCodexResources, importCodexSnapshot, isCodexImportConversationPath, resetCodexImportFiles } from './codex-import'
 import { ensureImportedResourcesActivated, resetImportedCodexResources } from './imported-resources'
 import { canUseImportedWorkspace, isCodexWorkspace } from './codex-workspace'
-import { isAstraConversationPath, readAstraConversationSnapshot, saveAstraConversationSnapshot } from './astra-conversations'
-import { canRestartUnrestorableThread, codexContinuationPrompt, findEmptyConversation, normalizeEmptyConversations, sideTaskContinuationPrompt } from './conversation-context'
+import { isAstraConversationPath, saveAstraConversationSnapshot } from './astra-conversations'
+import { codexContinuationPrompt, findEmptyConversation, normalizeEmptyConversations, sideTaskContinuationPrompt } from './conversation-context'
 import { BrowserManager } from './browser'
 import { snapshotConversations } from './conversation-snapshot'
 import { AutomationBridge } from './automation-bridge'
@@ -41,7 +40,7 @@ import {
   type ConversationExportFormat,
 } from './conversation-actions'
 import { configureMcpCredential as configureMcpCredentialConfig, configureWechatMcp, getExternalCapabilities, removeMcpServer, saveMcpServer as saveMcpServerConfig, setMcpServerEnabled as setMcpServerEnabledConfig, testMcpServer } from './mcp'
-import { authorizeMcpOAuth } from './mcp-oauth'
+import { authorizeAndSaveMcpOAuth } from './mcp-oauth'
 import { CapabilityEventStore } from './capability-events'
 import { readCapabilityCenter } from './capability-center'
 import { completeMessageStep, completeRunningSteps, completeToolStep, startMessageStep, startToolStep, updateThinkingStep } from './run-steps'
@@ -52,22 +51,20 @@ import { fileAccessSnapshot, inspectDocumentsAccess, openFilesAndFoldersSettings
 import { applyWorkspacePolicy, DESKTOP_WORKSPACES, isAllowedWorkspacePath, workspaceDefinition } from './workspace-policy'
 import { activeWorkspaceConversationIds, applyWorkspaceMetadata, normalizeWorkspaceName, orderWorkspaces } from './workspace-metadata'
 import { WorkspaceMemoryStore } from './workspace-memory'
-import { buildWorkspaceBriefing, conversationReference, readProjectKnowledge, shouldSeedWorkspaceContext, workspaceContinuationPrompt } from './workspace-briefing'
+import { buildWorkspaceBriefing, conversationReference, readProjectKnowledge } from './workspace-briefing'
 import { collaborationContinuationPrompt, collaborationInstructionPrompt, collaborationInstructions, conversationListItem, conversationReadout, ConversationCollaborationServer, ensureCollaborationCli, referencedConversationsPrompt, validateCollaborationDispatch, type CollaborationRequest } from './conversation-collaboration'
 import { interruptRecoveredConversationRuntime, planCollaborationRecovery } from './collaboration-recovery'
 import { buildInfo } from './build-info'
 import { DesktopNotificationCenter } from './notification-center'
-import { captureWorkspaceTree, createWorkspaceChangeSet, readWorkspaceChangeSetPatch, undoWorkspaceChangeSet, type WorkspaceTreeSnapshot } from './change-set'
-import { appendConversationCheckpoint, checkpointContinuationPrompt, checkpointHistory, isLatestConversationCheckpoint, readTaskCheckpointMessage, removeTaskCheckpointData, restoreWorkspaceCheckpoint, retainTaskCheckpointTrees, saveTaskCheckpointMessage } from './task-checkpoints'
+import { captureWorkspaceTree, createWorkspaceChangeSet, disposeWorkspaceTree, readWorkspaceChangeSetPatch, type WorkspaceTreeSnapshot } from './change-set'
+import { appendConversationCheckpoint, checkpointContinuationPrompt, checkpointHistory, isLatestConversationCheckpoint, readTaskCheckpointMessage, removeTaskCheckpointData, saveTaskCheckpointMessage } from './task-checkpoints'
 import { launchAstraWorkContinue, launchAstraWorkStart, showAstraWork } from './work'
-import { resolveTurnExecutionContext, scheduledTaskExecution, type TurnExecutionContext } from './turn-execution'
+import { bindConversationThread, markQuietTurns, resolveTurnExecutionContext, scheduledTaskExecution, TurnNotifications, type TurnExecutionContext } from './turn-execution'
 import { ScheduledTaskService } from './scheduled-task-service'
 import { VoiceInputService, openVoicePrivacySettings } from './speech-recognition'
-import { normalizeUpdateFeedUrl, UpdateService } from './update-service'
 import { isThemeMode, isThemePreset } from '@shared/appearance'
 import type {
   Approval,
-  AstraEvent,
   AstraHistoryItem,
   AuthInfo,
   AutomationState,
@@ -80,8 +77,8 @@ import type {
   CapabilityCenterSnapshot,
   Conversation,
   ConversationMetadataPatch,
-  DesktopApi,
   DesktopSnapshot,
+  MessageStreamDelta,
   DocumentsAccessStatus,
   FileAttachment,
   FileAttachmentInput,
@@ -101,8 +98,6 @@ import type {
   WorkspaceChangeSet,
 } from '@shared/types'
 
-const { autoUpdater } = electronUpdater
-
 protocol.registerSchemesAsPrivileged([{
   scheme: 'astra-attachment',
   privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
@@ -110,6 +105,7 @@ protocol.registerSchemesAsPrivileged([{
 
 const store = new DesktopStore()
 let memoryStore: WorkspaceMemoryStore | null = null
+let conversationSearchInitialized = false
 let capabilityEvents: CapabilityEventStore | null = null
 let collaborationServer: ConversationCollaborationServer | null = null
 let collaborationSocket = ''
@@ -122,12 +118,12 @@ let collaborationServiceStatus: CollaborationServiceStatus = {
 }
 const singleInstanceLock = app.requestSingleInstanceLock()
 let window: BrowserWindow | null = null
+const desktopIpc = new DesktopIpc(() => window)
 let browserManager: BrowserManager | null = null
 let desktopDriver: DesktopAutomationDriver | null = null
 let automationService: AutomationService | null = null
 let automationBridge: AutomationBridge | null = null
 let voiceInputService: VoiceInputService | null = null
-let updateService: UpdateService | null = null
 let scheduledTaskService: ScheduledTaskService | null = null
 const scheduledRunWaiters = new Map<string, () => void>()
 let executable = ''
@@ -150,6 +146,7 @@ interface ActiveTurn {
   turnId: string
   process: AstraProcess
   lastActivityAt: number
+  quiet: boolean
   runId?: string
   collaborationTaskId?: string
   changeBaseline?: WorkspaceTreeSnapshot
@@ -163,26 +160,22 @@ const workProcesses = new Map<string, ChildProcessWithoutNullStreams>()
 const startingTurnBaselines = new Map<string, WorkspaceTreeSnapshot>()
 const interruptedTurns = new Set<string>()
 const startingTurns = new Set<string>()
+const conversationPersistence = new ConversationPersistence(store, isConversationBusy, indexConversationForSearch)
 const queuedTurnDrains = new Set<string>()
-const recoveringTurns = new Set<string>()
-const workspaceRestoreLocks = new Map<string, string>()
 const oauthFlows = new Map<string, AbortController>()
 const TURN_STALL_TIMEOUT_MS = Number(process.env.ASTRA_DESKTOP_TURN_STALL_MS) || 5 * 60_000
-const TURN_STALL_CHECK_MS = 15_000
+const TURN_STALL_CHECK_MS = Number(process.env.ASTRA_DESKTOP_TURN_STALL_CHECK_MS) || 15_000
 const conversationCreations = new Map<string, Promise<Conversation>>()
 const liveProcesses = new Set<AstraProcess>()
 const collaborationSessions = new Map<string, { token: string; process: AstraProcess }>()
 const pendingCollaborationDispatches = new Map<string, Promise<CollaborationTask>>()
 const automationProcesses = new Map<string, AstraProcess>()
 const approvals = new Map<string, { approval: Approval; process: AstraProcess }>()
-const hydratedCodexConversations = new Set<string>()
-const hydratedAstraConversations = new Set<string>()
 const subagentPollers = new Map<string, NodeJS.Timeout>()
 const subagentSyncs = new Map<string, Promise<void>>()
 const SUBAGENT_POLL_MS = 1_200
 const turnSettlements = new Set<Promise<void>>()
 let pausingForQuit = false
-let codexRecoveryAttempted = false
 const closeGuard = new AppCloseGuard({
   runningTaskCount,
   confirm: confirmCloseWithRunningTasks,
@@ -270,88 +263,11 @@ function activeConversation(): Conversation | null {
   return data.conversations.find((item) => item.id === id && visibleConversation(item)) || null
 }
 
-async function hydrateConversations(): Promise<void> {
+async function snapshot(publish = false): Promise<DesktopSnapshot> {
   const data = await store.load()
-  for (const conversation of [...data.conversations, ...data.subagents]) {
-    if (activeTurns.has(conversation.id) || startingTurns.has(conversation.id)) continue
-    if (conversation.source === 'codex') {
-      if (hydratedCodexConversations.has(conversation.id)) continue
-      const astraSnapshot = conversation.astraSnapshotPath
-        ? await readAstraConversationSnapshot(conversation.astraSnapshotPath)
-        : null
-      if (astraSnapshot) {
-        conversation.messages = astraSnapshot.messages
-        conversation.title = conversation.titleOverride || astraSnapshot.title
-        conversation.model = astraSnapshot.model
-        conversation.createdAt = astraSnapshot.createdAt
-        conversation.updatedAt = astraSnapshot.updatedAt
-        hydratedCodexConversations.add(conversation.id)
-        continue
-      }
-      if (!conversation.sourcePath) continue
-      const snapshot = await readCodexConversationSnapshot(conversation.sourcePath)
-      if (!snapshot) continue
-      conversation.messages = snapshot.messages
-      conversation.title = conversation.titleOverride || snapshot.title
-      conversation.model = snapshot.model
-      conversation.createdAt = snapshot.createdAt
-      conversation.updatedAt = snapshot.updatedAt
-      hydratedCodexConversations.add(conversation.id)
-      continue
-    }
-    if (hydratedAstraConversations.has(conversation.id)) continue
-    let snapshotPath = conversation.sourcePath || ''
-    let snapshot = snapshotPath ? await readAstraConversationSnapshot(snapshotPath) : null
-    if (!snapshot) {
-      const journalPath = conversation.sourcePath && isAstraJournalPath(conversation.sourcePath)
-        ? conversation.sourcePath
-        : await findAstraJournal(conversation.id)
-      const journal = journalPath ? await readAstraJournal(journalPath) : null
-      snapshot = journal
-        ? {
-            version: 1 as const,
-            source: 'astra' as const,
-            id: journal.id,
-            title: journal.title,
-            model: journal.model,
-            createdAt: journal.createdAt,
-            updatedAt: journal.updatedAt,
-            messages: journal.messages,
-          }
-        : {
-            version: 1 as const,
-            source: 'astra' as const,
-            id: conversation.id,
-            title: conversation.title,
-            model: conversation.model,
-            createdAt: conversation.createdAt,
-            updatedAt: conversation.updatedAt,
-            messages: conversation.messages,
-          }
-      snapshotPath = await saveAstraConversationSnapshot({ ...conversation, ...snapshot })
-    }
-    if (!snapshot || snapshot.messages.length < conversation.messages.length) continue
-    conversation.sourcePath = snapshotPath
-    conversation.messages = snapshot.messages
-    conversation.model = snapshot.model
-    conversation.createdAt = snapshot.createdAt
-    conversation.updatedAt = snapshot.updatedAt
-    if (!conversation.title || conversation.title === 'New conversation') conversation.title = snapshot.title
-    if (conversation.titleOverride) conversation.title = conversation.titleOverride
-    hydratedAstraConversations.add(conversation.id)
-  }
-}
-
-async function snapshot(): Promise<DesktopSnapshot> {
-  const data = await store.load()
-  if (!codexRecoveryAttempted) {
-    codexRecoveryAttempted = true
-    const recovered = await recoverCodexImportMetadata(data)
-    const migrated = await migrateCodexWorkspacePaths(data)
-    if (recovered || migrated) await store.save()
-  }
-  await hydrateConversations()
-  const busyIds = new Set([...activeTurns.keys(), ...startingTurns.keys()])
+  await conversationPersistence.recoverImportedWorkspaces()
+  await conversationPersistence.hydrate()
+  const busyIds = new Set(runningConversationIds())
   const normalized = normalizeEmptyConversations(data.conversations, data.settings, busyIds)
   if (normalized.removed > 0) {
     data.conversations = normalized.conversations
@@ -362,20 +278,13 @@ async function snapshot(): Promise<DesktopSnapshot> {
     }
     await store.save()
   }
-  const recoveredWorks = data.works.some((work) => work.activity === 'working' && !workProcesses.has(work.id))
-  if (recoveredWorks) {
-    data.works = data.works.map((work) => work.activity === 'working' && !workProcesses.has(work.id)
-      ? { ...work, activity: 'idle', status: work.status === 'running' ? 'blocked' : work.status, updatedAt: new Date().toISOString() }
-      : work)
-    await store.save()
-  }
   const conversations = data.conversations.filter(visibleConversation)
   const visibleIds = new Set(conversations.map((conversation) => conversation.id))
   const scheduledTasks = data.scheduledTasks.filter((task) => task.moiOwner === moiOwner(auth.session))
   const activeConversationId = data.settings.activeConversationId && visibleIds.has(data.settings.activeConversationId)
     ? data.settings.activeConversationId
     : null
-  return {
+  return desktopIpc.versionSnapshot({
     auth: { ...auth, signedIn: auth.state === 'signed_in' },
     authRevision,
     moiDeployment: auth.session?.astraUrl ?? data.settings.moiDeployment ?? configuredMoiDeployment,
@@ -393,34 +302,36 @@ async function snapshot(): Promise<DesktopSnapshot> {
     scheduledTasks,
     scheduledRuns: data.scheduledRuns.filter((run) => scheduledTasks.some((task) => task.id === run.taskId)),
     voice: voiceInputService?.snapshot() || { status: 'idle', locale: 'zh-CN', elapsedMs: 0 },
-    update: updateService?.snapshot(),
-    runningConversationIds: [...new Set([...activeTurns.keys(), ...startingTurns.keys()])].filter((id) => visibleIds.has(id)),
+    runningConversationIds: runningConversationIds().filter((id) => visibleIds.has(id)),
+    quietConversationIds: [...activeTurns.values()].filter((turn) => turn.quiet && visibleIds.has(turn.conversationId))
+      .map((turn) => turn.conversationId),
     approvals: [...approvals.values()].map(({ approval }) => approval).filter((approval) => visibleIds.has(approval.conversationId)),
     notifications: notificationCenter.snapshot(),
     automation: currentAutomationState(),
     codexImport: data.codexImport || null,
     fileAccess: currentFileAccess(data.fileAccessGuideCompleted),
     settings: { ...data.settings, activeConversationId },
-  }
+  }, publish)
 }
 
 async function broadcast(): Promise<void> {
-  if (!window || window.isDestroyed()) return
-  window.webContents.send('astra:snapshot', await snapshot())
-}
-
-function emitEvent(conversationId: string, method: string, params: Record<string, unknown>): void {
-  if (!window || window.isDestroyed()) return
-  const event: AstraEvent = { conversationId, method, params }
-  window.webContents.send('astra:event', event)
+  if (window && !window.isDestroyed()) await snapshot(true)
 }
 
 function setRunning(): void {
-  window?.webContents.send('astra:running', [...new Set([...activeTurns.keys(), ...startingTurns.keys()])])
+  desktopIpc.send('astra:running', runningConversationIds())
+}
+
+function runningConversationIds(): string[] {
+  return [...new Set([...activeTurns.keys(), ...startingTurns.keys()])]
+}
+
+function isConversationBusy(id: string): boolean {
+  return activeTurns.has(id) || startingTurns.has(id)
 }
 
 function runningTaskCount(): number {
-  return new Set([...activeTurns.keys(), ...startingTurns.keys()]).size
+  return runningConversationIds().length
 }
 
 function trackTurnSettlement(settlement: Promise<void>): void {
@@ -429,6 +340,30 @@ function trackTurnSettlement(settlement: Promise<void>): void {
     () => turnSettlements.delete(settlement),
     () => turnSettlements.delete(settlement),
   )
+}
+
+async function refreshCliConnection(): Promise<AuthInfo> {
+  if (authChange) return auth
+  try {
+    const candidate = await findExecutable()
+    const nextVersion = await readSupportedVersion(candidate)
+    if (authChange) return auth
+    executable = candidate
+    version = nextVersion
+  } catch (error) {
+    if (authChange) return auth
+    executable = ''
+    version = ''
+    models = []
+    modelError = undefined
+    return publishAuth({ state: 'no_cli', summary: errorText(error) })
+  }
+  const previous = auth
+  const next = await readDesktopAuth()
+  if (previous.state === next.state && previous.session?.generation === next.session?.generation) {
+    void refreshModelsForAuth()
+  }
+  return next
 }
 
 async function confirmCloseWithRunningTasks(taskCount: number): Promise<boolean> {
@@ -448,28 +383,7 @@ async function confirmCloseWithRunningTasks(taskCount: number): Promise<boolean>
   return result.response === 1
 }
 
-async function findExecutable(): Promise<string> {
-  const home = os.homedir()
-  const candidates = [
-    process.env.ASTRA_DESKTOP_BIN,
-    ...(process.env.PATH || '').split(path.delimiter).filter(Boolean).map((directory) => path.join(directory, 'astra')),
-    path.join(home, '.local/bin/astra'),
-    path.join(home, '.local/share/moi/client/bin/astra'),
-    '/usr/local/bin/astra',
-    '/opt/homebrew/bin/astra',
-  ].filter((value): value is string => Boolean(value))
-  for (const candidate of new Set(candidates)) {
-    try {
-      await access(candidate, constants.X_OK)
-      return candidate
-    } catch {
-      continue
-    }
-  }
-  throw new Error('Astra CLI not found. Install Astra or set ASTRA_DESKTOP_BIN.')
-}
-
-async function stopProcessInstance(current: AstraProcess): Promise<void> {
+function releaseProcess(current: AstraProcess): void {
   liveProcesses.delete(current)
   for (const [conversationId, session] of collaborationSessions) {
     if (session.process === current) collaborationSessions.delete(conversationId)
@@ -480,6 +394,10 @@ async function stopProcessInstance(current: AstraProcess): Promise<void> {
       desktopDriver?.releaseConversation(conversationId)
     }
   }
+}
+
+async function stopProcessInstance(current: AstraProcess): Promise<void> {
+  releaseProcess(current)
   await current.stop()
 }
 
@@ -578,9 +496,9 @@ async function requireRuntimeAuth(expectedRevision = authRevision): Promise<Auth
 }
 
 function authTasksRunning(): boolean {
-  return Boolean(runningTaskCount() || turnSettlements.size || recoveringTurns.size || conversationCreations.size
+  return Boolean(runningTaskCount() || turnSettlements.size || pausingForQuit || conversationCreations.size
     || queuedTurnDrains.size || pendingCollaborationDispatches.size || workProcesses.size || workOperations.size
-    || pendingNativeThreads || workspaceRestoreLocks.size || store.getCurrent().scheduledRuns.some((run) => !TERMINAL_SCHEDULED_STATUSES.has(run.status)))
+    || pendingNativeThreads || store.getCurrent().scheduledRuns.some((run) => !TERMINAL_SCHEDULED_STATUSES.has(run.status)))
 }
 
 async function changeMoiLogin(input?: string): Promise<AuthInfo> {
@@ -657,6 +575,7 @@ async function startProcess(
     && !await stat(workspace.path).then((entry) => entry.isDirectory(), () => false))) {
     throw new Error(`项目目录不存在：${workspace.path}`)
   }
+  if (!executable) throw new Error(auth.summary)
   const data = await store.load()
   await requireRuntimeAuth(revision)
   const scheduled = Boolean(execution?.scheduledRunId)
@@ -702,10 +621,8 @@ async function startNativeThreadId(
   let current: AstraProcess | undefined
   try {
     current = await startProcess(workspace, session, revision, '', execution)
-    const result = await startThread(current, workspace, session, revision)
+    const id = await startThread(current, workspace, session, revision)
     await requireRuntimeAuth(revision)
-    const id = (result.thread as { id?: string })?.id
-    if (!id) throw new Error('Astra did not return a session ID.')
     return id
   } finally {
     try {
@@ -718,8 +635,8 @@ async function startNativeThreadId(
 
 async function startThread(
   current: AstraProcess, workspace: Workspace, session: MoiSession | undefined, revision: number,
-): Promise<Record<string, unknown>> {
-  return startThreadWithAuthRecovery(current, async () => {
+): Promise<string> {
+  const result = await startThreadWithAuthRecovery(current, async () => {
     await requireRuntimeAuth(revision)
     try {
       await refreshCredentials(executable, workspace.path, session)
@@ -728,6 +645,9 @@ async function startThread(
     }
     await requireRuntimeAuth(revision)
   })
+  const id = (result.thread as { id?: string })?.id
+  if (!id) throw new Error('Astra did not return a session ID.')
+  return id
 }
 
 const TERMINAL_SCHEDULED_STATUSES = new Set<ScheduledTaskRunStatus>([
@@ -779,11 +699,11 @@ async function launchScheduledTask(task: ScheduledTask, run: ScheduledTaskRun): 
   data.conversations.unshift(conversation)
   const persistedRun = data.scheduledRuns.find((item) => item.id === run.id)
   if (persistedRun) persistedRun.conversationId = conversation.id
-  await persistConversationSnapshot(conversation)
+  await conversationPersistence.save(conversation)
   await store.save()
   const completion = waitForScheduledRun(run.id)
   try {
-    await startTurn(conversation, task.prompt, [], undefined, false, false, execution, revision)
+    await startTurn(conversation, task.prompt, [], undefined, false, execution, revision)
     await completion
   } finally {
     scheduledRunWaiters.delete(run.id)
@@ -794,16 +714,9 @@ function scheduledWorkspaceBusy(workspaceId: string): boolean {
   const data = store.getCurrent()
   const workspace = data.workspaces.find((item) => item.id === workspaceId)
   if (!workspace || workspace.available === false) return true
-  if (workspaceRestoreLocks.has(workspaceId)) return true
   if ([...activeTurns.values()].some((turn) => turn.workspaceId === workspaceId)) return true
   if ([...startingTurns].some((id) => data.conversations.find((item) => item.id === id)?.workspaceId === workspaceId)) return true
   return data.works.some((work) => work.workspaceId === workspaceId && work.moiOwner === moiOwner(auth.session) && work.activity === 'working')
-}
-
-async function persistConversationSnapshot(conversation: Conversation): Promise<void> {
-  const file = await saveAstraConversationSnapshot(conversation)
-  if (conversation.source === 'codex') conversation.astraSnapshotPath = file
-  else conversation.sourcePath = file
 }
 
 async function attachWorkspaceChangeSet(conversation: Conversation, message: ChatMessage | undefined, baseline: WorkspaceTreeSnapshot | undefined): Promise<void> {
@@ -824,10 +737,7 @@ async function createTaskCheckpoint(
     kind: TaskCheckpoint['kind']
     label: string
     status: TaskCheckpoint['status']
-    stepId?: string
-    workspaceTree?: WorkspaceTreeSnapshot | null
     messageSnapshot?: ChatMessage
-    pinnedCheckpointId?: string
     runtimeId?: string
     fileCount?: number
     additions?: number
@@ -845,13 +755,10 @@ async function createTaskCheckpoint(
     createdAt: now,
     updatedAt: now,
     messageCount: conversation.messages.length,
-    ...(input.stepId ? { stepId: input.stepId } : {}),
     ...(input.runtimeId ? { runtimeId: input.runtimeId } : {}),
-    ...(input.workspaceTree ? { workspaceTree: input.workspaceTree } : {}),
     ...(input.fileCount !== undefined ? { fileCount: input.fileCount } : {}),
     ...(input.additions !== undefined ? { additions: input.additions } : {}),
     ...(input.deletions !== undefined ? { deletions: input.deletions } : {}),
-    ...(!input.workspaceTree ? { unavailableReason: '当前工作区不是 Git 仓库，检查点只保存对话状态。' } : {}),
   }
   const sourceMessage = input.messageSnapshot || conversation.messages.find((item) => item.id === input.messageId)
   if (sourceMessage) {
@@ -863,21 +770,13 @@ async function createTaskCheckpoint(
   } else {
     checkpoint.unavailableReason = '检查点对应的消息快照不可用。'
   }
-  if (checkpoint.workspaceTree) {
-    try {
-      await retainTaskCheckpointTrees(checkpoint)
-    } catch {
-      delete checkpoint.workspaceTree
-      checkpoint.unavailableReason = '无法保留 Git 快照，这个检查点只保存对话状态。'
-    }
-  }
-  const evicted = appendConversationCheckpoint(conversation, checkpoint, input.pinnedCheckpointId)
+  const evicted = appendConversationCheckpoint(conversation, checkpoint)
   await Promise.all(evicted.map((item) => removeTaskCheckpointData(item).catch(() => undefined)))
   return checkpoint
 }
 
 async function persistCheckpointState(conversation: Conversation): Promise<void> {
-  await persistConversationSnapshot(conversation)
+  await conversationPersistence.save(conversation)
   await store.save()
   await broadcast()
 }
@@ -894,8 +793,6 @@ async function finalizeTurnCheckpoint(
   checkpoint.status = status
   checkpoint.updatedAt = new Date().toISOString()
   checkpoint.messageCount = conversation.messages.length
-  const workspace = workspaceForConversation(conversation)
-  const tree = await captureWorkspaceTree(workspace.path).catch(() => null)
   if (message?.changes) {
     checkpoint.fileCount = message.changes.fileCount
     checkpoint.additions = message.changes.additions
@@ -906,7 +803,6 @@ async function finalizeTurnCheckpoint(
     kind: status === 'completed' ? 'turn_completed' : status === 'interrupted' ? 'turn_interrupted' : 'turn_failed',
     label: status === 'completed' ? '任务完成' : status === 'interrupted' ? '任务中断' : '任务失败',
     status,
-    workspaceTree: tree,
     messageSnapshot: message ? structuredClone(message) : undefined,
     runtimeId: conversation.runtimeId,
     fileCount: checkpoint.fileCount,
@@ -928,54 +824,35 @@ async function bindConversation(
   execution: TurnExecutionContext,
   session: MoiSession | undefined,
   revision: number,
-): Promise<{ current: AstraProcess; threadId: string; restartedRuntime: boolean }> {
+): Promise<{ current: AstraProcess; threadId: string; restartedRuntime: boolean; notifications: TurnNotifications }> {
   const workspace = workspaceForConversation(conversation)
   const current = await startProcess(workspace, session, revision, conversation.id, execution)
-  current.events.on('notification', (method: string, params: Record<string, unknown>) => {
-    const handling = handleNotification(conversation.id, current, method, params)
-    if (method === 'turn/completed') trackTurnSettlement(handling)
-    else void handling
-  })
-  current.events.on('exit', (error: Error) => {
-    liveProcesses.delete(current)
-    if (automationProcesses.get(conversation.id) === current) {
-      automationProcesses.delete(conversation.id)
-      desktopDriver?.releaseConversation(conversation.id)
-    }
-    if (activeTurns.get(conversation.id)?.process === current) {
-      trackTurnSettlement(failTurn(conversation.id, error.message))
-    }
-  })
-  let threadId = conversation.runtimeId || conversation.id
-  let restartedRuntime = false
+  const notifications = new TurnNotifications(
+    (method, params) => handleNotification(conversation.id, current, method, params),
+    async (error) => {
+      if (activeTurns.get(conversation.id)?.process === current) {
+        await failTurn(conversation.id, error?.message ?? 'Astra CLI 连接中断，未收到任务结果。', { connectionLost: true })
+      }
+    },
+    trackTurnSettlement,
+    (error) => console.error('Could not process Astra turn notification:', error),
+  )
+  notifications.attach(current, () => releaseProcess(current))
   try {
-    if (freshRuntime || (conversation.source === 'codex' && !conversation.runtimeId) || (conversation.branchSeed && !conversation.contextSeeded && !conversation.runtimeId)) {
-      const result = await startThread(current, workspace, session, revision)
-      threadId = (result.thread as { id?: string })?.id || ''
-      if (!threadId) throw new Error('Astra did not return a session ID.')
+    const { threadId, created, restartedRuntime } = await bindConversationThread(
+      current, conversation, () => startThread(current, workspace, session, revision), freshRuntime,
+    )
+    if (created) {
       conversation.runtimeId = threadId
       conversation.contextSeeded = false
       await store.save()
-    } else {
-      try {
-        await current.request('thread/resume', { threadId })
-      } catch (error) {
-        if (!canRestartUnrestorableThread(errorText(error))) throw error
-        const result = await startThread(current, workspace, session, revision)
-        threadId = (result.thread as { id?: string })?.id || ''
-        if (!threadId) throw new Error('Astra did not return a session ID.')
-        conversation.runtimeId = threadId
-        conversation.contextSeeded = false
-        restartedRuntime = true
-        await store.save()
-      }
     }
+    conversation.resumeUnavailable = false
+    return { current, threadId, restartedRuntime, notifications }
   } catch (error) {
     await stopProcessInstance(current)
     throw error
   }
-  conversation.resumeUnavailable = false
-  return { current, threadId, restartedRuntime }
 }
 
 function streamingMessage(conversation: Conversation): ChatMessage {
@@ -1073,7 +950,7 @@ async function createSubagentConversation(
     },
   }
   data.subagents.unshift(subagent)
-  await persistConversationSnapshot(subagent)
+  await conversationPersistence.save(subagent)
   await store.save()
   return subagent
 }
@@ -1117,9 +994,9 @@ async function syncConversationSubagents(conversationId: string): Promise<void> 
       if (applySubagentStatusToParentStep(parent, subagent, observedAt)) changed = true
     }
     if (!changed) return
-    await persistConversationSnapshot(parent)
+    await conversationPersistence.save(parent)
     for (const subagent of candidates) {
-      if (matched.has(subagent.id)) await persistConversationSnapshot(subagent)
+      if (matched.has(subagent.id)) await conversationPersistence.save(subagent)
     }
     await store.save()
     await broadcast()
@@ -1163,9 +1040,9 @@ async function failRunningSubagents(conversationId: string, error: string, statu
     subagent.subagent.error = error
     subagent.updatedAt = now
     if (parent) applySubagentStatusToParentStep(parent, subagent, now)
-    await persistConversationSnapshot(subagent)
+    await conversationPersistence.save(subagent)
   }
-  if (parent) await persistConversationSnapshot(parent)
+  if (parent) await conversationPersistence.save(parent)
   await store.save()
   await broadcast()
 }
@@ -1174,26 +1051,38 @@ async function handleNotification(conversationId: string, current: AstraProcess,
   const conversation = store.getCurrent().conversations.find((item) => item.id === conversationId)
   if (!conversation) return
   const active = activeTurns.get(conversationId)
-  if (method === 'turn/completed' && (!active || active.process !== current || (params.turn as { id?: string } | undefined)?.id !== active.turnId)) return
-  if ((active && active.process !== current) || (!active && !startingTurns.has(conversationId))) return
-  if (active) active.lastActivityAt = Date.now()
+  if (!active || active.process !== current) return
+  const resumedOutput = active.quiet
+  active.lastActivityAt = Date.now()
+  active.quiet = false
   const now = new Date().toISOString()
   conversation.updatedAt = now
+  let messageDelta: MessageStreamDelta | undefined
 
   if (method === 'item/agentMessage/delta') {
     const delta = params.delta
-    if (typeof delta !== 'string') return
+    if (typeof delta !== 'string' || !delta) return
     const message = streamingMessage(conversation)
     if (message.role !== 'assistant') return
-    if (!message.text) startMessageStep(messageSteps(message), now, crypto.randomUUID())
+    const offset = message.text.length
+    if (!offset) startMessageStep(messageSteps(message), now, crypto.randomUUID())
     message.text += delta
     message.status = 'streaming'
+    messageDelta = { messageId: message.id, updatedAt: now, offset, text: delta, ...(!offset && { steps: message.steps }) }
   } else if (method === 'item/reasoning/textDelta') {
     const message = streamingMessage(conversation)
     if (message.role !== 'assistant') return
     const delta = params.delta || params.text
-    if (typeof delta === 'string' && delta) updateThinkingStep(messageSteps(message), delta, now, crypto.randomUUID())
+    if (typeof delta !== 'string' || !delta) return
+    const steps = messageSteps(message)
+    const previous = [...steps].reverse().find((step) => step.kind === 'thinking' && step.status === 'running')
+    const offset = previous?.detail?.length || 0
+    const step = updateThinkingStep(steps, delta, now, previous?.id || crypto.randomUUID())
     message.status = 'streaming'
+    messageDelta = {
+      messageId: message.id, updatedAt: now, offset, text: (step.detail || '').slice(offset), stepId: step.id,
+      ...(!previous && { steps }),
+    }
   } else if (method === 'item/started') {
     const item = params.item as { type?: string; name?: string; tool?: string; arguments?: { description?: string }; input?: { description?: string } }
     if (item?.type === 'dynamicToolCall') {
@@ -1214,7 +1103,7 @@ async function handleNotification(conversationId: string, current: AstraProcess,
         } else {
           const subagent = await createSubagentConversation(conversation, id, description.replace(/^Spawn agent:\s*/i, ''))
           linkSubagentStep(message.steps, id, subagent.id)
-          await persistConversationSnapshot(conversation)
+          await conversationPersistence.save(conversation)
           ensureSubagentPolling(conversationId)
         }
       }
@@ -1238,21 +1127,6 @@ async function handleNotification(conversationId: string, current: AstraProcess,
       const steps = messageSteps(message)
       const latest = [...steps].reverse().find((step) => step.toolName === name && step.status === 'running')
       if (latest?.kind !== 'subagent') completeToolStep(steps, name, item.durationMs, now)
-      const messageSnapshot = structuredClone(message)
-      const pinnedCheckpointId = active?.checkpointId || conversation.checkpoints?.find((checkpoint) => checkpoint.kind === 'turn_started' && checkpoint.status === 'running')?.id
-      const tree = await captureWorkspaceTree(workspaceForConversation(conversation).path).catch(() => null)
-      await createTaskCheckpoint(conversation, {
-        messageId: message.id,
-        stepId: latest?.id,
-        kind: 'step_completed',
-        label: tool?.description || name || '工具步骤',
-        status: 'completed',
-        workspaceTree: tree,
-        messageSnapshot,
-        pinnedCheckpointId,
-        runtimeId: conversation.runtimeId,
-      })
-      await persistCheckpointState(conversation)
     }
   } else if (method === 'turn/runtimeFeedback') {
     const feedback = params.runtimeFeedback as { identity?: { run_id?: string } } | undefined
@@ -1292,7 +1166,6 @@ async function handleNotification(conversationId: string, current: AstraProcess,
   } else if (method === 'turn/completed') {
     const status = String(params.status || 'failed')
     const interrupted = isIntentionalInterruption(status, interruptedTurns.has(conversationId))
-    const wasRecovering = recoveringTurns.has(conversationId)
     const message = [...conversation.messages].reverse().find((item) => item.role === 'assistant')
     let outcomeMessage = message
     if (message) {
@@ -1306,49 +1179,50 @@ async function handleNotification(conversationId: string, current: AstraProcess,
       outcomeMessage = {
         id: crypto.randomUUID(),
         role: 'system',
-        text: wasRecovering
-          ? 'Astra 长时间没有响应，任务已停止。请重试或发送插话继续。'
-          : interrupted
-            ? 'Task stopped.'
+        text: interrupted
+          ? 'Task stopped.'
           : detail?.message
             ? describeTurnError(detail.message)
-            : (status === 'interrupted' ? 'Task stopped.' : 'Astra task failed.'),
+            : 'Astra task failed.',
         createdAt: now,
         status: interrupted ? 'interrupted' : 'failed',
         tools: [],
       }
       conversation.messages.push(outcomeMessage)
     }
-    const collaborationError = status === 'completed'
+    const outcome = status === 'completed' ? 'completed' : interrupted ? 'interrupted' : 'failed'
+    const collaborationError = outcome === 'completed'
       ? undefined
       : String((params.error as { message?: string } | undefined)?.message || message?.text || 'Astra task failed.')
-    await finishCollaborationTask(
-      active?.collaborationTaskId,
-      status === 'completed' ? 'completed' : interrupted ? 'interrupted' : 'failed',
-      message?.text,
-      collaborationError,
-    )
-    notifyTurnResult(conversation, outcomeMessage, status === 'completed' ? 'completed' : interrupted ? 'interrupted' : 'failed', active?.collaborationTaskId)
-    await settleScheduledConversation(conversation, status === 'completed' ? 'completed' : interrupted ? 'interrupted' : 'failed', message || outcomeMessage, collaborationError)
-    if (store.getCurrent().settings.activeConversationId !== conversationId) conversation.unread = true
-    if (store.getCurrent().subagents.some((item) => item.parentId === conversationId)) {
-      await syncConversationSubagents(conversationId).catch(() => failRunningSubagents(conversationId, '无法读取子智能体最终状态。'))
-      if (hasRunningSubagents(conversationId)) {
-        await failRunningSubagents(conversationId, status === 'completed' ? '子智能体未返回最终状态。' : '主任务已停止。', status === 'completed' ? 'failed' : 'stopped')
-      }
-    }
-    stopSubagentPolling(conversationId)
-    await attachWorkspaceChangeSet(conversation, message, active?.changeBaseline || startingTurnBaselines.get(conversationId))
-    await finalizeTurnCheckpoint(conversation, active, status === 'completed' ? 'completed' : interrupted ? 'interrupted' : 'failed', message)
-    activeTurns.delete(conversationId)
-    interruptedTurns.delete(conversationId)
-    recoveringTurns.delete(conversationId)
     clearApprovals(conversationId)
-    setRunning()
-    await persistConversationSnapshot(conversation)
-    await store.save()
-    await stopProcessInstance(current)
-    if (status === 'completed') {
+    desktopIpc.publishAstraEvent(conversationId, method, params)
+    void broadcast()
+    try {
+      await finishCollaborationTask(active.collaborationTaskId, outcome, message?.text, collaborationError)
+      notifyTurnResult(conversation, outcomeMessage, outcome, active.collaborationTaskId)
+      await settleScheduledConversation(conversation, outcome, message || outcomeMessage, collaborationError)
+      if (store.getCurrent().settings.activeConversationId !== conversationId) conversation.unread = true
+      if (store.getCurrent().subagents.some((item) => item.parentId === conversationId)) {
+        await syncConversationSubagents(conversationId).catch(() => failRunningSubagents(conversationId, '无法读取子智能体最终状态。'))
+        if (hasRunningSubagents(conversationId)) {
+          await failRunningSubagents(conversationId, outcome === 'completed' ? '子智能体未返回最终状态。' : '主任务已停止。', outcome === 'completed' ? 'failed' : 'stopped')
+        }
+      }
+      await attachWorkspaceChangeSet(conversation, message, active.changeBaseline || startingTurnBaselines.get(conversationId))
+      await finalizeTurnCheckpoint(conversation, active, outcome, message)
+      await conversationPersistence.save(conversation)
+      await store.save()
+    } finally {
+      await disposeWorkspaceTree(active.changeBaseline).catch(() => undefined)
+      stopSubagentPolling(conversationId)
+      activeTurns.delete(conversationId)
+      interruptedTurns.delete(conversationId)
+      clearApprovals(conversationId)
+      setRunning()
+      await stopProcessInstance(current)
+      void broadcast()
+    }
+    if (outcome === 'completed') {
       try {
         workspaceMemories().offerCandidates(conversation)
       } catch {
@@ -1357,6 +1231,7 @@ async function handleNotification(conversationId: string, current: AstraProcess,
       await delay(150)
       await drainQueuedMessages(conversationId).catch(() => undefined)
     }
+    return
   } else if (method === 'error') {
     const message = streamingMessage(conversation)
     const text = String(params.message || 'Astra reported an error.')
@@ -1378,83 +1253,66 @@ async function handleNotification(conversationId: string, current: AstraProcess,
       tools: [],
     })
   }
-  emitEvent(conversationId, method, params)
-  void broadcast()
+  desktopIpc.publishAstraEvent(conversationId, method, params, messageDelta)
+  if (!messageDelta || resumedOutput) void broadcast()
 }
 
-async function failTurn(conversationId: string, text: string, assistantMessageId?: string): Promise<void> {
+async function failTurn(
+  conversationId: string,
+  text: string,
+  { assistantMessageId, connectionLost = false }: { assistantMessageId?: string; connectionLost?: boolean } = {},
+): Promise<void> {
   const active = activeTurns.get(conversationId)
   const changeBaseline = active?.changeBaseline || startingTurnBaselines.get(conversationId)
-  const interrupted = interruptedTurns.delete(conversationId)
-  activeTurns.delete(conversationId)
-  recoveringTurns.delete(conversationId)
-  clearApprovals(conversationId)
-  stopSubagentPolling(conversationId)
-  await failRunningSubagents(conversationId, text, 'stopped')
-  const conversation = store.getCurrent().conversations.find((item) => item.id === conversationId)
-  const message = conversation
-    ? assistantMessageId
-      ? conversation.messages.find((item) => item.id === assistantMessageId && item.role === 'assistant')
-      : [...conversation.messages].reverse().find((item) => item.role === 'assistant')
-    : undefined
-  const streaming = message?.status === 'streaming'
-  if (!active && !streaming) return
-  let outcomeMessage = message
-  if (conversation && message && streaming) {
-    message.status = interrupted ? 'interrupted' : 'failed'
-    completeRunningSteps(messageSteps(message), 'failed', new Date().toISOString())
-  }
-  if (conversation) {
-    outcomeMessage = {
-      id: crypto.randomUUID(),
-      role: 'system',
-      text: interrupted ? 'Task stopped.' : text,
-      createdAt: new Date().toISOString(),
-      status: interrupted ? 'interrupted' : 'failed',
-      tools: [],
-    }
-    conversation.messages.push(outcomeMessage)
-    conversation.updatedAt = new Date().toISOString()
-    if (message?.status === 'streaming') await attachWorkspaceChangeSet(conversation, message, changeBaseline)
-    await finalizeTurnCheckpoint(conversation, active, interrupted ? 'interrupted' : 'failed', message)
-    await persistConversationSnapshot(conversation)
-    await store.save()
-  }
-  await finishCollaborationTask(active?.collaborationTaskId, interrupted ? 'interrupted' : 'failed', undefined, text)
-  if (conversation) {
-    notifyTurnResult(conversation, outcomeMessage, interrupted ? 'interrupted' : 'failed', active?.collaborationTaskId)
-    await settleScheduledConversation(conversation, interrupted ? 'interrupted' : 'failed', outcomeMessage, text)
-  }
-  setRunning()
-  void broadcast()
-}
-
-async function recoverStalledTurn(active: ActiveTurn): Promise<void> {
-  if (recoveringTurns.has(active.conversationId)) return
-  if (Date.now() - active.lastActivityAt < TURN_STALL_TIMEOUT_MS) return
-  recoveringTurns.add(active.conversationId)
   try {
-    await active.process.request('turn/interrupt', {
-      threadId: active.threadId,
-      turnId: active.turnId,
-    }, 10_000).catch(() => undefined)
-    await delay(10_000)
-  } finally {
-    if (activeTurns.get(active.conversationId) === active) {
-      activeTurns.delete(active.conversationId)
-      await stopProcessInstance(active.process)
-      await failTurn(active.conversationId, 'Astra 长时间没有响应，任务已停止。请重试或发送插话继续。')
+    const interrupted = interruptedTurns.delete(conversationId) || connectionLost
+    activeTurns.delete(conversationId)
+    clearApprovals(conversationId)
+    stopSubagentPolling(conversationId)
+    await failRunningSubagents(conversationId, text, 'stopped')
+    const conversation = store.getCurrent().conversations.find((item) => item.id === conversationId)
+    const message = conversation
+      ? assistantMessageId
+        ? conversation.messages.find((item) => item.id === assistantMessageId && item.role === 'assistant')
+        : [...conversation.messages].reverse().find((item) => item.role === 'assistant')
+      : undefined
+    const streaming = message?.status === 'streaming'
+    if (!active && !streaming) return
+    let outcomeMessage = message
+    if (conversation && message && streaming) {
+      message.status = interrupted ? 'interrupted' : 'failed'
+      completeRunningSteps(messageSteps(message), 'failed', new Date().toISOString())
     }
-    recoveringTurns.delete(active.conversationId)
+    if (conversation) {
+      outcomeMessage = {
+        id: crypto.randomUUID(),
+        role: 'system',
+        text: interrupted && !connectionLost ? 'Task stopped.' : text,
+        createdAt: new Date().toISOString(),
+        status: interrupted ? 'interrupted' : 'failed',
+        tools: [],
+      }
+      conversation.messages.push(outcomeMessage)
+      conversation.updatedAt = new Date().toISOString()
+      if (streaming) await attachWorkspaceChangeSet(conversation, message, changeBaseline)
+      await finalizeTurnCheckpoint(conversation, active, interrupted ? 'interrupted' : 'failed', message)
+      await conversationPersistence.save(conversation)
+      await store.save()
+    }
+    await finishCollaborationTask(active?.collaborationTaskId, interrupted ? 'interrupted' : 'failed', undefined, text)
+    if (conversation) {
+      notifyTurnResult(conversation, outcomeMessage, interrupted ? 'interrupted' : 'failed', active?.collaborationTaskId)
+      await settleScheduledConversation(conversation, interrupted ? 'interrupted' : 'failed', outcomeMessage, text)
+    }
+    setRunning()
+    void broadcast()
+  } finally {
+    if (active) await disposeWorkspaceTree(active.changeBaseline).catch(() => undefined)
   }
 }
 
 const turnStallWatchdog = setInterval(() => {
-  for (const active of activeTurns.values()) {
-    if (Date.now() - active.lastActivityAt >= TURN_STALL_TIMEOUT_MS) {
-      void recoverStalledTurn(active)
-    }
-  }
+  if (markQuietTurns(activeTurns.values(), Date.now(), TURN_STALL_TIMEOUT_MS)) void broadcast()
 }, TURN_STALL_CHECK_MS)
 turnStallWatchdog.unref()
 
@@ -1473,7 +1331,7 @@ async function listAstraHistory(): Promise<AstraHistoryItem[]> {
       createdAt: journal.createdAt,
       updatedAt: journal.updatedAt,
       messageCount: journal.messages.length,
-      status: existing ? (activeTurns.has(existing.id) || startingTurns.has(existing.id) ? 'running' : 'update') : 'new',
+      status: existing ? (isConversationBusy(existing.id) ? 'running' : 'update') : 'new',
     })
   }
   return items
@@ -1482,6 +1340,7 @@ async function listAstraHistory(): Promise<AstraHistoryItem[]> {
 async function importHistory(sourcePaths: string[]): Promise<{ imported: number; updated: number }> {
   const selectedPaths = resolveAstraJournalSelection(await listAstraJournals(), sourcePaths)
   if (selectedPaths.length === 0) return { imported: 0, updated: 0 }
+  await conversationPersistence.hydrate()
   const data = await store.load()
   const workspace = activeWorkspace()
   let imported = 0
@@ -1492,16 +1351,8 @@ async function importHistory(sourcePaths: string[]): Promise<{ imported: number;
     if (data.deletedConversationIds.includes(journal.id)) continue
     const existing = data.conversations.find((conversation) => conversation.id === journal.id || conversation.runtimeId === journal.id || conversation.sourcePath === sourcePath)
     if (existing) {
-      if (activeTurns.has(existing.id) || startingTurns.has(existing.id)) continue
-      existing.source = 'astra'
-      if (journal.messages.length >= existing.messages.length) {
-        existing.messages = journal.messages
-        existing.model = journal.model
-        existing.title = journal.title
-        existing.createdAt = journal.createdAt
-        existing.updatedAt = journal.updatedAt
-      }
-      existing.sourcePath = await saveAstraConversationSnapshot(existing)
+      if (isConversationBusy(existing.id) || existing.snapshotReadError || !extendConversationFromJournal(existing, journal)) continue
+      await conversationPersistence.save(existing)
       updated += 1
       continue
     }
@@ -1517,6 +1368,7 @@ async function importHistory(sourcePaths: string[]): Promise<{ imported: number;
     }
     conversation.sourcePath = await saveAstraConversationSnapshot(conversation)
     data.conversations.unshift(conversation)
+    indexConversationForSearch(conversation)
     imported += 1
   }
   data.conversations.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
@@ -1546,6 +1398,7 @@ async function importCodex(options: CodexImportOptions = {}): Promise<CodexImpor
   }
   const result = await importCodexSnapshot(data, () => store.save(), options, reportProgress)
   reportProgress({ ...latestProgress, phase: 'finalizing' })
+  await rebuildConversationSearch()
   if (options.resources?.memories !== false) {
     try {
       const imported = JSON.parse(await readFile(path.join(codexImportRoot(), 'memories.json'), 'utf8')) as {
@@ -1592,7 +1445,7 @@ async function resetCodexImport(): Promise<{ removedWorkspaces: number; removedC
   const conversationIds = data.conversations
     .filter((conversation) => conversation.source === 'codex' || importedWorkspaceIds.has(conversation.workspaceId))
     .map((conversation) => conversation.id)
-  if (conversationIds.some((id) => activeTurns.has(id) || startingTurns.has(id))) {
+  if (conversationIds.some((id) => isConversationBusy(id))) {
     throw new Error('请先停止 Codex 导入会话中的任务，再清除导入数据。')
   }
   if (conversationIds.length > 0) await deleteConversations(conversationIds)
@@ -1624,14 +1477,14 @@ async function resetCodexImport(): Promise<{ removedWorkspaces: number; removedC
   }
   const worktreeWarnings = await resetCodexImportFiles()
   await resetImportedCodexResources()
-  codexRecoveryAttempted = false
+  conversationPersistence.resetImportRecovery()
   await store.save()
   await broadcast()
   return { removedWorkspaces: importedWorkspaceIds.size, removedConversations: conversationIds.length, worktreeWarnings }
 }
 
 async function getWorkspaceBriefing(workspaceId?: string) {
-  await hydrateConversations()
+  await conversationPersistence.hydrate()
   const data = await store.load()
   const workspace = (workspaceId
     ? data.workspaces.find((item) => item.id === workspaceId)
@@ -1645,10 +1498,34 @@ async function getWorkspaceBriefing(workspaceId?: string) {
   return buildWorkspaceBriefing(workspace, memories, conversations, project)
 }
 
+function indexConversationForSearch(conversation: Conversation): void {
+  if (!conversationSearchInitialized) return
+  const data = store.getCurrent()
+  if (!data.conversations.some((item) => item.id === conversation.id)) return
+  const workspace = data.workspaces.find((item) => item.id === conversation.workspaceId)
+  if (!workspace) return
+  try {
+    workspaceMemories().indexConversation(conversation, workspace)
+  } catch {
+    console.warn('Could not update the local conversation search index.')
+  }
+}
+
+async function rebuildConversationSearch(): Promise<void> {
+  try {
+    await conversationPersistence.recoverImportedWorkspaces()
+    await conversationPersistence.hydrate()
+    const data = await store.load()
+    workspaceMemories().syncConversations(data.conversations, data.workspaces)
+  } catch {
+    console.warn('Could not rebuild the local conversation search index.')
+  } finally {
+    conversationSearchInitialized = true
+  }
+}
+
 async function searchConversations(query: string, allWorkspaces = false) {
-  await hydrateConversations()
   const data = await store.load()
-  workspaceMemories().syncConversations(data.conversations.filter((conversation) => conversation.messages.length > 0), data.workspaces)
   const visibleIds = data.conversations.filter(visibleConversation).map((conversation) => conversation.id)
   return workspaceMemories().searchConversations(String(query || '').slice(0, 500), allWorkspaces ? null : activeWorkspace().id, visibleIds)
 }
@@ -1657,7 +1534,7 @@ async function referenceConversations(ids: string[]): Promise<Conversation> {
   const uniqueIds = [...new Set(ids)]
   if (uniqueIds.length === 0) throw new Error('请选择至少一个要引用的会话。')
   if (uniqueIds.length > 5) throw new Error('每个新任务最多引用 5 个会话。')
-  await hydrateConversations()
+  await conversationPersistence.hydrate()
   const data = await store.load()
   const references = uniqueIds.map((id) => {
     const conversation = data.conversations.find((item) => item.id === id && visibleConversation(item))
@@ -1677,7 +1554,7 @@ async function referenceConversations(ids: string[]): Promise<Conversation> {
 async function attachConversationReferences(conversationId: string, ids: string[]): Promise<Conversation> {
   const uniqueIds = [...new Set(ids)]
   if (uniqueIds.length === 0 || uniqueIds.length > 5) throw new Error('每次最多引用 5 个会话。')
-  await hydrateConversations()
+  await conversationPersistence.hydrate()
   const data = await store.load()
   const conversation = data.conversations.find((item) => item.id === conversationId && visibleConversation(item))
   if (!conversation) throw new Error('当前对话不存在。')
@@ -1692,7 +1569,7 @@ async function attachConversationReferences(conversationId: string, ids: string[
     ...references,
   ].slice(-5)
   conversation.referencesSeeded = false
-  await persistConversationSnapshot(conversation)
+  await conversationPersistence.save(conversation)
   await store.save()
   await broadcast()
   return conversation
@@ -1733,7 +1610,7 @@ async function finishCollaborationTask(
     origin.messages.push(receipt)
     origin.updatedAt = now
     if (data.settings.activeConversationId !== origin.id) origin.unread = true
-    await persistConversationSnapshot(origin)
+    await conversationPersistence.save(origin)
   }
   await store.save()
   if (origin && receipt && visibleConversation(origin)) {
@@ -1781,7 +1658,7 @@ async function performCollaborationDispatch(
   retryOf?: string,
 ): Promise<CollaborationTask> {
   const revision = authRevision
-  await hydrateConversations()
+  await conversationPersistence.hydrate()
   const data = await store.load()
   const observed = await requireRuntimeAuth(revision)
   if (requestId && !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,99}$/.test(requestId)) throw new Error('协作请求 ID 格式不正确。')
@@ -1821,7 +1698,7 @@ async function performCollaborationDispatch(
     moiGeneration: observed.session?.generation,
   })
   target!.updatedAt = now
-  await persistConversationSnapshot(target!)
+  await conversationPersistence.save(target!)
   await store.save()
   await broadcast()
   await drainQueuedMessages(targetConversationId)
@@ -1900,7 +1777,7 @@ async function retryCollaborationTask(taskId: string): Promise<CollaborationTask
 }
 
 async function continueCollaborationTask(taskId: string): Promise<Conversation> {
-  await hydrateConversations()
+  await conversationPersistence.hydrate()
   const data = await store.load()
   const task = data.collaborationTasks.find((item) => item.id === taskId)
   if (!task) throw new Error('协作任务不存在。')
@@ -1921,7 +1798,7 @@ async function continueCollaborationTask(taskId: string): Promise<Conversation> 
     moiGeneration: observed.session?.generation,
   })
   origin.updatedAt = now
-  await persistConversationSnapshot(origin)
+  await conversationPersistence.save(origin)
   await store.save()
   await broadcast()
   await drainQueuedMessages(origin.id)
@@ -1933,14 +1810,14 @@ async function handleCollaborationRequest(request: CollaborationRequest): Promis
   if (!session || session.token !== request.sessionToken) {
     throw new Error('协作身份验证失败，请使用当前对话提供的协作命令。')
   }
-  await hydrateConversations()
+  await conversationPersistence.hydrate()
   const data = await store.load()
   const origin = data.conversations.find((item) => item.id === request.originConversationId)
   if (!origin) throw new Error('来源对话不存在或已被删除。')
   if (request.command === 'list') {
     return data.conversations.filter((conversation) => conversation.workspaceId === origin.workspaceId)
       .map((conversation) => ({
-        ...conversationListItem(conversation, activeTurns.has(conversation.id) || startingTurns.has(conversation.id)),
+        ...conversationListItem(conversation, isConversationBusy(conversation.id)),
         self: conversation.id === origin.id,
         dispatchEligible: conversation.id !== origin.id && !conversation.archivedAt && !conversation.sideTask && !conversation.resumeUnavailable,
       }))
@@ -1948,7 +1825,7 @@ async function handleCollaborationRequest(request: CollaborationRequest): Promis
   if (request.command === 'read') {
     const target = data.conversations.find((item) => item.id === request.args[0] && item.workspaceId === origin.workspaceId)
     if (!target) throw new Error('目标对话不存在或不在当前工作区。')
-    return conversationReadout(target, activeTurns.has(target.id) || startingTurns.has(target.id))
+    return conversationReadout(target, isConversationBusy(target.id))
   }
   if (request.command === 'send') {
     return dispatchConversationInstruction(origin.id, String(request.args[0] || ''), request.args.slice(1).join(' '), request.requestId)
@@ -2016,10 +1893,10 @@ async function retryCollaborationService(): Promise<CapabilityCenterSnapshot> {
 }
 
 async function recoverCollaborationTasksAfterRestart(): Promise<void> {
-  await hydrateConversations()
+  await conversationPersistence.hydrate()
   const data = await store.load()
   for (const conversation of data.conversations) {
-    if (interruptRecoveredConversationRuntime(conversation)) await persistConversationSnapshot(conversation)
+    if (interruptRecoveredConversationRuntime(conversation)) await conversationPersistence.save(conversation)
   }
   const plan = planCollaborationRecovery(data.conversations, data.collaborationTasks)
   for (const task of plan.interruptTasks) {
@@ -2044,8 +1921,8 @@ async function createConversation(revision = authRevision): Promise<Conversation
   const pending = conversationCreations.get(workspace.id)
   if (pending) return pending
   const creation = (async (): Promise<Conversation> => {
-    await hydrateConversations()
-    const busyIds = new Set([...activeTurns.keys(), ...startingTurns.keys()])
+    await conversationPersistence.hydrate()
+    const busyIds = new Set(runningConversationIds())
     const empty = findEmptyConversation(data.conversations.filter(visibleConversation), workspace.id, data.settings.activeConversationId, busyIds)
     if (empty) {
       empty.unread = false
@@ -2090,27 +1967,26 @@ async function startTurn(
   attachments: FileAttachment[],
   queuedMessageId?: string,
   freshRuntime = false,
-  allowWorkspaceRestore = false,
   execution?: TurnExecutionContext,
   revision = authRevision,
 ): Promise<void> {
   const conversationId = conversation.id
+  if (conversation.snapshotReadError) throw new Error(conversation.snapshotReadError)
   if (pausingForQuit) throw new Error('Astra Desktop 正在暂停任务并退出。')
-  if (activeTurns.has(conversationId) || startingTurns.has(conversationId)) throw new Error('This conversation is still working on the previous task.')
-  const restoreOwner = workspaceRestoreLocks.get(workspaceForConversation(conversation).id)
-  if (restoreOwner && restoreOwner !== conversationId && !allowWorkspaceRestore) {
-    throw new Error('工作区正在恢复检查点，请稍后再开始任务。')
-  }
+  if (isConversationBusy(conversationId)) throw new Error('This conversation is still working on the previous task.')
   interruptedTurns.delete(conversationId)
-  const queuedMessage = queuedMessageId
-    ? conversation.messages.find((message) => message.id === queuedMessageId && message.role === 'user' && message.status === 'queued')
-    : undefined
-  if (queuedMessageId && !queuedMessage) throw new Error('Queued message not found.')
+  const findDraft = () => conversation.messages.find((message) => (
+    message.id === queuedMessageId && message.role === 'user' && message.status === 'queued'
+  ))
+  let queuedMessage = queuedMessageId ? findDraft() : undefined
+  if (queuedMessageId && !queuedMessage) return
   startingTurns.add(conversationId)
   let current: AstraProcess | null = null
   let pendingUserMessageId: string | undefined
-  let assistantMessageId: string | undefined
+  let assistantMessage: ChatMessage | undefined
   let turnCheckpointId: string | undefined
+  let changeBaseline: WorkspaceTreeSnapshot | null = null
+  let baselineTransferred = false
   try {
     const observed = await requireRuntimeAuth(revision)
     if (!visibleConversation(conversation) || (queuedMessage && queuedMessage.moiGeneration !== observed.session?.generation)) {
@@ -2119,109 +1995,106 @@ async function startTurn(
     const data = await store.load()
     const effectiveExecution = resolveTurnExecutionContext(data.settings, execution)
     if (effectiveExecution.scheduledRunId) await assertScheduledRunActive(effectiveExecution.scheduledRunId)
-    const collaborationTask = queuedMessage?.collaborationTaskId
-      ? data.collaborationTasks.find((task) => task.id === queuedMessage.collaborationTaskId)
-      : undefined
-    const continuationTask = queuedMessage?.continuationOfTaskId
-      ? data.collaborationTasks.find((task) => task.id === queuedMessage.continuationOfTaskId)
-      : undefined
-    if (collaborationTask) {
-      collaborationTask.status = 'running'
-      collaborationTask.updatedAt = new Date().toISOString()
-    }
+    const collaborationTaskId = queuedMessage?.collaborationTaskId
+    const continuationTaskId = queuedMessage?.continuationOfTaskId
+    const collaborationTask = collaborationTaskId ? data.collaborationTasks.find((task) => task.id === collaborationTaskId) : undefined
+    const continuationTask = continuationTaskId ? data.collaborationTasks.find((task) => task.id === continuationTaskId) : undefined
     const origin = collaborationTask ? data.conversations.find((item) => item.id === collaborationTask.originConversationId) : undefined
     const continuationTarget = continuationTask ? data.conversations.find((item) => item.id === continuationTask.targetConversationId) : undefined
-    const requestText = collaborationTask
-      ? collaborationInstructionPrompt(collaborationTask, origin?.title || '来源对话')
-      : continuationTask
-        ? collaborationContinuationPrompt(continuationTask, continuationTarget?.title || '目标对话', prompt)
-      : prompt || '请阅读这些文件，总结关键内容。'
     const codexSeed = conversation.source === 'codex' && !conversation.contextSeeded
     const branchSeed = conversation.branchSeed && !conversation.contextSeeded
-    const workspaceSeed = shouldSeedWorkspaceContext(conversation)
     const sideTaskParent = conversation.sideTask && conversation.parentId && !conversation.contextSeeded
       ? data.conversations.find((item) => item.id === conversation.parentId)
       : undefined
-    const referenceSeed = !codexSeed && !branchSeed && !workspaceSeed && !sideTaskParent && !conversation.referencesSeeded && Boolean(conversation.references?.length)
-    const briefing = workspaceSeed ? await getWorkspaceBriefing(conversation.workspaceId) : null
-    const contextualPrompt = codexSeed
-      ? codexContinuationPrompt(conversation, requestText)
-      : branchSeed
-        ? codexContinuationPrompt(conversation, requestText)
-      : sideTaskParent
-        ? sideTaskContinuationPrompt(sideTaskParent, requestText)
-      : referenceSeed
-        ? referencedConversationsPrompt(conversation.references || [], requestText)
-        : briefing
-          ? workspaceContinuationPrompt(briefing, conversation.references || [], requestText)
-          : requestText
-    let turnText = withFilePrompt(contextualPrompt, attachments)
-    const now = new Date().toISOString()
+    const references = !conversation.referencesSeeded ? conversation.references : undefined
+    const referenceSeed = Boolean(references?.length)
+    const withReferences = (text: string) => references?.length ? referencedConversationsPrompt(references, text) : text
     const workspace = workspaceForConversation(conversation)
-    const changeBaseline = await captureWorkspaceTree(workspace.path).catch(() => null)
+    changeBaseline = await captureWorkspaceTree(workspace.path).catch(() => null)
     if (changeBaseline) startingTurnBaselines.set(conversationId, changeBaseline)
     const instructions = workspace.instructionsEnabled === false ? null : await readWorkspaceInstructions(workspace)
     const turnInstructions = [instructions?.content, collaborationServer ? collaborationInstructions() : ''].filter(Boolean).join('\n\n')
-    seedConversationContext(
-      conversation,
-      models.find((model) => model.name === effectiveExecution.model),
-      [
-        ...attachments.map((attachment) => attachment.name),
-        ...(instructions?.content.trim() ? [instructions.path] : []),
-      ],
-      new Date(now),
-    )
-    if (queuedMessage) {
-      pendingUserMessageId = queuedMessage.id
-      queuedMessage.status = 'completed'
-      queuedMessage.text = prompt
-      if (attachments.length > 0) queuedMessage.attachments = attachments
-    } else {
-      const userMessage: ChatMessage = {
-        id: crypto.randomUUID(),
-        role: 'user',
-        text: prompt,
-        createdAt: now,
-        status: 'completed',
-        tools: [],
-        ...(attachments.length ? { attachments } : {}),
-      }
-      pendingUserMessageId = userMessage.id
-      conversation.messages.push(userMessage)
-    }
-    const assistantMessage: ChatMessage = {
-      id: crypto.randomUUID(),
-      role: 'assistant',
-      text: '',
-      createdAt: now,
-      status: 'streaming',
-      tools: [],
-      steps: [],
-      model: effectiveExecution.model,
-    }
-    assistantMessageId = assistantMessage.id
-    conversation.messages.push(assistantMessage)
-    const titleSource = prompt || `文件附件 × ${attachments.length}`
-    if (conversation.title === 'New conversation') {
-      conversation.title = titleSource.length > 42 ? `${titleSource.slice(0, 42)}…` : titleSource
-    }
-    conversation.updatedAt = now
-    const turnCheckpoint = await createTaskCheckpoint(conversation, {
-      messageId: assistantMessage.id,
-      kind: 'turn_started',
-      label: `开始 · ${titleSource.slice(0, 80)}`,
-      status: 'running',
-      workspaceTree: changeBaseline,
-      runtimeId: conversation.runtimeId,
-    })
-    turnCheckpointId = turnCheckpoint.id
-    await persistConversationSnapshot(conversation)
-    await store.save()
-    await broadcast()
 
-    let turnId = ''
+    let requestText = ''
+    let titleSource = ''
+    const recordTurn = () => {
+      const now = new Date().toISOString()
+      if (queuedMessage) {
+        prompt = queuedMessage.text
+        attachments = queuedMessage.attachments || []
+        pendingUserMessageId = queuedMessage.id
+        queuedMessage.status = 'completed'
+      } else {
+        const userMessage: ChatMessage = {
+          id: crypto.randomUUID(),
+          role: 'user',
+          text: prompt,
+          createdAt: now,
+          status: 'completed',
+          tools: [],
+          ...(attachments.length ? { attachments } : {}),
+        }
+        pendingUserMessageId = userMessage.id
+        conversation.messages.push(userMessage)
+      }
+      if (collaborationTask) {
+        collaborationTask.status = 'running'
+        collaborationTask.updatedAt = now
+      }
+      requestText = collaborationTask
+        ? collaborationInstructionPrompt(collaborationTask, origin?.title || '来源对话')
+        : continuationTask
+          ? collaborationContinuationPrompt(continuationTask, continuationTarget?.title || '目标对话', prompt)
+          : prompt || '请阅读这些文件，总结关键内容。'
+      seedConversationContext(
+        conversation,
+        models.find((model) => model.name === effectiveExecution.model),
+        [
+          ...attachments.map((attachment) => attachment.name),
+          ...(instructions?.content.trim() ? [instructions.path] : []),
+        ],
+        new Date(now),
+      )
+      assistantMessage = {
+        id: crypto.randomUUID(),
+        role: 'assistant',
+        text: '',
+        createdAt: now,
+        status: 'streaming',
+        tools: [],
+        steps: [],
+        model: effectiveExecution.model,
+      }
+      conversation.messages.push(assistantMessage)
+      titleSource = prompt || `文件附件 × ${attachments.length}`
+      if (conversation.title === 'New conversation') {
+        conversation.title = titleSource.length > 42 ? `${titleSource.slice(0, 42)}…` : titleSource
+      }
+      conversation.updatedAt = now
+    }
+
+    const persistRecordedTurn = async (message: ChatMessage) => {
+      const checkpoint = await createTaskCheckpoint(conversation, {
+        messageId: message.id,
+        kind: 'turn_started',
+        label: `开始 · ${titleSource.slice(0, 80)}`,
+        status: 'running',
+        runtimeId: conversation.runtimeId,
+      })
+      turnCheckpointId = checkpoint.id
+      await conversationPersistence.save(conversation)
+      await store.save()
+      await broadcast()
+    }
+
+    if (!queuedMessageId) {
+      recordTurn()
+      await persistRecordedTurn(assistantMessage!)
+    }
+
     let historyReseeded = false
-    await withActiveRunRetry(async () => {
+    let queuedPersistence: Promise<void> | undefined
+    const dispatched = await withActiveRunRetry(async () => {
       if (current) {
         await stopProcessInstance(current)
         current = null
@@ -2232,19 +2105,35 @@ async function startTurn(
         conversation.moiOwner = moiOwner(observed.session)
         await store.save()
       }
-      const priorMessages = conversation.messages.filter((message) => message.id !== pendingUserMessageId && message.id !== assistantMessageId)
-      if (bound.restartedRuntime && priorMessages.length > 0 && !codexSeed && !branchSeed && !sideTaskParent) {
-        const historyPrompt = codexContinuationPrompt({ ...conversation, messages: priorMessages }, requestText)
-        turnText = withFilePrompt(workspaceSeed && briefing
-          ? workspaceContinuationPrompt(briefing, conversation.references || [], historyPrompt)
-          : referenceSeed
-            ? referencedConversationsPrompt(conversation.references || [], historyPrompt)
-            : historyPrompt, attachments)
-        historyReseeded = true
-      }
       if (effectiveExecution.scheduledRunId) await assertScheduledRunActive(effectiveExecution.scheduledRunId)
       await requireRuntimeAuth(revision)
-      const result = await current.request('turn/start', turnParams(bound.threadId, turnText, {
+      if (queuedMessageId && !assistantMessage) {
+        // Keep the draft editable during preparation. Claim the current value at the RPC boundary.
+        queuedMessage = findDraft()
+        if (!queuedMessage || pausingForQuit) {
+          await stopProcessInstance(bound.current)
+          current = null
+          return null
+        }
+        recordTurn()
+      }
+
+      const priorMessages = conversation.messages.filter((message) => (
+        message.id !== pendingUserMessageId && message.id !== assistantMessage?.id && message.status !== 'queued'
+      ))
+      const priorConversation = { ...conversation, messages: priorMessages }
+      const useRestartHistory = bound.restartedRuntime && priorMessages.length > 0 && !codexSeed && !branchSeed && !sideTaskParent
+      historyReseeded ||= useRestartHistory
+      const promptWithHistory = () => {
+        if (codexSeed || branchSeed || useRestartHistory) {
+          const historyPrompt = codexContinuationPrompt(priorConversation, requestText)
+          return withReferences(historyPrompt)
+        }
+        if (sideTaskParent) return withReferences(sideTaskContinuationPrompt(sideTaskParent, requestText))
+        return withReferences(requestText)
+      }
+      const turnText = withFilePrompt(promptWithHistory(), attachments)
+      const admission = current.request('turn/start', turnParams(bound.threadId, turnText, {
         model: effectiveExecution.model,
         permissionMode: effectiveExecution.permissionMode,
         reasoningEffort: models.find((model) => model.name === effectiveExecution.model)?.reasoningEfforts.includes(effectiveExecution.reasoningEffort || '')
@@ -2253,58 +2142,72 @@ async function startTurn(
         workspaceInstructions: turnInstructions,
         developerInstructions: effectiveExecution.scheduledRunId ? undefined : automationInstructions(),
       }))
-      const id = (result.turn as { id?: string })?.id
+      if (queuedMessageId) queuedPersistence ??= persistRecordedTurn(assistantMessage!)
+      // Finish the draft write before retrying or recording an admission failure.
+      const [result, persistence] = await Promise.allSettled([admission, queuedPersistence])
+      if (persistence.status === 'rejected') throw persistence.reason
+      if (result.status === 'rejected') throw result.reason
+      const id = (result.value.turn as { id?: string })?.id
       if (!id) throw new Error('Astra did not return a task ID.')
-      turnId = id
+      return { ...bound, turnId: id }
     })
-
+    if (!dispatched) return
+    const { turnId, notifications, current: acceptedProcess, threadId } = dispatched
     activeTurns.set(conversationId, {
       conversationId,
       workspaceId: conversation.workspaceId,
-      threadId: conversation.runtimeId || conversation.id,
+      threadId,
       turnId,
-      process: current!,
+      process: acceptedProcess,
       lastActivityAt: Date.now(),
+      quiet: false,
       collaborationTaskId: queuedMessage?.collaborationTaskId,
       changeBaseline: changeBaseline || undefined,
       checkpointId: turnCheckpointId,
       scheduledTaskId: effectiveExecution.scheduledTaskId,
       scheduledRunId: effectiveExecution.scheduledRunId,
     })
+    baselineTransferred = true
     const runningCheckpoint = conversation.checkpoints?.find((item) => item.id === turnCheckpointId)
     if (runningCheckpoint) runningCheckpoint.runtimeId = conversation.runtimeId
     if (codexSeed || branchSeed || sideTaskParent || historyReseeded) {
       conversation.contextSeeded = true
     }
-    if (workspaceSeed) {
-      conversation.workspaceContextSeeded = true
-      if (conversation.references?.length) conversation.referencesSeeded = true
-    }
     if (referenceSeed) conversation.referencesSeeded = true
-    if (codexSeed || branchSeed || sideTaskParent || historyReseeded || workspaceSeed || referenceSeed) await store.save()
+    startingTurns.delete(conversationId)
     setRunning()
+    notifications.activate(turnId)
     void broadcast()
+    if (codexSeed || branchSeed || sideTaskParent || historyReseeded || referenceSeed) {
+      await store.save().catch((error) => console.error('Could not save active turn metadata:', error))
+    }
   } catch (error) {
+    startingTurns.delete(conversationId)
     if (pendingUserMessageId) {
-      await failTurn(conversationId, describeTurnError(error), assistantMessageId)
+      await failTurn(conversationId, describeTurnError(error), { assistantMessageId: assistantMessage?.id })
       await finishCollaborationTask(queuedMessage?.collaborationTaskId, 'failed', undefined, describeTurnError(error))
     }
     if (current) await stopProcessInstance(current)
     throw error
   } finally {
-    startingTurns.delete(conversationId)
+    const cancelledBeforeDispatch = startingTurns.delete(conversationId)
     startingTurnBaselines.delete(conversationId)
+    if (!baselineTransferred) await disposeWorkspaceTree(changeBaseline).catch(() => undefined)
+    if (cancelledBeforeDispatch) {
+      setRunning()
+      void broadcast()
+    }
   }
 }
 
 async function compactConversation(id: string): Promise<void> {
   const revision = authRevision
   const { session } = await requireRuntimeAuth(revision)
-  await hydrateConversations()
+  await conversationPersistence.hydrate()
   const data = await store.load()
   const conversation = data.conversations.find((item) => item.id === id && visibleConversation(item))
   if (!conversation) throw new Error('Conversation not found.')
-  if (activeTurns.has(id) || startingTurns.has(id)) throw new Error('请先停止运行中的任务，再手动压缩上下文。')
+  if (isConversationBusy(id)) throw new Error('请先停止运行中的任务，再手动压缩上下文。')
   if (conversation.source === 'codex' && !conversation.runtimeId) throw new Error('Codex 导入会话需要先接续一次，才能手动压缩。')
   if (conversation.resumeUnavailable) throw new Error('这个历史会话只读，无法手动压缩。')
   if (conversation.messages.length === 0) throw new Error('空会话没有可压缩的上下文。')
@@ -2333,19 +2236,21 @@ async function compactConversation(id: string): Promise<void> {
     tools: [],
   })
   conversation.updatedAt = now
-  await persistConversationSnapshot(conversation)
+  await conversationPersistence.save(conversation)
   await store.save()
   await broadcast()
 }
 
 async function drainQueuedMessages(conversationId: string): Promise<void> {
-  if (pausingForQuit || activeTurns.has(conversationId) || startingTurns.has(conversationId) || queuedTurnDrains.has(conversationId)) return
-  const conversation = store.getCurrent().conversations.find((item) => item.id === conversationId)
-  const queued = conversation?.messages.find((message) => message.role === 'user' && message.status === 'queued')
-  if (!conversation || !queued) return
+  if (pausingForQuit || isConversationBusy(conversationId) || queuedTurnDrains.has(conversationId)) return
   queuedTurnDrains.add(conversationId)
   try {
-    await startTurn(conversation, queued.text, queued.attachments || [], queued.id)
+    while (!pausingForQuit && !isConversationBusy(conversationId)) {
+      const conversation = store.getCurrent().conversations.find((item) => item.id === conversationId)
+      const queued = conversation?.messages.find((message) => message.role === 'user' && message.status === 'queued')
+      if (!conversation || !queued) return
+      await startTurn(conversation, '', [], queued.id)
+    }
   } catch (error) {
     await store.save()
     await broadcast()
@@ -2359,15 +2264,16 @@ async function sendMessage(text: string, files: FileAttachmentInput[] = [], revi
   const observed = await requireRuntimeAuth(revision)
   const prompt = text.trim()
   if (!prompt && files.length === 0) throw new Error('Enter a message or attach a file first.')
+  await conversationPersistence.hydrate()
   let conversation = activeConversation()
+  if (conversation?.snapshotReadError) throw new Error(conversation.snapshotReadError)
   if (!conversation || (conversation.source !== 'codex' && conversation.resumeUnavailable)) conversation = await createConversation(revision)
   if (conversation.source === 'codex' && conversation.resumeUnavailable) {
     throw new Error('此 Codex 会话仅可查看。可重新导入该工作区后续聊。')
   }
   const attachments = await saveFileAttachments(files)
   await requireRuntimeAuth(revision)
-  const shouldQueue = activeTurns.has(conversation.id)
-    || startingTurns.has(conversation.id)
+  const shouldQueue = isConversationBusy(conversation.id)
     || conversation.messages.some((message) => message.role === 'user' && message.status === 'queued')
   if (shouldQueue) {
     const now = new Date().toISOString()
@@ -2386,12 +2292,12 @@ async function sendMessage(text: string, files: FileAttachmentInput[] = [], revi
       conversation.title = titleSource.length > 42 ? `${titleSource.slice(0, 42)}…` : titleSource
     }
     conversation.updatedAt = now
-    await persistConversationSnapshot(conversation)
+    await conversationPersistence.save(conversation)
     await store.save()
     await broadcast()
     return
   }
-  await startTurn(conversation, prompt, attachments, undefined, false, false, undefined, revision)
+  await startTurn(conversation, prompt, attachments, undefined, false, undefined, revision)
 }
 
 async function updateQueuedMessage(conversationId: string, messageId: string, text: string): Promise<void> {
@@ -2403,7 +2309,7 @@ async function updateQueuedMessage(conversationId: string, messageId: string, te
   if (!prompt && !(message.attachments?.length)) throw new Error('插话内容不能为空。')
   message.text = prompt
   conversation.updatedAt = new Date().toISOString()
-  await persistConversationSnapshot(conversation)
+  await conversationPersistence.save(conversation)
   await store.save()
   await broadcast()
 }
@@ -2411,8 +2317,9 @@ async function updateQueuedMessage(conversationId: string, messageId: string, te
 async function cancelQueuedMessage(conversationId: string, messageId: string): Promise<void> {
   const data = await store.load()
   const conversation = data.conversations.find((item) => item.id === conversationId)
-  const message = conversation?.messages.find((item) => item.id === messageId && item.role === 'user' && item.status === 'queued')
+  const message = conversation?.messages.find((item) => item.id === messageId && item.role === 'user')
   if (!conversation || !message) return
+  if (message.status !== 'queued') throw new Error('消息已开始发送，可停止正在运行的任务。')
   conversation.messages = conversation.messages.filter((item) => item.id !== messageId)
   const referenced = new Set(data.conversations.flatMap((item) => (
     item.messages.flatMap((entry) => entry.attachments?.map((attachment) => attachment.path) || [])
@@ -2423,7 +2330,7 @@ async function cancelQueuedMessage(conversationId: string, messageId: string): P
       if (error.code !== 'ENOENT') throw error
     })
   }
-  await persistConversationSnapshot(conversation)
+  await conversationPersistence.save(conversation)
   await store.save()
   await finishCollaborationTask(message.collaborationTaskId, 'interrupted', undefined, '排队中的协作任务已取消。')
   await broadcast()
@@ -2463,11 +2370,11 @@ async function updateConversationMetadata(ids: string[], input: ConversationMeta
   const uniqueIds = [...new Set(ids)]
   if (uniqueIds.length === 0) throw new Error('请选择至少一个会话。')
   const patch = normalizeMetadataPatch(input)
-  await hydrateConversations()
+  await conversationPersistence.hydrate()
   const data = await store.load()
   const targets = uniqueIds.map((id) => data.conversations.find((conversation) => conversation.id === id))
   if (targets.some((conversation) => !conversation)) throw new Error('部分会话不存在。')
-  if (patch.archivedAt && targets.some((conversation) => conversation && (activeTurns.has(conversation.id) || startingTurns.has(conversation.id)))) {
+  if (patch.archivedAt && targets.some((conversation) => conversation && (isConversationBusy(conversation.id)))) {
     throw new Error('请先停止运行中的任务，再归档会话。')
   }
   const interruptedTaskIds: string[] = []
@@ -2498,7 +2405,7 @@ async function updateConversationMetadata(ids: string[], input: ConversationMeta
   }
   if (patch.title !== undefined || patch.archivedAt) {
     for (const conversation of targets) {
-      if (conversation) await persistConversationSnapshot(conversation)
+      if (conversation) await conversationPersistence.save(conversation)
     }
   }
   for (const taskId of interruptedTaskIds) {
@@ -2511,6 +2418,11 @@ async function updateConversationMetadata(ids: string[], input: ConversationMeta
     ))?.id || null
   }
   await store.save()
+  if (patch.archivedAt === null && patch.title === undefined) {
+    for (const conversation of targets) {
+      if (conversation) indexConversationForSearch(conversation)
+    }
+  }
   await broadcast()
 }
 
@@ -2520,7 +2432,7 @@ async function removeSubagentsForParents(parentIds: ReadonlySet<string>): Promis
   if (removed.length === 0) return
   data.subagents = data.subagents.filter((item) => !removed.includes(item))
   for (const subagent of removed) {
-    hydratedAstraConversations.delete(subagent.id)
+    conversationPersistence.forget(subagent.id)
     if (!subagent.sourcePath || !isAstraConversationPath(subagent.sourcePath)) continue
     await unlink(subagent.sourcePath).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT') throw error
@@ -2531,10 +2443,10 @@ async function removeSubagentsForParents(parentIds: ReadonlySet<string>): Promis
 async function deleteConversations(ids: string[]): Promise<void> {
   const uniqueIds = [...new Set(ids)]
   if (uniqueIds.length === 0) throw new Error('请选择至少一个会话。')
-  if (uniqueIds.some((id) => activeTurns.has(id) || startingTurns.has(id))) {
+  if (uniqueIds.some((id) => isConversationBusy(id))) {
     throw new Error('请先停止运行中的任务，再永久删除会话。')
   }
-  await hydrateConversations()
+  await conversationPersistence.hydrate()
   const data = await store.load()
   const idSet = new Set(uniqueIds)
   const targets = data.conversations.filter((conversation) => idSet.has(conversation.id))
@@ -2545,8 +2457,7 @@ async function deleteConversations(ids: string[]): Promise<void> {
   data.collaborationTasks = data.collaborationTasks.filter((task) => !idSet.has(task.originConversationId) && !idSet.has(task.targetConversationId))
   for (const id of uniqueIds) {
     workspaceMemories().deleteConversation(id)
-    hydratedCodexConversations.delete(id)
-    hydratedAstraConversations.delete(id)
+    conversationPersistence.forget(id)
     clearApprovals(id)
     notificationCenter.markConversationRead(id)
   }
@@ -2582,7 +2493,7 @@ async function deleteConversations(ids: string[]): Promise<void> {
 async function startSideTask(id: string): Promise<Conversation> {
   const revision = authRevision
   const observed = await requireRuntimeAuth(revision)
-  await hydrateConversations()
+  await conversationPersistence.hydrate()
   const data = await store.load()
   const parent = data.conversations.find((conversation) => conversation.id === id && visibleConversation(conversation))
   if (!parent) throw new Error('Conversation not found.')
@@ -2622,7 +2533,7 @@ async function createMessageBranch(
 ): Promise<{ conversation: Conversation; prompt?: string; attachments: FileAttachment[] }> {
   const revision = authRevision
   const observed = await requireRuntimeAuth(revision)
-  await hydrateConversations()
+  await conversationPersistence.hydrate()
   const data = await store.load()
   const parent = data.conversations.find((conversation) => conversation.id === conversationId && visibleConversation(conversation))
   if (!parent) throw new Error('Conversation not found.')
@@ -2658,7 +2569,7 @@ async function createMessageBranch(
   data.conversations.unshift(conversation)
   data.settings.activeWorkspaceId = parent.workspaceId
   data.settings.activeConversationId = id
-  await persistConversationSnapshot(conversation)
+  await conversationPersistence.save(conversation)
   await store.save()
   await broadcast()
   return { conversation, prompt: plan.prompt, attachments: plan.attachments || [] }
@@ -2670,20 +2581,18 @@ async function branchFromMessage(conversationId: string, messageId: string): Pro
 }
 
 async function createManualTaskCheckpoint(conversationId: string, label?: string): Promise<TaskCheckpoint> {
-  await hydrateConversations()
+  await conversationPersistence.hydrate()
   const data = await store.load()
   const conversation = data.conversations.find((item) => item.id === conversationId)
   if (!conversation) throw new Error('当前对话不存在。')
-  if (activeTurns.has(conversationId) || startingTurns.has(conversationId)) throw new Error('请先停止当前任务，再保存检查点。')
+  if (isConversationBusy(conversationId)) throw new Error('请先停止当前任务，再保存检查点。')
   const message = [...conversation.messages].reverse().find((item) => item.role === 'assistant' || item.role === 'user')
   if (!message) throw new Error('空会话没有可保存的检查点。')
-  const tree = await captureWorkspaceTree(workspaceForConversation(conversation).path).catch(() => null)
   const checkpoint = await createTaskCheckpoint(conversation, {
     messageId: message.id,
     kind: 'manual',
     label: label?.trim().slice(0, 80) || `手动检查点 · ${new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`,
     status: 'completed',
-    workspaceTree: tree,
     runtimeId: conversation.runtimeId,
   })
   await persistCheckpointState(conversation)
@@ -2691,7 +2600,7 @@ async function createManualTaskCheckpoint(conversationId: string, label?: string
 }
 
 async function branchFromTaskCheckpoint(conversationId: string, checkpointId: string): Promise<Conversation> {
-  await hydrateConversations()
+  await conversationPersistence.hydrate()
   const data = await store.load()
   const conversation = data.conversations.find((item) => item.id === conversationId)
   const checkpoint = conversation?.checkpoints?.find((item) => item.id === checkpointId)
@@ -2708,57 +2617,39 @@ async function branchFromTaskCheckpoint(conversationId: string, checkpointId: st
 async function resumeTaskCheckpoint(
   conversationId: string,
   checkpointId: string,
-  options: { restoreFiles?: boolean; confirmRestore?: boolean } = {},
+  options: { restoreFiles?: boolean } = {},
 ): Promise<Conversation> {
-  await hydrateConversations()
+  await conversationPersistence.hydrate()
   const data = await store.load()
   const conversation = data.conversations.find((item) => item.id === conversationId)
   const checkpoint = conversation?.checkpoints?.find((item) => item.id === checkpointId)
   if (!conversation || !checkpoint) throw new Error('没有找到这个检查点。')
-  if (activeTurns.has(conversationId) || startingTurns.has(conversationId)) throw new Error('请先停止当前任务，再从检查点继续。')
+  if (isConversationBusy(conversationId)) throw new Error('请先停止当前任务，再从检查点继续。')
+  if (options.restoreFiles) throw new Error('预览版只能从会话检查点继续，无法恢复工作区文件。')
   await checkpointHistory(conversation, checkpoint)
   const canContinueInPlace = !conversation.resumeUnavailable
     && isLatestConversationCheckpoint(conversation, checkpointId)
     && checkpoint.messageCount === conversation.messages.length
-  let lockedWorkspaceId = ''
-  if (options.restoreFiles) {
-    const workspace = workspaceForConversation(conversation)
-    const workspaceBusy = [...activeTurns.values()].some((turn) => turn.workspaceId === workspace.id)
-      || [...startingTurns].some((id) => store.getCurrent().conversations.find((item) => item.id === id)?.workspaceId === workspace.id)
-    if (workspaceBusy) throw new Error('工作区中还有任务正在运行，请完成或停止后再恢复检查点。')
-    workspaceRestoreLocks.set(workspace.id, conversationId)
-    lockedWorkspaceId = workspace.id
-  }
-  try {
-    let target = conversation
-    if (!canContinueInPlace) target = await branchFromTaskCheckpoint(conversationId, checkpointId)
-    if (options.restoreFiles) {
-      await restoreWorkspaceCheckpoint(workspaceForConversation(conversation).path, checkpoint, options.confirmRestore)
-    }
-    checkpoint.resumedAt = new Date().toISOString()
-    checkpoint.updatedAt = checkpoint.resumedAt
-    await persistCheckpointState(conversation)
-    await startTurn(target, checkpointContinuationPrompt(checkpoint), [], undefined, false, true)
-    return target
-  } finally {
-    if (lockedWorkspaceId && workspaceRestoreLocks.get(lockedWorkspaceId) === conversationId) {
-      workspaceRestoreLocks.delete(lockedWorkspaceId)
-    }
-  }
+  const target = canContinueInPlace ? conversation : await branchFromTaskCheckpoint(conversationId, checkpointId)
+  checkpoint.resumedAt = new Date().toISOString()
+  checkpoint.updatedAt = checkpoint.resumedAt
+  await persistCheckpointState(conversation)
+  await startTurn(target, checkpointContinuationPrompt(checkpoint), [])
+  return target
 }
 
 async function resendMessage(conversationId: string, messageId: string, text: string): Promise<void> {
-  await hydrateConversations()
+  await conversationPersistence.hydrate()
   const data = await store.load()
   const conversation = data.conversations.find((item) => item.id === conversationId)
   if (!conversation) throw new Error('Conversation not found.')
-  if (activeTurns.has(conversationId) || startingTurns.has(conversationId)) {
+  if (isConversationBusy(conversationId)) {
     throw new Error('请先停止当前任务，再编辑并重发消息。')
   }
   const plan = planConversationBranch(conversation, messageId, 'resend', text)
   const { prompt, attachments } = applyConversationResend(conversation, plan)
   if (!prompt && attachments.length === 0) throw new Error('Resent message cannot be empty.')
-  await persistConversationSnapshot(conversation)
+  await conversationPersistence.save(conversation)
   await store.save()
   await broadcast()
   await startTurn(conversation, prompt || '', attachments, undefined, true)
@@ -2772,7 +2663,7 @@ async function regenerateMessage(conversationId: string, messageId: string): Pro
 
 async function exportConversation(conversationId: string, format: ConversationExportFormat): Promise<string | null> {
   if (format !== 'markdown' && format !== 'json') throw new Error('Unsupported export format.')
-  await hydrateConversations()
+  await conversationPersistence.hydrate()
   const data = await store.load()
   const conversation = data.conversations.find((item) => item.id === conversationId)
   if (!conversation) throw new Error('Conversation not found.')
@@ -2848,18 +2739,33 @@ async function settleWorkProcess(record: WorkRecord, code: number | null, signal
   const data = await store.load()
   const existing = data.works.find((item) => item.id === record.id)
   if (!existing) return null
-  const failed = code !== 0
+  if (existing.activity !== 'working') return existing
+  const diagnostic = stderr.trim()
   const work: WorkRecord = {
     ...existing,
     activity: 'idle',
-    status: failed ? 'failed' : existing.status === 'running' ? 'blocked' : existing.status,
-    error: failed ? stderr.trim() || `Astra Work 进程退出（${code ?? signal ?? 'unknown'}）。` : undefined,
-    updatedAt: new Date().toISOString(),
+    processNote: code === 0 ? undefined : `本地 Astra Work 进程已退出（${code ?? signal ?? 'unknown'}）。${diagnostic ? `\n${diagnostic}` : ''}`,
   }
   data.works = data.works.map((item) => item.id === record.id ? work : item)
   await store.save()
   await broadcast()
-  if (!failed && record.moiOwner === moiOwner(auth.session)) await refreshWork(record.id)
+  if (code === 0 && record.moiOwner === moiOwner(auth.session)) return await observeWork(work, authRevision)
+  return work
+}
+
+async function observeWork(existing: WorkRecord, revision: number): Promise<WorkRecord> {
+  const data = store.getCurrent()
+  const workspace = data.workspaces.find((item) => item.id === existing.workspaceId)
+  if (!workspace) throw new Error('工作区不存在。')
+  const { session } = await requireRuntimeAuth(revision)
+  const work = await showAstraWork(executable, workspace.path, existing.id, workspace.id, existing, session)
+  await requireRuntimeAuth(revision)
+  const current = data.works.find((item) => item.id === existing.id)
+  if (!current) throw new Error('没有找到这个 Work。')
+  if (current !== existing) return current
+  data.works = data.works.map((item) => item.id === existing.id ? work : item)
+  await store.save()
+  await broadcast()
   return work
 }
 
@@ -2902,20 +2808,11 @@ async function refreshWork(id: string): Promise<WorkRecord> {
   const data = await store.load()
   const existing = data.works.find((item) => item.id === id && item.moiOwner === moiOwner(auth.session))
   if (!existing) throw new Error('没有找到这个 Work。')
-  const workspace = data.workspaces.find((item) => item.id === existing.workspaceId)
-  if (!workspace) throw new Error('工作区不存在。')
   const operationKey = `work:${id}`
   if (workOperations.has(operationKey)) throw new Error('这个 Work 正在更新。')
   workOperations.add(operationKey)
   try {
-    const { session } = await requireRuntimeAuth(revision)
-    const observed = { ...existing, activity: workProcesses.has(id) ? 'working' as const : 'idle' as const }
-    const work = await showAstraWork(executable, workspace.path, id, workspace.id, observed, session)
-    await requireRuntimeAuth(revision)
-    data.works = data.works.map((item) => item.id === id ? work : item)
-    await store.save()
-    await broadcast()
-    return work
+    return await observeWork(existing, revision)
   } finally {
     workOperations.delete(operationKey)
   }
@@ -2948,12 +2845,12 @@ async function continueWork(input: WorkContinueInput, revision: number): Promise
   }
 }
 
-function registerIpc(): void {
+function desktopCommands(): DesktopCommands {
   const browser = () => {
     if (!browserManager) throw new Error('桌面窗口尚未就绪。')
     return browserManager
   }
-  const browserApi: DesktopApi['browser'] = {
+  const browserApi: DesktopCommands['browser'] = {
     open: (url) => browser().open(url),
     close: () => browser().close(),
     navigate: (url) => browser().navigate(url),
@@ -2963,8 +2860,9 @@ function registerIpc(): void {
     stop: () => browser().stop(),
     resize: (bounds) => browser().resize(bounds),
   }
-  const api: DesktopApi = {
-    getSnapshot: snapshot,
+  return {
+    getSnapshot: () => snapshot(),
+    refreshSnapshot: broadcast,
     requestDocumentsAccess,
     openFileAccessSettings: async () => {
       if (process.platform === 'darwin') await openFilesAndFoldersSettings((url) => shell.openExternal(url))
@@ -2991,40 +2889,6 @@ function registerIpc(): void {
       return voiceInputService.requestPermissions()
     },
     openVoicePrivacySettings: (section) => openVoicePrivacySettings(section, (url) => shell.openExternal(url)),
-    checkForUpdates: () => requireUpdateService().check(),
-    downloadUpdate: () => requireUpdateService().download(),
-    installUpdate: async () => {
-      if (runningTaskCount() > 0) throw new Error('请等待当前任务完成后再安装更新。')
-      const service = requireUpdateService()
-      const installation = service.installation()
-      if (!installation) throw new Error('更新尚未下载完成。')
-      const mainDirectory = path.dirname(fileURLToPath(import.meta.url))
-      const helperPath = process.resourcesPath
-        ? path.join(process.resourcesPath, 'app.asar.unpacked', 'out', 'main', 'update-restart.mjs')
-        : path.join(mainDirectory, 'update-restart.mjs')
-      await access(helperPath)
-      const appPath = path.dirname(path.dirname(path.dirname(process.execPath)))
-      const restart = spawn(process.execPath, [
-        helperPath,
-        appPath,
-        String(process.pid),
-        installation.version,
-        installation.file,
-        installation.sha512,
-        ...process.argv.slice(1),
-      ], {
-        detached: true,
-        stdio: 'ignore',
-        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-      })
-      await new Promise<void>((resolve, reject) => {
-        restart.once('spawn', resolve)
-        restart.once('error', reject)
-      })
-      restart.unref()
-      service.markInstalling()
-      app.quit()
-    },
     chooseWorkspace: async () => {
       const result = await dialog.showOpenDialog(window!, {
         title: 'Choose an Astra project',
@@ -3040,11 +2904,20 @@ function registerIpc(): void {
       const data = await store.load()
       const index = data.workspaces.findIndex((item) => item.id === id)
       if (index < 0) throw new Error('工作区不存在。')
-      data.workspaces[index] = applyWorkspaceMetadata(data.workspaces[index], input)
+      const original = data.workspaces[index]
+      const updated = applyWorkspaceMetadata(original, input)
+      data.workspaces[index] = updated
       data.workspaces = orderWorkspaces(data.workspaces)
       await store.save()
+      if (updated.name !== original.name) {
+        try {
+          workspaceMemories().renameWorkspace(id, updated.name)
+        } catch {
+          console.warn('Could not update the workspace name in local conversation search.')
+        }
+      }
       await broadcast()
-      return data.workspaces.find((item) => item.id === id)!
+      return updated
     },
     getWorkspaceInstructions: async (id) => {
       const data = await store.load()
@@ -3134,26 +3007,23 @@ function registerIpc(): void {
       const controller = new AbortController()
       oauthFlows.set(input.name, controller)
       try {
-        const token = await authorizeMcpOAuth(input.oauth, {
-          openExternal: (url) => shell.openExternal(url),
-          signal: controller.signal,
-        })
-        await configureMcpCredentialConfig(activeWorkspace().path, {
-          ...input,
-          credential: { kind: 'auth_token', name: 'auth_token', value: token.accessToken },
-        })
+        const tokenType = await authorizeAndSaveMcpOAuth(input, input.scope === 'project' ? activeWorkspace() : undefined,
+          (id) => store.getCurrent().workspaces.find((workspace) => workspace.id === id), {
+            openExternal: (url) => shell.openExternal(url),
+            signal: controller.signal,
+          })
         await capabilityEventStore().append({
           source: `MCP · ${input.name}`,
           action: 'OAuth 授权',
           status: 'success',
-          detail: `OAuth ${token.tokenType} 授权已完成并保存。`,
+          detail: `OAuth ${tokenType} 授权已完成并保存。`,
         })
         return getCapabilityCenter()
       } catch (error) {
         await capabilityEventStore().append({ source: `MCP · ${input.name}`, action: 'OAuth 授权', status: 'failed', detail: errorText(error) })
         throw error
       } finally {
-        oauthFlows.delete(input.name)
+        if (oauthFlows.get(input.name) === controller) oauthFlows.delete(input.name)
       }
     },
     cancelMcpOAuth: async (name) => {
@@ -3255,10 +3125,6 @@ function registerIpc(): void {
       if (input.themeMode !== undefined && !isThemeMode(input.themeMode)) throw new Error('主题模式无效。')
       if (input.notificationsEnabled !== undefined && typeof input.notificationsEnabled !== 'boolean') throw new Error('通知设置无效。')
       if (input.notificationDoNotDisturb !== undefined && typeof input.notificationDoNotDisturb !== 'boolean') throw new Error('免打扰设置无效。')
-      if (input.updateFeedUrl !== undefined) {
-        if (typeof input.updateFeedUrl !== 'string') throw new Error('更新源地址无效。')
-        input = { ...input, updateFeedUrl: normalizeUpdateFeedUrl(input.updateFeedUrl) }
-      }
       const selectedModel = models.find((model) => model.name === (input.model || data.settings.model))
       if (input.reasoningEffort && !selectedModel?.reasoningEfforts.includes(input.reasoningEffort)) {
         throw new Error('当前模型未声明这个推理强度，已保持模型默认设置。')
@@ -3271,7 +3137,6 @@ function registerIpc(): void {
         applyModelContextChange(conversation, models.find((model) => model.name === input.model))
       }
       await store.save()
-      if (input.updateFeedUrl !== undefined) updateService?.reconfigure()
       await broadcast()
     },
     newConversation: createConversation,
@@ -3391,22 +3256,9 @@ function registerIpc(): void {
     resumeAutomation: async () => requireDesktopDriver().resume(),
     stopAutomation: async () => requireDesktopDriver().stop(),
     refreshAuth: async () => {
-      if (authChange) return auth
-      if (!executable) {
-        try {
-          executable = await findExecutable()
-        } catch (error) {
-          return publishAuth({ state: 'no_cli', summary: errorText(error) })
-        }
-      }
-      const previous = auth
-      await readDesktopAuth()
-      if (!version) version = (await runCli(executable, ['--version'])).stdout.trim().replace(/^astra\s+/i, '')
-      if (previous.state === auth.state && previous.session?.generation === auth.session?.generation) {
-        void refreshModelsForAuth()
-      }
+      const connection = await refreshCliConnection()
       await broadcast()
-      return auth
+      return connection
     },
     loginMoi: (deployment) => {
       if (typeof deployment !== 'string' || !deployment.trim()) throw new Error('请输入 Astra 部署地址。')
@@ -3478,70 +3330,8 @@ function registerIpc(): void {
       const { changes } = conversationChangeSet(conversationId, messageId)
       return { patch: await readWorkspaceChangeSetPatch(changes) }
     },
-    undoConversationChanges: async (conversationId, messageId) => {
-      const { conversation, changes } = conversationChangeSet(conversationId, messageId)
-      const data = store.getCurrent()
-      const workspaceBusy = [...activeTurns.values()].some((turn) => turn.workspaceId === conversation.workspaceId)
-        || [...startingTurns].some((id) => data.conversations.find((item) => item.id === id)?.workspaceId === conversation.workspaceId)
-      if (workspaceBusy) throw new Error('工作区中还有任务正在运行，请完成或停止后再撤销。')
-      await undoWorkspaceChangeSet(workspaceForConversation(conversation).path, changes)
-      changes.undoneAt = new Date().toISOString()
-      await persistConversationSnapshot(conversation)
-      await store.save()
-      await broadcast()
-      return changes
-    },
-    restoreConversationCheckpoint: async (conversationId, messageId) => {
-      const { conversation, changes } = conversationChangeSet(conversationId, messageId)
-      if (changes.undoneAt) throw new Error('此检查点的代码已经恢复，请使用会话分支继续。')
-      const data = store.getCurrent()
-      const workspaceBusy = [...activeTurns.values()].some((turn) => turn.workspaceId === conversation.workspaceId)
-        || [...startingTurns].some((id) => data.conversations.find((item) => item.id === id)?.workspaceId === conversation.workspaceId)
-      if (workspaceBusy) throw new Error('工作区中还有任务正在运行，请完成或停止后再恢复检查点。')
-      planConversationCheckpoint(conversation, messageId)
-      await undoWorkspaceChangeSet(workspaceForConversation(conversation).path, changes)
-      changes.undoneAt = new Date().toISOString()
-      await persistConversationSnapshot(conversation)
-      const { conversation: checkpoint } = await createMessageBranch(conversationId, messageId, 'checkpoint')
-      return checkpoint
-    },
     browser: browserApi,
-    onEvent: (listener) => subscribe('astra:event', listener),
-    onRunningChange: (listener) => subscribe('astra:running', listener),
-    onApproval: (listener) => subscribe('astra:approval', listener),
-    onNotificationNavigate: (listener) => subscribe('astra:notificationNavigate', listener),
-    onSnapshot: (listener) => subscribe('astra:snapshot', listener),
-    onBrowserState: (listener) => subscribe('astra:browserState', listener),
-    onAutomationState: (listener) => subscribe('astra:automationState', listener),
-    onVoiceState: (listener) => subscribe('astra:voiceState', listener),
-    onUpdateState: (listener) => subscribe('astra:updateState', listener),
-    onCodexImportProgress: (listener) => subscribe('astra:codexImportProgress', listener),
   }
-  for (const [key, value] of Object.entries(api)) {
-    if (key.startsWith('on') || key === 'browser') continue
-    ipcMain.handle(`astra:${key}`, async (_event, ...args: unknown[]) => {
-      try {
-        return await (value as (...input: unknown[]) => Promise<unknown>)(...args)
-      } catch (error) {
-        throw new Error(errorText(error), { cause: error })
-      }
-    })
-  }
-  for (const [key, value] of Object.entries(browserApi)) {
-    ipcMain.handle(`astra:browser.${key}`, async (_event, ...args: unknown[]) => {
-      try {
-        return await (value as (...input: unknown[]) => Promise<unknown>)(...args)
-      } catch (error) {
-        throw new Error(errorText(error), { cause: error })
-      }
-    })
-  }
-}
-
-function subscribe<T>(channel: string, listener: (value: T) => void): () => void {
-  const handler = (_event: Electron.IpcMainEvent, value: T) => listener(value)
-  ipcMain.on(channel, handler)
-  return () => ipcMain.removeListener(channel, handler)
 }
 
 async function addWorkspace(workspacePath: string): Promise<Workspace> {
@@ -3554,8 +3344,9 @@ async function addWorkspace(workspacePath: string): Promise<Workspace> {
   await mkdir(resolved, { recursive: true })
   const existing = data.workspaces.find((item) => item.path === resolved)
   if (existing) {
-    existing.name = definition.name
+    if (!existing.nameCustomized) existing.name = definition.name
     existing.available = true
+    await store.save()
     return existing
   }
   const workspace: Workspace = { id: crypto.randomUUID(), path: resolved, name: definition.name, available: true }
@@ -3565,6 +3356,7 @@ async function addWorkspace(workspacePath: string): Promise<Workspace> {
     data.workspaces = policy.workspaces
     data.conversations = policy.conversations
     data.settings = policy.settings
+    if (policy.changed) await rebuildConversationSearch()
   }
   await store.save()
   return workspace
@@ -3598,6 +3390,7 @@ async function createWorkspace(name: string): Promise<Workspace> {
     data.workspaces = policy.workspaces
     data.conversations = policy.conversations
     data.settings = policy.settings
+    if (policy.changed) await rebuildConversationSearch()
   }
   await store.save()
   return workspace
@@ -3623,23 +3416,15 @@ async function setupAutomation(): Promise<void> {
 }
 
 async function setupFeatureServices(): Promise<void> {
-  await store.load()
+  const data = await store.load()
+  if (data.works.some((work) => work.activity === 'working')) {
+    data.works = data.works.map((work) => work.activity === 'working' ? { ...work, activity: 'idle' } : work)
+    await store.save()
+  }
   voiceInputService?.dispose()
   voiceInputService = new VoiceInputService({ packaged: app.isPackaged })
   voiceInputService.subscribe((state) => {
     window?.webContents.send('astra:voiceState', state)
-  })
-  updateService?.dispose()
-  updateService = new UpdateService({
-    packaged: app.isPackaged,
-    currentVersion: app.getVersion(),
-    defaultFeedUrl: buildInfo.updateFeedUrl,
-    runtimeFeedUrl: process.env.ASTRA_DESKTOP_UPDATE_FEED_URL,
-    getFeedUrl: () => store.getCurrent().settings.updateFeedUrl,
-    updater: autoUpdater,
-  })
-  updateService.subscribe((state) => {
-    window?.webContents.send('astra:updateState', state)
   })
   scheduledTaskService = new ScheduledTaskService({
     store,
@@ -3663,11 +3448,6 @@ async function setupFeatureServices(): Promise<void> {
       onError: (error) => console.error('Scheduled task error:', errorText(error)),
     },
   })
-}
-
-function requireUpdateService(): UpdateService {
-  if (!updateService) throw new Error('更新服务尚未就绪。')
-  return updateService
 }
 
 function requireScheduledTaskService(): ScheduledTaskService {
@@ -3725,7 +3505,7 @@ async function createWindow(): Promise<void> {
     return { action: 'deny' }
   })
   window.webContents.on('will-navigate', (event) => event.preventDefault())
-  if (process.env.ELECTRON_RENDERER_URL) {
+  if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) {
     await window.loadURL(process.env.ELECTRON_RENDERER_URL)
   } else {
     await window.loadFile(path.join(__dirname, '../renderer/index.html'))
@@ -3744,36 +3524,26 @@ if (!singleInstanceLock) {
 
   app.whenReady().then(async () => {
     registerAttachmentProtocol()
+    await rebuildConversationSearch()
     await startCollaborationServer().catch(() => undefined)
-    registerIpc()
+    desktopIpc.register(desktopCommands())
     await setupFeatureServices()
     await createWindow()
-    setTimeout(() => { void updateService?.check() }, 1_200)
     notificationCenter.setPreferences((await store.load()).settings)
     notificationCenter.start()
     await ensureImportedResourcesActivated(
       codexImportRoot(),
       path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), '.codex')),
     ).catch(() => undefined)
-    try {
-      executable = await findExecutable()
-    } catch (error) {
-      await publishAuth({ state: 'no_cli', summary: errorText(error) })
-    }
-    if (executable) {
-      await readDesktopAuth()
+    const deployment = process.env.ASTRA_API_URL
+    if (deployment) {
       try {
-        const deployment = process.env.ASTRA_API_URL
-        if (deployment) configuredMoiDeployment = moiDeploymentUrl(deployment)
+        configuredMoiDeployment = moiDeploymentUrl(deployment)
       } catch (error) {
-        await publishAuth({ ...auth, operationError: `ASTRA_API_URL。${errorText(error)}` })
-      }
-      try {
-        version = (await runCli(executable, ['--version'])).stdout.trim().replace(/^astra\s+/i, '')
-      } catch (error) {
-        await publishAuth({ ...auth, operationError: cliError(error).message })
+        await publishAuth({ ...auth, operationError: 'ASTRA_API_URL。' + errorText(error) })
       }
     }
+    await refreshCliConnection()
     await recoverCollaborationTasksAfterRestart()
     await scheduledTaskService?.start()
     await broadcast()
@@ -3803,7 +3573,6 @@ if (!singleInstanceLock) {
     void automationBridge?.stop()
     void scheduledTaskService?.stop()
     voiceInputService?.dispose()
-    updateService?.dispose()
     notificationCenter.destroy()
   })
   app.on('activate', () => {

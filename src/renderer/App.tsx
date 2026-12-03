@@ -86,9 +86,9 @@ import { codexImportItems, codexImportPercent, codexImportRemainingMs, codexSele
 import { ConversationDispatchModal } from './ConversationDispatchModal'
 import { CollaborationCenter } from './CollaborationCenter'
 import { FileAccessControl } from './FileAccessControl'
-import { UpdateSettings } from './UpdateSettings'
 import { BuildFossil, WycccMoment, WycccObservatory } from './WycccSecrets'
 import { isWycccQuery, nextClickTimes, useWycccSecrets } from './wyccc-secrets'
+import { acceptSnapshot, applyMessageDelta } from './streamed-messages'
 import { MemoryCenter } from './MemoryCenter'
 import { NotificationButton, NotificationSettings } from './NotificationCenter'
 import { WorkCenter } from './WorkCenter'
@@ -925,30 +925,28 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   const versionClickTimes = useRef<number[]>([])
   const collaborationNoticesRef = useRef<Set<string> | null>(null)
 
-  const acceptSnapshot = useCallback((next: DesktopSnapshot) => {
-    accountRevisionRef.current = Math.max(accountRevisionRef.current, next.authRevision)
-    setSnapshot((current) => current && current.authRevision > next.authRevision ? current : next)
-  }, [])
-
   const refresh = useCallback(async () => {
     try {
-      const next = await window.astraDesktop.getSnapshot()
-      acceptSnapshot(next)
-      setAutomation(next.automation)
+      await window.astraDesktop.refreshSnapshot()
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     }
-  }, [acceptSnapshot])
+  }, [])
 
   useEffect(() => {
-    const unsubscribe = window.astraDesktop.onSnapshot(acceptSnapshot)
+    const unsubscribe = window.astraDesktop.onSnapshot((next) => {
+      accountRevisionRef.current = Math.max(accountRevisionRef.current, next.authRevision)
+      setSnapshot((current) => acceptSnapshot(current, next))
+    })
+    const unsubscribeEvents = window.astraDesktop.onEvent((event) => {
+      if (event.messageDelta) setSnapshot((current) => applyMessageDelta(current, event))
+    })
     void refresh()
-    return unsubscribe
-  }, [acceptSnapshot, refresh])
-
-  useEffect(() => window.astraDesktop.onUpdateState((update) => {
-    setSnapshot((current) => current ? { ...current, update } : current)
-  }), [])
+    return () => {
+      unsubscribe()
+      unsubscribeEvents()
+    }
+  }, [refresh])
 
   useEffect(() => window.astraDesktop.onCodexImportProgress(setCodexImportProgress), [])
 
@@ -986,6 +984,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
 
   const conversation = snapshot?.conversations.find((item) => item.id === snapshot.settings.activeConversationId) || null
   const codexHistoryOnly = conversation?.source === 'codex' && conversation.resumeUnavailable
+  const conversationReadOnly = codexHistoryOnly || Boolean(conversation?.snapshotReadError)
   const queuedMessages = conversation?.messages.filter((message) => message.role === 'user' && message.status === 'queued') || []
   const running = snapshot?.runningConversationIds.includes(conversation?.id || '') || false
   const approval = snapshot?.approvals.find((item) => item.conversationId === conversation?.id) || null
@@ -1272,17 +1271,14 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
       .finally(() => setCheckpointBusy(false))
   }, [checkpointBusy, conversation, execute, running])
 
-  const resumeCheckpoint = useCallback((checkpoint: TaskCheckpoint, restoreFiles = false) => {
+  const resumeCheckpoint = useCallback((checkpoint: TaskCheckpoint) => {
     if (!conversation || running || checkpointBusy) return
     const conversationId = conversation.id
     setCheckpointBusy(true)
     void execute(async () => {
-      const target = await window.astraDesktop.resumeTaskCheckpoint(conversationId, checkpoint.id, {
-        restoreFiles,
-        confirmRestore: restoreFiles,
-      })
+      const target = await window.astraDesktop.resumeTaskCheckpoint(conversationId, checkpoint.id)
       if (target.id !== conversationId) await window.astraDesktop.selectConversation(target.id)
-    }, restoreFiles ? '已恢复文件并从检查点继续' : '已从检查点继续')
+    }, '已从检查点继续')
       .finally(() => setCheckpointBusy(false))
   }, [checkpointBusy, conversation, execute, running])
 
@@ -1686,7 +1682,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
 
   async function submit() {
     const text = draft.trim()
-    if (codexHistoryOnly || (!text && pendingFiles.length === 0) || sending || checkpointBusy) return
+    if (conversationReadOnly || (!text && pendingFiles.length === 0) || sending || checkpointBusy) return
     const files = pendingFiles
     setDraft('')
     setPendingFiles([])
@@ -1971,7 +1967,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
           <UsageDashboard
             snapshot={snapshot}
             onBack={() => setView('chat')}
-            onRefresh={() => window.astraDesktop.getSnapshot().then(acceptSnapshot)}
+            onRefresh={refresh}
             onSelectConversation={(id) => {
               setView('chat')
               void execute(() => window.astraDesktop.selectConversation(id))
@@ -2067,6 +2063,10 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
           onResume={() => void controlAutomation(() => window.astraDesktop.resumeAutomation())}
           onStop={() => void controlAutomation(() => window.astraDesktop.stopAutomation())}
         />
+        {conversation?.snapshotReadError && (
+          <Alert className="readonly-alert" type="warning" showIcon title="会话记录无法读取"
+            description={conversation.snapshotReadError} action={<Button onClick={() => void refresh()}>重试读取</Button>} />
+        )}
         {codexHistoryOnly && (
           <Alert className="readonly-alert" type="info" showIcon title="Codex 历史可查看，工作目录不可用"
             description="工作目录恢复后，可在数据导入中重新选择该工作区续聊。" />
@@ -2111,8 +2111,6 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
                   checkpointBusy={checkpointBusy || running}
                   onResumeCheckpoint={(checkpoint) => resumeCheckpoint(checkpoint)}
                   onBranchCheckpoint={branchCheckpoint}
-                  onRestoreCheckpoint={(checkpoint) => resumeCheckpoint(checkpoint, true)}
-                  onChanged={() => refresh()}
                   onEditMessage={openMessageEdit}
                   onRegenerateMessage={regenerateMessage}
                   onBranchMessage={branchFromMessage}
@@ -2120,6 +2118,9 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
                 />
                 )
               })}
+              {running && !approval && snapshot.quietConversationIds?.includes(conversation.id) && (
+                <Alert type="info" showIcon title="Astra 暂时没有新输出，任务仍在运行。你可以继续等待，或手动停止任务。" />
+              )}
               {approval && <ApprovalCard approval={approval} busy={approvalBusy} onRespond={(decision) => {
                 setApprovalBusy(true)
                 void execute(async () => {
@@ -2230,8 +2231,8 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
                   void submit()
                 }
               }}
-              disabled={codexHistoryOnly}
-              placeholder={codexHistoryOnly ? '此会话仅可查看' : running ? '输入插话，当前任务完成后自动发送…' : conversation && conversation.source !== 'codex' && conversation.resumeUnavailable ? '发送消息将新建 Astra 会话…' : `给 ${activeWorkspace?.name || 'Astra'} 发送消息，可粘贴图片或拖拽文件…`}
+              disabled={conversationReadOnly}
+              placeholder={conversationReadOnly ? '此会话仅可查看' : running ? '输入插话，当前任务完成后自动发送…' : conversation && conversation.source !== 'codex' && conversation.resumeUnavailable ? '发送消息将新建 Astra 会话…' : `给 ${activeWorkspace?.name || 'Astra'} 发送消息，可粘贴图片或拖拽文件…`}
               autoSize={{ minRows: 2, maxRows: 7 }}
               aria-label="消息输入"
               className="composer-input"
@@ -2311,7 +2312,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
                   </Tooltip>
                 )}
                 <Tooltip title={running ? '发送插话' : '发送消息'}>
-                  <Button type="primary" icon={<ArrowUpOutlined />} loading={sending} disabled={codexHistoryOnly || checkpointBusy || (!draft.trim() && pendingFiles.length === 0)} onClick={() => void submit()} aria-label="发送消息" className={running ? 'composer-send is-interjection' : 'composer-send'} />
+                  <Button type="primary" icon={<ArrowUpOutlined />} loading={sending} disabled={conversationReadOnly || checkpointBusy || (!draft.trim() && pendingFiles.length === 0)} onClick={() => void submit()} aria-label="发送消息" className={running ? 'composer-send is-interjection' : 'composer-send'} />
                 </Tooltip>
               </div>
             </div>
@@ -2693,18 +2694,9 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
           </section>
           <section className="settings-section">
             <h3>应用更新</h3>
-            {snapshot.update && (
-              <UpdateSettings
-                value={snapshot.update}
-                feedUrl={snapshot.settings.updateFeedUrl || ''}
-                onSaveFeedUrl={(updateFeedUrl) => window.astraDesktop.updateSettings({ updateFeedUrl })}
-                onCheck={() => window.astraDesktop.checkForUpdates()}
-                onDownload={() => window.astraDesktop.downloadUpdate()}
-                onInstall={() => window.astraDesktop.installUpdate()}
-              />
-            )}
+            <p className="settings-help">请退出应用，再手动安装发布渠道提供的新版 DMG。</p>
           </section>
-          <section className="settings-section">
+          <section className="settings-section settings-connection">
             <h3>连接</h3>
             <div className="connection-status">
               <span className={`account-dot ${auth.state === 'signed_in' ? 'online' : ''}`} />

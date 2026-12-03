@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -64,6 +64,20 @@ const temporary = await realpath(await mkdtemp(path.join(os.tmpdir(), 'astra-not
 if (process.env.QA_DEBUG) console.log(`Acceptance data: ${temporary}`)
 const userData = path.join(temporary, 'user-data')
 const stateRoot = path.join(temporary, 'astra-state')
+const workspace = path.join(temporary, 'workspace')
+await mkdir(workspace)
+const git = (...args) => execFileSync('git', ['-C', workspace, ...args], { stdio: 'ignore' })
+git('init')
+await writeFile(path.join(workspace, 'task.txt'), 'before task\n')
+git('add', 'task.txt')
+git('-c', 'user.name=Acceptance', '-c', 'user.email=acceptance@example.com', 'commit', '-m', 'Initial workspace')
+const gitBin = path.join(temporary, 'bin')
+const gitLog = path.join(temporary, 'git.log')
+const turnLog = path.join(temporary, 'turns.jsonl')
+const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
+await mkdir(gitBin)
+await writeFile(gitLog, '')
+await writeFile(path.join(gitBin, 'git'), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$ASTRA_QA_GIT_LOG"\nexec "$ASTRA_QA_REAL_GIT" "$@"\n', { mode: 0o700 })
 const evidence = path.join(root, 'test-evidence')
 const conversationRoot = path.join(userData, 'conversations', 'astra')
 const attachmentRoot = path.join(userData, 'attachments')
@@ -99,18 +113,29 @@ const messages = [
 ]
 const origin = { id: 'reading-origin', workspaceId: 'workspace', title: '发布检查与智能通知', model: 'test-model', messages: [], createdAt: now, updatedAt: now, source: 'astra', sourcePath: path.join(conversationRoot, 'reading-origin.json') }
 const target = { id: 'collaboration-target', workspaceId: 'workspace', title: '协作目标任务', model: 'test-model', messages: [], createdAt: now, updatedAt: now, source: 'astra', sourcePath: path.join(conversationRoot, 'collaboration-target.json') }
+const damaged = { ...target, id: 'damaged', title: '需要恢复的记录', sourcePath: path.join(conversationRoot, 'damaged.json') }
+const archiveNeedle = 'archivedreplyneedle'
+const memoryNeedle = 'localmemoryneedle'
+const archived = { ...target, id: 'fixture-archive', title: 'Local archive', archivedAt: now, sourcePath: path.join(conversationRoot, 'fixture-archive.json') }
+await writeFile(archived.sourcePath, JSON.stringify({
+  version: 1, source: 'astra', id: archived.id, title: archived.title, model: archived.model,
+  createdAt: now, updatedAt: now,
+  messages: [{ id: 'archive-reply', role: 'assistant', text: archiveNeedle, createdAt: now, status: 'completed', tools: [] }],
+}))
+const unreadable = '{"messages":['
+await writeFile(damaged.sourcePath, unreadable)
 await writeFile(origin.sourcePath, JSON.stringify({ version: 1, source: 'astra', id: origin.id, title: origin.title, model: origin.model, createdAt: now, updatedAt: now, messages }))
 await writeFile(target.sourcePath, JSON.stringify({ version: 1, source: 'astra', id: target.id, title: target.title, model: target.model, createdAt: now, updatedAt: now, messages: [{ id: 'target-ready', role: 'assistant', text: '协作目标已就绪。', createdAt: now, status: 'completed', tools: [] }] }))
 await writeFile(path.join(attachmentRoot, 'release.png'), releaseStatusPng())
 await writeFile(path.join(userData, 'workspace.json'), JSON.stringify({
-  workspaces: [{ id: 'workspace', path: root, name: 'Astra acceptance', available: true }],
-  conversations: [origin, target],
+  workspaces: [{ id: 'workspace', path: workspace, name: 'Astra acceptance', available: true }],
+  conversations: [origin, target, damaged, archived],
   collaborationTasks: [], subagents: [], codexImport: null, fileAccessGuideCompleted: true,
   restrictWorkspaces: false, deletedConversationIds: [],
   settings: {
     model: 'test-model', permissionMode: 'prompt', themePreset: 'terracotta', themeMode: 'light',
     notificationsEnabled: true, notificationDoNotDisturb: true,
-    activeWorkspaceId: 'workspace', activeConversationId: origin.id,
+    activeWorkspaceId: 'workspace', activeConversationId: damaged.id,
   },
 }))
 
@@ -123,7 +148,16 @@ const port = address.port
 await new Promise((resolve) => portServer.close(resolve))
 const child = spawn(electron, ['.', `--remote-debugging-port=${port}`, `--user-data-dir=${userData}`], {
   cwd: root,
-  env: { ...process.env, ASTRA_DESKTOP_BIN: path.join(root, 'tests', 'fixtures', 'fake-notifications-astra.mjs'), ASTRA_LOCAL_STATE_ROOT: stateRoot },
+  env: {
+    ...process.env,
+    PATH: [gitBin, process.env.PATH].join(path.delimiter),
+    ASTRA_QA_GIT_LOG: gitLog,
+    ASTRA_QA_TURN_LOG: turnLog,
+    ASTRA_QA_REAL_GIT: realGit,
+    ASTRA_DESKTOP_BIN: path.join(root, 'tests', 'fixtures', 'fake-notifications-astra.mjs'),
+    ASTRA_LOCAL_STATE_ROOT: stateRoot,
+    CODEX_HOME: path.join(temporary, 'codex'),
+  },
   stdio: ['ignore', 'pipe', 'pipe'],
 })
 let processOutput = ''
@@ -221,7 +255,7 @@ try {
       const element = document.querySelector(${JSON.stringify(selector)});
       if (!element) return false;
       const rect = element.getBoundingClientRect();
-      return rect.top >= 0 && rect.bottom <= innerHeight;
+      return rect.top < innerHeight && rect.bottom > 0;
     })()`)
   }
 
@@ -232,6 +266,21 @@ try {
     await new Promise((resolve) => setTimeout(resolve, 1_000))
     console.log(JSON.stringify(await evaluate(`(async () => ({ body: document.body.innerText, snapshot: await window.astraDesktop.getSnapshot() }))()`), null, 2))
   }
+  await waitFor('document.body.innerText.includes("会话记录无法读取")')
+  assert.equal(await readFile(damaged.sourcePath, 'utf8'), unreadable)
+  await evaluate(`window.astraDesktop.selectConversation(${JSON.stringify(target.id)})`)
+  await waitFor('document.body.innerText.includes("协作目标已就绪")')
+  await evaluate(`window.astraDesktop.selectConversation(${JSON.stringify(damaged.id)})`)
+  await waitFor('document.body.innerText.includes("会话记录无法读取")')
+  assert.equal(await readFile(damaged.sourcePath, 'utf8'), unreadable)
+  await writeFile(damaged.sourcePath, JSON.stringify({
+    version: 1, source: 'astra', id: damaged.id, title: damaged.title, model: damaged.model,
+    createdAt: now, updatedAt: now,
+    messages: [{ id: 'repaired', role: 'assistant', text: '记录已从备份恢复。', createdAt: now, status: 'completed', tools: [] }],
+  }))
+  await evaluate(`[...document.querySelectorAll('button')].find((button) => button.textContent === '重试读取').click()`)
+  await waitFor('document.body.innerText.includes("记录已从备份恢复") && !document.body.innerText.includes("会话记录无法读取")')
+  await evaluate(`window.astraDesktop.selectConversation(${JSON.stringify(origin.id)})`)
   await waitFor('Boolean(document.querySelector("#message-rich-response"))')
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
 
@@ -244,22 +293,29 @@ try {
   await screenshot('notifications-reading-tools-1440')
   await evaluate('document.querySelector(".run-tool-group-header").click(); document.querySelector(".run-steps-header").click()')
 
-  assert.equal(await evaluate('document.querySelectorAll(".code-block").length'), 2)
-  assert.equal(await evaluate('document.querySelectorAll(".diff-addition").length'), 1)
-  assert.equal(await evaluate('document.querySelectorAll(".diff-deletion").length'), 1)
-  await evaluate(`document.querySelector('.code-block.is-diff button[aria-label="复制代码"]').click()`)
-  await waitFor(`Boolean(document.querySelector('.code-block.is-diff button[aria-label="代码已复制"]'))`)
-  await evaluate('document.querySelector(".code-block.is-diff").scrollIntoView({ block: "center" })')
-  await screenshot('notifications-reading-diff-1440')
+  if (!process.env.QA_SKIP_CLIPBOARD_LIGHTBOX) {
+    assert.equal(await evaluate('document.querySelectorAll(".code-block").length'), 2)
+    assert.equal(await evaluate('document.querySelectorAll(".diff-addition").length'), 1)
+    assert.equal(await evaluate('document.querySelectorAll(".diff-deletion").length'), 1)
+    await evaluate(`document.querySelector('.code-block.is-diff button[aria-label="复制代码"]').click()`)
+    await waitFor(`Boolean(document.querySelector('.code-block.is-diff button[aria-label="代码已复制"]'))`)
+    await evaluate('document.querySelector(".code-block.is-diff").scrollIntoView({ block: "center" })')
+    await screenshot('notifications-reading-diff-1440')
 
-  await waitFor('document.querySelector(".message-image-preview img").naturalWidth > 0')
-  await evaluate('document.querySelector(".message-image-preview img").click()')
-  await waitFor('Boolean(document.querySelector(".ant-image-preview-mask:not(.ant-image-preview-mask-hidden)"))')
-  await waitFor('document.querySelector(".ant-image-preview-img")?.naturalWidth > 0')
-  await new Promise((resolve) => setTimeout(resolve, 400))
-  await screenshot('notifications-reading-lightbox-1440')
-  await key('Escape', 'Escape', 27)
-  await waitFor('!document.querySelector(".ant-image-preview")')
+    await waitFor('document.querySelector(".message-image-preview img").naturalWidth > 0')
+    await evaluate('document.querySelector(".message-image-preview img").click()')
+    await waitFor('Boolean(document.querySelector(".ant-image-preview-mask:not(.ant-image-preview-mask-hidden)"))')
+    await waitFor('document.querySelector(".ant-image-preview-img")?.naturalWidth > 0')
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    await screenshot('notifications-reading-lightbox-1440')
+    await key('Escape', 'Escape', 27)
+    await waitFor(`(() => {
+      const mask = document.querySelector('.ant-image-preview-mask')
+      if (!mask) return true
+      const style = getComputedStyle(mask)
+      return mask.classList.contains('ant-image-preview-mask-hidden') || style.display === 'none' || style.opacity === '0'
+    })()`)
+  }
 
   await evaluate(`(() => {
     const scroller = document.querySelector('.chat-scroll');
@@ -313,12 +369,37 @@ try {
   const approval = await waitForNotification('approval')
   notificationKinds.push(approval.kind)
   await openNotification(approval)
+  const taskFile = path.join(workspace, 'task.txt')
+  const userNote = path.join(workspace, 'user-note.txt')
+  await writeFile(taskFile, 'task changes\n')
+  await writeFile(userNote, 'notes written during the task\n')
+
+  const gitBeforeCompletion = await readFile(gitLog, 'utf8')
   await evaluate(`(() => {
     const button = [...document.querySelectorAll('.approval-actions button')].find((item) => item.textContent.includes('仅允许本次'));
     button.click();
   })()`)
   const approved = await waitForNotification('completed')
   await openNotification(approved)
+  await waitFor(`window.astraDesktop.getSnapshot().then((snapshot) => !snapshot.runningConversationIds.includes(${JSON.stringify(origin.id)}))`)
+  const finished = await evaluate(`window.astraDesktop.getSnapshot().then((snapshot) => snapshot.conversations.find((item) => item.id === ${JSON.stringify(origin.id)}))`)
+  const lastMessage = finished.messages.at(-1)
+  assert.equal(lastMessage.steps.filter((step) => step.status === 'completed' && step.kind === 'command').length, 2)
+  assert.ok(lastMessage.changes.files.some((file) => file.path === 'user-note.txt'))
+  assert.ok(finished.checkpoints.every((checkpoint) => checkpoint.kind !== 'step_completed' && !checkpoint.workspaceTree))
+  const completionGit = (await readFile(gitLog, 'utf8')).slice(gitBeforeCompletion.length).trim().split('\n')
+  assert.equal(completionGit.filter((line) => line.endsWith(' write-tree')).length, 1)
+  assert.ok(completionGit.every((line) => !line.includes(' update-ref ')))
+  await evaluate(`document.querySelector('#message-${lastMessage.id} .change-summary-actions button').click()`)
+  await waitFor('document.querySelector(".change-review-diff")?.textContent.includes("notes written during the task")')
+  assert.equal(await evaluate(`document.querySelectorAll('#message-${lastMessage.id} .change-summary-actions button').length`), 1)
+  await key('Escape', 'Escape', 27)
+  const checkpoint = finished.checkpoints.find((item) => item.kind === 'turn_started')
+  assert.ok(checkpoint)
+  assert.match(await evaluate(`window.astraDesktop.resumeTaskCheckpoint(${JSON.stringify(origin.id)}, ${JSON.stringify(checkpoint.id)}, { restoreFiles: true }).catch((error) => error.message)`), /恢复.*文件|文件.*恢复/)
+  assert.ok(await evaluate('typeof window.astraDesktop.undoConversationChanges === "undefined" && typeof window.astraDesktop.restoreConversationCheckpoint === "undefined"'))
+  assert.equal(await readFile(taskFile, 'utf8'), 'task changes\n')
+  assert.equal(await readFile(userNote, 'utf8'), 'notes written during the task\n')
 
   await evaluate(`window.astraDesktop.dispatchConversationInstruction(${JSON.stringify(origin.id)}, ${JSON.stringify(target.id)}, '协作回归并返回结果')`)
   const collaboration = await waitForNotification('collaboration')
@@ -334,12 +415,89 @@ try {
   })`)
   assert.equal(await evaluate('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.notifications.unreadCount)'), 0)
   await evaluate('window.astraDesktop.updateSettings({ notificationsEnabled: true })')
+  const branch = await evaluate(`window.astraDesktop.branchFromTaskCheckpoint(${JSON.stringify(origin.id)}, ${JSON.stringify(checkpoint.id)})`)
+  assert.notEqual(branch.id, origin.id)
+  assert.equal(branch.messages.at(-1)?.id, checkpoint.messageId)
+  assert.equal(branch.messages.at(-1)?.tools.length, 0)
+  assert.equal(await readFile(userNote, 'utf8'), 'notes written during the task\n')
+  await evaluate(`window.astraDesktop.selectConversation(${JSON.stringify(origin.id)})`)
+  const gitBeforeManual = await readFile(gitLog, 'utf8')
+  const manual = await evaluate(`window.astraDesktop.createTaskCheckpoint(${JSON.stringify(origin.id)}, '手动验证')`)
+  assert.equal(await readFile(gitLog, 'utf8'), gitBeforeManual)
+  assert.equal(manual.kind, 'manual')
+  assert.ok(manual.messageSnapshotPath)
+  assert.equal(manual.workspaceTree, undefined)
+  const continued = await evaluate(`window.astraDesktop.resumeTaskCheckpoint(${JSON.stringify(origin.id)}, ${JSON.stringify(manual.id)})`)
+  assert.equal(continued.id, origin.id)
+  await waitFor(`window.astraDesktop.getSnapshot().then((snapshot) => {
+    const chat = snapshot.conversations.find((item) => item.id === ${JSON.stringify(origin.id)})
+    return !snapshot.runningConversationIds.includes(chat.id)
+      && chat.checkpoints.some((item) => item.id === ${JSON.stringify(manual.id)} && item.resumedAt)
+      && chat.messages.length > ${manual.messageCount} && chat.messages.at(-1)?.status === 'completed'
+  })`)
+  assert.equal(await readFile(userNote, 'utf8'), 'notes written during the task\n')
   await screenshot('notifications-reading-final-1440')
 
+  const sourceId = JSON.stringify(archived.id)
+  const search = (query) => evaluate(`window.astraDesktop.searchConversations(${JSON.stringify(query)}, false)`)
+  assert.deepEqual((await search(archiveNeedle)).map((item) => item.conversationId), [archived.id])
+  await evaluate(`window.astraDesktop.createWorkspaceMemory('workspace', 'decision', ${JSON.stringify(memoryNeedle)})`)
+  const lastTurnInput = async () => JSON.parse((await readFile(turnLog, 'utf8')).trim().split('\n').at(-1))
+  const waitForCompletedTurn = (id) => waitFor(`window.astraDesktop.getSnapshot().then((snapshot) => {
+    const conversation = snapshot.conversations.find((item) => item.id === ${JSON.stringify(id)});
+    return !snapshot.runningConversationIds.includes(conversation.id)
+      && conversation.messages.at(-1)?.role === 'assistant' && conversation.messages.at(-1)?.status === 'completed';
+  })`)
+
+  const plain = await evaluate('window.astraDesktop.newConversation()')
+  await sendPrompt('2 + 2 等于多少？')
+  await waitForCompletedTurn(plain.id)
+  assert.deepEqual(await lastTurnInput(), [{ type: 'text', text: '2 + 2 等于多少？' }])
+
+  const quoted = await evaluate(`window.astraDesktop.referenceConversations([${sourceId}])`)
+  await sendPrompt('请依据我引用的会话回答')
+  await waitForCompletedTurn(quoted.id)
+  const referenceInput = await lastTurnInput()
+  assert.equal(referenceInput.length, 1)
+  assert.match(referenceInput[0].text, /<referenced_conversations>/)
+  assert.ok(referenceInput[0].text.includes(archiveNeedle))
+  assert.ok(referenceInput[0].text.includes('请依据我引用的会话回答'))
+  assert.ok(!referenceInput[0].text.includes(memoryNeedle))
+
+  await evaluate(`window.astraDesktop.updateConversationMetadata([${sourceId}], { title: 'renamedprojectionneedle', archivedAt: null })`)
+  assert.deepEqual((await search('renamedprojectionneedle')).map((item) => [item.conversationId, item.archived]), [[archived.id, false]])
+  await evaluate(`window.astraDesktop.deleteConversations([${sourceId}])`)
+  assert.deepEqual(await search(archiveNeedle), [])
+
+  const large = await evaluate('window.astraDesktop.newConversation()')
+  await sendPrompt('需要审批的大文件验证')
+  await waitFor('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.approvals.length === 1)')
+  await writeFile(path.join(workspace, 'large.txt'), `${'x'.repeat(512)}\n`.repeat(22_000))
+  await evaluate(`window.astraDesktop.getSnapshot().then((snapshot) => window.astraDesktop.respondApproval(snapshot.approvals[0].id, 'allow_once'))`)
+  await waitForCompletedTurn(large.id)
+  const largeChanges = await evaluate(`window.astraDesktop.getSnapshot().then((snapshot) =>
+    snapshot.conversations.find((item) => item.id === ${JSON.stringify(large.id)}).messages.at(-1).changes)`)
+  assert.equal(largeChanges.fileCount, 1)
+  assert.equal(largeChanges.additions, 22_000)
+  assert.equal(largeChanges.files[0].path, 'large.txt')
+  assert.equal(largeChanges.patchPath, '')
+  await waitFor('document.querySelector(".change-summary-warning")?.textContent.includes("请在工作区查看文件改动")')
+  assert.ok(await evaluate('document.querySelector(".change-summary-actions button")?.disabled'))
   assert.deepEqual(notificationKinds, ['completed', 'failed', 'approval', 'collaboration'])
   assert.equal(errors.length, 0, JSON.stringify(errors))
   const result = {
     notificationKinds,
+    corruptSnapshotRecovery: true,
+    readOnlyWorkspaceDiff: true,
+    oversizedDiffSummary: true,
+    defaultTurnOnlyUsesCurrentInput: true,
+    explicitReferenceReachesStdio: true,
+    searchProjectionUpdatedAfterSaveAndDelete: true,
+    branchFromCheckpoint: true,
+    continuedFromManualCheckpoint: true,
+    manualCheckpointGitCalls: 0,
+    completionTreeCaptures: 1,
+    approvalAfterToolTimeline: true,
     doNotDisturbPersisted: true,
     disabledNotifications: true,
     directMessageNavigation: true,

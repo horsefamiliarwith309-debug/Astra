@@ -10,7 +10,7 @@ const expectedGeneration = args[0] === '--expected-auth-generation' ? args.splic
 const moiStatePath = process.env.ASTRA_FAKE_MOI_STATE
 const readMoi = () => moiStatePath ? JSON.parse(readFileSync(moiStatePath, 'utf8')) : { version: 1, state: 'not_configured' }
 if (args.includes('--version')) {
-  console.log('astra 0.0.0-test')
+  console.log('astra 0.2.15-test')
   process.exit(0)
 }
 if (args.join(' ') === 'auth status --json') {
@@ -145,6 +145,7 @@ if (args[0] === 'login') {
 
 let turnSequence = 0
 const approvalsByTurn = new Map()
+const streamingPrefixes = new Map()
 const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
 function send(frame) {
   process.stdout.write(`${JSON.stringify(frame)}\n`)
@@ -166,6 +167,21 @@ function recordTurn(params) {
 }
 function completeTurn(turnId, status = 'completed', responseText = '') {
   const text = responseText || (status === 'completed' ? '已完成测试任务。' : '定时任务审批被拒绝。')
+  const prefix = streamingPrefixes.get(turnId) || ''
+  streamingPrefixes.delete(turnId)
+  const remaining = text.startsWith(prefix) ? text.slice(prefix.length) : text
+  if (status === 'completed' && process.env.ASTRA_FAKE_STREAM_CHUNKS === '1') {
+    const characters = Array.from(remaining)
+    const chunks = Array.from({ length: Math.ceil(characters.length / 3) }, (_, index) => characters.slice(index * 3, index * 3 + 3).join(''))
+    for (const [index, chunk] of chunks.entries()) {
+      setTimeout(() => send({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { delta: chunk } }), index * 160)
+    }
+    setTimeout(() => {
+      send({ jsonrpc: '2.0', method: 'item/completed', params: { item: { type: 'agentMessage', text } } })
+      send({ jsonrpc: '2.0', method: 'turn/completed', params: { status, turn: { id: turnId } } })
+    }, chunks.length * 160)
+    return
+  }
   send({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { delta: text } })
   send({ jsonrpc: '2.0', method: 'item/completed', params: { item: { type: 'agentMessage', text } } })
   send({ jsonrpc: '2.0', method: 'turn/completed', params: { status, turn: { id: turnId } } })
@@ -199,9 +215,13 @@ input.on('line', (line) => {
         timeout: 10_000,
       })
     }
-    if (process.env.ASTRA_FAKE_APPROVAL === '1') {
+    if (process.env.ASTRA_FAKE_APPROVAL === '1' && !prompt.includes('[no-approval]')) {
       const approvalId = `fake-approval-${turnSequence}`
       approvalsByTurn.set(approvalId, turnId)
+      if (process.env.ASTRA_FAKE_STREAM_CHUNKS === '1') {
+        streamingPrefixes.set(turnId, '已完成')
+        setTimeout(() => send({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { delta: '已完成' } }), 20)
+      }
       setTimeout(() => send({ jsonrpc: '2.0', method: 'approval/requested', params: { approval: {
         id: approvalId,
         threadId: frame.params?.threadId,
@@ -211,7 +231,7 @@ input.on('line', (line) => {
         detail: '定时任务请求执行只读检查命令。',
         reason: '需要确认工具调用。',
         args: { command: 'pnpm test' },
-      } } }), 25)
+      } } }), process.env.ASTRA_FAKE_STREAM_CHUNKS === '1' ? 180 : 25)
       return
     }
     const delay = prompt.includes('[hold]') ? 60_000 : Number(process.env.ASTRA_FAKE_TURN_DELAY_MS || 40)

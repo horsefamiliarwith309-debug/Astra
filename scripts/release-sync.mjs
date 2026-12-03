@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import electronBuilder from 'electron-builder'
 import {
+  assertAppArchitecture,
   assertReleasableStatus,
   createReleaseManifest,
   installedProcessPattern,
@@ -165,21 +166,21 @@ try {
 
   await run('pnpm', ['build'])
   await run('pnpm', ['exec', 'electron', '--version'])
-  console.log(`使用本机 Electron 构建 ${allArchs ? 'Intel 与 Apple Silicon' : process.arch} DMG 与更新 ZIP…`)
+  console.log(`使用本机 Electron 构建 ${allArchs ? 'Intel 与 Apple Silicon' : process.arch} DMG…`)
   const packageJson = JSON.parse(await readFile(path.join(repoRoot, 'package.json'), 'utf8'))
   const targets = allArchs
-    ? Platform.MAC.createTarget(['dmg', 'zip'], Arch.x64, Arch.arm64)
-    : Platform.MAC.createTarget(['dmg', 'zip'], Arch[process.arch])
+    ? Platform.MAC.createTarget(['dmg'], Arch.x64, Arch.arm64)
+    : Platform.MAC.createTarget(['dmg'], Arch[process.arch])
   const artifactPaths = await build({
     targets,
     projectDir: repoRoot,
     config: {
       ...packageJson.build,
       directories: { ...packageJson.build.directories, output: releaseDir },
-      electronDist: path.join(repoRoot, 'node_modules', 'electron', 'dist'),
+      ...(allArchs ? {} : { electronDist: path.join(repoRoot, 'node_modules', 'electron', 'dist') }),
     },
   })
-  const releaseArtifacts = artifactPaths.filter((artifact) => artifact.endsWith('.dmg') || artifact.endsWith('.zip') || artifact.endsWith('latest-mac.yml'))
+  const releaseArtifacts = artifactPaths.filter((artifact) => artifact.endsWith('.dmg'))
   const appOutDir = process.arch === 'arm64' ? 'mac-arm64' : 'mac'
   const appEntries = allArchs
     ? [
@@ -187,6 +188,7 @@ try {
       { arch: 'x64', appPath: path.join(releaseDir, 'mac', 'Astra Desktop.app') },
     ]
     : [{ arch: process.arch, appPath: path.join(releaseDir, appOutDir, 'Astra Desktop.app') }]
+  await Promise.all(appEntries.map(({ appPath, arch }) => assertAppArchitecture(appPath, arch)))
   const { manifest } = await createReleaseManifest({
     repoRoot,
     releaseDir,
@@ -195,11 +197,9 @@ try {
     commit,
   })
   console.log(`发布清单：${manifestPath}`)
-  await run(process.execPath, [path.join(repoRoot, 'scripts', 'build-update-feed.mjs')])
 
   if (!noInstall) {
     await installAndVerify(manifest)
-    await run(process.execPath, [path.join(repoRoot, 'scripts', 'build-update-feed.mjs')])
   }
   await verifyReleaseManifest(manifestPath)
   console.log(JSON.stringify({ verified: true, version: manifest.version, commit: manifest.commit.short, installed: !noInstall, manifestPath }, null, 2))

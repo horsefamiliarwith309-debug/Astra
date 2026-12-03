@@ -1,5 +1,5 @@
 import { app } from 'electron'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { link, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { ChatMessage, Conversation } from '@shared/types'
 
@@ -13,6 +13,12 @@ interface AstraConversationSnapshot {
   updatedAt: string
   messages: ChatMessage[]
 }
+
+const pendingWrites = new Map<string, Promise<void>>()
+
+type SnapshotRead = { kind: 'found'; snapshot: AstraConversationSnapshot } | { kind: 'missing' | 'unreadable' }
+
+export const conversationRecoveryHint = '此会话的本地记录无法读取，原文件已保留。请检查文件权限或从备份恢复，再重试读取。'
 
 export function astraConversationRoot(): string {
   return path.join(app.getPath('userData'), 'conversations', 'astra')
@@ -28,7 +34,7 @@ export function isAstraConversationPath(filePath: string): boolean {
   return Boolean(relative) && !relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative)
 }
 
-export async function saveAstraConversationSnapshot(conversation: Conversation): Promise<string> {
+export async function saveAstraConversationSnapshot(conversation: Conversation, onlyIfMissing = false): Promise<string> {
   const file = astraConversationPath(conversation.id)
   const snapshot: AstraConversationSnapshot = {
     version: 1,
@@ -40,19 +46,59 @@ export async function saveAstraConversationSnapshot(conversation: Conversation):
     updatedAt: conversation.updatedAt,
     messages: conversation.messages,
   }
-  await mkdir(path.dirname(file), { recursive: true })
-  const temporary = `${file}.${crypto.randomUUID()}.tmp`
-  await writeFile(temporary, `${JSON.stringify(snapshot, null, 2)}\n`, 'utf8')
-  await rename(temporary, file)
-  return file
+  const serialized = `${JSON.stringify(snapshot, null, 2)}\n`
+  const write = (pendingWrites.get(file) || Promise.resolve())
+    .then(() => writeSnapshot(file, snapshot.id, serialized, onlyIfMissing))
+  const tail = write.catch(() => undefined)
+  pendingWrites.set(file, tail)
+  try {
+    await write
+    return file
+  } finally {
+    if (pendingWrites.get(file) === tail) pendingWrites.delete(file)
+  }
 }
 
-export async function readAstraConversationSnapshot(filePath: string): Promise<AstraConversationSnapshot | null> {
-  if (!isAstraConversationPath(filePath)) return null
-  try {
-    const snapshot = JSON.parse(await readFile(filePath, 'utf8')) as AstraConversationSnapshot
-    return snapshot.version === 1 && snapshot.source === 'astra' && Array.isArray(snapshot.messages) ? snapshot : null
-  } catch {
-    return null
+async function writeSnapshot(file: string, id: string, serialized: string, onlyIfMissing: boolean): Promise<void> {
+  const existing = await readAstraConversationSnapshot(file)
+  if (existing.kind === 'unreadable' || (existing.kind === 'found' && existing.snapshot.id !== id)) {
+    throw new Error(conversationRecoveryHint)
   }
+  if (onlyIfMissing && existing.kind === 'found') return
+  await mkdir(path.dirname(file), { recursive: true })
+  const temporary = `${file}.${crypto.randomUUID()}.tmp`
+  try {
+    await writeFile(temporary, serialized, 'utf8')
+    if (onlyIfMissing || existing.kind === 'missing') {
+      await link(temporary, file).catch((error: NodeJS.ErrnoException) => {
+        if (!onlyIfMissing || error.code !== 'EEXIST') throw error
+      })
+    } else {
+      await rename(temporary, file)
+    }
+  } finally {
+    await unlink(temporary).catch(() => undefined)
+  }
+}
+
+export async function readAstraConversationSnapshot(filePath: string): Promise<SnapshotRead> {
+  if (!isAstraConversationPath(filePath)) return { kind: 'unreadable' }
+  let text: string
+  try {
+    text = await readFile(filePath, 'utf8')
+  } catch (error) {
+    return { kind: (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable' }
+  }
+  try {
+    const snapshot = JSON.parse(text) as AstraConversationSnapshot | null
+    if (snapshot?.version === 1 && snapshot.source === 'astra' && typeof snapshot.id === 'string'
+      && typeof snapshot.title === 'string' && typeof snapshot.model === 'string'
+      && typeof snapshot.createdAt === 'string' && typeof snapshot.updatedAt === 'string'
+      && Array.isArray(snapshot.messages) && snapshot.messages.every((message) => (
+        message && typeof message.id === 'string' && typeof message.text === 'string' && Array.isArray(message.tools)
+      ))) return { kind: 'found', snapshot }
+  } catch {
+    return { kind: 'unreadable' }
+  }
+  return { kind: 'unreadable' }
 }

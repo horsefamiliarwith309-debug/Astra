@@ -5,7 +5,7 @@ import type { CodexImportSummary, CollaborationTask, Conversation, DesktopSnapsh
 import { VISIBLE_PERMISSION_MODES } from '@shared/types'
 import { DEFAULT_APPEARANCE, normalizeAppearance } from '@shared/appearance'
 import { DEFAULT_NOTIFICATION_PREFERENCES, normalizeNotificationPreferences } from '@shared/notifications'
-import { applyWorkspacePolicy, workspaceDefinition } from './workspace-policy'
+import { applyWorkspacePolicy, workspaceName } from './workspace-policy'
 
 interface Store {
   workspaces: Workspace[]
@@ -24,12 +24,12 @@ interface Store {
 
 async function defaultWorkspace(): Promise<Workspace> {
   const home = app.getPath('home')
-  const definition = workspaceDefinition(home)
+  const name = workspaceName(home)
   try {
     await access(home)
-    return { id: crypto.randomUUID(), path: home, name: definition.name, available: true }
+    return { id: crypto.randomUUID(), path: home, name, available: true }
   } catch {
-    return { id: crypto.randomUUID(), path: home, name: definition.name, available: false }
+    return { id: crypto.randomUUID(), path: home, name, available: false }
   }
 }
 
@@ -38,7 +38,7 @@ async function archiveWorkspaces(workspaces: Workspace[], conversations: Convers
   const serialized = `${JSON.stringify({
     archivedAt: new Date().toISOString(),
     workspaces,
-    conversations: conversations.map((conversation) => ({ ...conversation, messages: [] })),
+    conversations: conversations.map((conversation) => ({ ...conversation, messages: [], snapshotReadError: undefined })),
   }, null, 2)}\n`
   let file = path.join(app.getPath('userData'), 'workspace-archive.json')
   await mkdir(path.dirname(file), { recursive: true })
@@ -58,20 +58,37 @@ export class DesktopStore {
 
   async load(): Promise<Store> {
     if (this.data) return this.data
-    try {
-      const stored = JSON.parse(await readFile(this.file, 'utf8')) as Omit<Store, 'restrictWorkspaces' | 'deletedConversationIds' | 'subagents' | 'collaborationTasks' | 'fileAccessGuideCompleted' | 'works' | 'scheduledTasks' | 'scheduledRuns'> & { restrictWorkspaces?: boolean; deletedConversationIds?: string[]; subagents?: Conversation[]; collaborationTasks?: CollaborationTask[]; fileAccessGuideCompleted?: boolean; works?: WorkRecord[]; scheduledTasks?: ScheduledTask[]; scheduledRuns?: ScheduledTaskRun[] }
+    const serialized = await readFile(this.file, 'utf8').catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null
+      throw new Error(`无法读取工作区索引 ${this.file}。请检查磁盘和文件权限后重试。`, { cause: error })
+    })
+    if (serialized !== null) {
+      let stored: Partial<Store>
+      try {
+        stored = JSON.parse(serialized)
+      } catch (error) {
+        throw new Error(`工作区索引 ${this.file} 已损坏。原文件已保留，请从备份恢复后重试。`, { cause: error })
+      }
+      if (!stored || !Array.isArray(stored.workspaces) || !Array.isArray(stored.conversations)
+        || !stored.settings || typeof stored.settings !== 'object' || Array.isArray(stored.settings)) {
+        throw new Error(`工作区索引 ${this.file} 格式无效。原文件已保留，请从备份恢复后重试。`)
+      }
       this.data = {
         ...stored,
+        workspaces: stored.workspaces,
+        conversations: stored.conversations,
+        settings: stored.settings,
+        codexImport: stored.codexImport ?? null,
         subagents: Array.isArray(stored.subagents) ? stored.subagents : [],
         collaborationTasks: Array.isArray(stored.collaborationTasks) ? stored.collaborationTasks : [],
         works: Array.isArray(stored.works) ? stored.works : [],
         scheduledTasks: Array.isArray(stored.scheduledTasks) ? stored.scheduledTasks : [],
         scheduledRuns: Array.isArray(stored.scheduledRuns) ? stored.scheduledRuns : [],
         fileAccessGuideCompleted: stored.fileAccessGuideCompleted !== false,
-        restrictWorkspaces: stored.restrictWorkspaces !== false || Boolean(stored.codexImport),
+        restrictWorkspaces: stored.restrictWorkspaces === true,
         deletedConversationIds: Array.isArray(stored.deletedConversationIds) ? stored.deletedConversationIds : [],
       }
-    } catch {
+    } else {
       const workspace = await defaultWorkspace()
       this.data = {
         workspaces: [workspace],
@@ -162,16 +179,17 @@ export class DesktopStore {
     const data = await this.load()
     const persisted = {
       ...data,
-      conversations: data.conversations.map((conversation) => ({ ...conversation, messages: [] })),
-      subagents: data.subagents.map((conversation) => ({ ...conversation, messages: [] })),
+      conversations: data.conversations.map((conversation) => ({ ...conversation, messages: [], snapshotReadError: undefined })),
+      subagents: data.subagents.map((conversation) => ({ ...conversation, messages: [], snapshotReadError: undefined })),
     }
     const serialized = `${JSON.stringify(persisted, null, 2)}\n`
-    this.writeQueue = this.writeQueue.then(async () => {
+    const write = this.writeQueue.then(async () => {
       await mkdir(path.dirname(this.file), { recursive: true })
       const temporary = `${this.file}.tmp`
       await writeFile(temporary, serialized, 'utf8')
       await rename(temporary, this.file)
     })
-    await this.writeQueue
+    this.writeQueue = write.catch(() => undefined)
+    await write
   }
 }

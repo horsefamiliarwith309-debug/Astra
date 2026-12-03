@@ -283,32 +283,17 @@ export interface WorkspaceChangeSet {
   messageId: string
   workspaceId: string
   createdAt: string
-  baselineTree: string
-  baselineIndexTree: string
-  baselineWorkspaceIndexTree: string
-  afterTree: string
-  afterIndexTree: string
-  afterWorkspaceIndexTree: string
   files: WorkspaceFileChange[]
   fileCount: number
   additions: number
   deletions: number
   patchPath: string
   unavailableReason?: string
-  undoUnavailableReason?: string
   undoneAt?: string
 }
 
 export type TaskCheckpointKind = 'turn_started' | 'step_completed' | 'turn_completed' | 'turn_failed' | 'turn_interrupted' | 'manual'
 export type TaskCheckpointStatus = 'running' | 'completed' | 'failed' | 'interrupted'
-
-export type TaskCheckpointWorkspaceTree = {
-  repoRoot: string
-  workspaceRelative: string
-  worktreeTree: string
-  indexTree: string | null
-  workspaceIndexTree: string | null
-}
 
 export interface TaskCheckpoint {
   id: string
@@ -324,7 +309,6 @@ export interface TaskCheckpoint {
   runtimeId?: string
   messageSnapshotPath?: string
   messageSnapshot?: ChatMessage
-  workspaceTree?: TaskCheckpointWorkspaceTree
   fileCount?: number
   additions?: number
   deletions?: number
@@ -335,7 +319,6 @@ export interface TaskCheckpoint {
 
 export type TaskCheckpointResumeOptions = {
   restoreFiles?: boolean
-  confirmRestore?: boolean
 }
 
 export type WorkStatus = 'running' | 'waiting' | 'paused' | 'ready_for_review' | 'completed' | 'failed' | 'blocked' | 'unknown'
@@ -366,6 +349,7 @@ export interface WorkRecord {
   doneWhen: string[]
   status: WorkStatus
   activity?: WorkActivity
+  processNote?: string
   deliveryStatus?: string
   summary?: string
   branch?: string
@@ -561,10 +545,10 @@ export interface Conversation {
   runtimeId?: string
   context?: ConversationContextState
   contextSeeded?: boolean
-  workspaceContextSeeded?: boolean
   references?: ConversationReference[]
   referencesSeeded?: boolean
   resumeUnavailable?: boolean
+  snapshotReadError?: string
   pinnedGlobal?: boolean
   pinnedWorkspace?: boolean
   groupName?: string
@@ -844,6 +828,16 @@ export interface AstraEvent {
   conversationId: string
   method: string
   params: Record<string, unknown>
+  messageDelta?: MessageStreamDelta & { revision: number }
+}
+
+export interface MessageStreamDelta {
+  messageId: string
+  updatedAt: string
+  offset: number
+  text: string
+  stepId?: string
+  steps?: RunStep[]
 }
 
 export type DocumentsAccessStatus = 'unknown' | 'granted' | 'denied' | 'unavailable'
@@ -852,28 +846,6 @@ export interface FileAccessSnapshot {
   supported: boolean
   documents: DocumentsAccessStatus
   showGuide: boolean
-}
-
-export type UpdatePhase = 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'installing' | 'up-to-date' | 'unconfigured' | 'unsupported' | 'error'
-
-export interface UpdateProgressSnapshot {
-  percent: number
-  bytesPerSecond: number
-  transferred: number
-  total: number
-}
-
-export interface UpdateSnapshot {
-  phase: UpdatePhase
-  currentVersion: string
-  availableVersion?: string
-  releaseNotes?: string
-  progress?: UpdateProgressSnapshot
-  checkedAt?: string
-  error?: string
-  feedConfigured: boolean
-  canDownload: boolean
-  canInstall: boolean
 }
 
 export interface DesktopSnapshot {
@@ -897,8 +869,9 @@ export interface DesktopSnapshot {
   scheduledTasks?: ScheduledTask[]
   scheduledRuns?: ScheduledTaskRun[]
   voice?: VoiceInputState
-  update?: UpdateSnapshot
   runningConversationIds: string[]
+  quietConversationIds?: string[]
+  revision?: number
   approvals: Approval[]
   notifications: DesktopNotificationSnapshot
   automation: AutomationState
@@ -914,13 +887,13 @@ export interface DesktopSnapshot {
     activeConversationId: string | null
     notificationsEnabled?: boolean
     notificationDoNotDisturb?: boolean
-    updateFeedUrl?: string
     moiDeployment?: string
   }
 }
 
 export type DesktopApi = {
   getSnapshot(): Promise<DesktopSnapshot>
+  refreshSnapshot(): Promise<void>
   requestDocumentsAccess(): Promise<FileAccessSnapshot>
   openFileAccessSettings(): Promise<void>
   dismissFileAccessGuide(): Promise<FileAccessSnapshot>
@@ -931,10 +904,6 @@ export type DesktopApi = {
   checkVoicePermissions(): Promise<VoicePermissionSnapshot>
   requestVoicePermissions(): Promise<VoicePermissionSnapshot>
   openVoicePrivacySettings(section: 'microphone' | 'speech' | 'dictation'): Promise<void>
-  checkForUpdates(): Promise<UpdateSnapshot>
-  downloadUpdate(): Promise<UpdateSnapshot>
-  installUpdate(): Promise<void>
-  onUpdateState(listener: (state: UpdateSnapshot) => void): () => void
   chooseWorkspace(): Promise<Workspace | null>
   addWorkspace(path: string): Promise<Workspace>
   createWorkspace(name: string): Promise<Workspace>
@@ -1014,8 +983,6 @@ export type DesktopApi = {
   writeClipboard(text: string): Promise<void>
   exportConversation(id: string, format: 'markdown' | 'json'): Promise<string | null>
   reviewConversationChanges(conversationId: string, messageId: string): Promise<{ patch: string }>
-  undoConversationChanges(conversationId: string, messageId: string): Promise<WorkspaceChangeSet>
-  restoreConversationCheckpoint(conversationId: string, messageId: string): Promise<Conversation>
   interrupt(): Promise<void>
   respondApproval(id: string, decision: 'allow_once' | 'always' | 'deny'): Promise<void>
   getAutomationState(): Promise<AutomationState>

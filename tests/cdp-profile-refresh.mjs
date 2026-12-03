@@ -58,6 +58,7 @@ const child = spawn(electron, ['.', `--remote-debugging-port=${port}`, `--user-d
     ASTRA_DESKTOP_BIN: path.join(root, 'tests', 'fixtures', 'fake-astra.mjs'),
     ASTRA_LOCAL_STATE_ROOT: stateRoot,
     MOI_AUTH_DIR: path.join(temporary, 'moi-credentials'),
+    CODEX_HOME: path.join(temporary, 'codex'),
     ASTRA_FAKE_PROFILE_STATE: profileState,
     ASTRA_FAKE_PROFILE_LOG: profileLog,
   },

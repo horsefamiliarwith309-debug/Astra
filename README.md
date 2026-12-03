@@ -2,7 +2,7 @@
 
 Astra Desktop 是一个运行在 macOS 上的本地 Agent 工作台。它通过 Astra CLI 执行模型任务，把多工作区会话、文件修改、子智能体、浏览器与桌面自动化、资源导入和版本发布集中在一个 Electron 应用中。
 
-当前版本：`0.1.2`，仍在快速迭代。源码仓库为私有仓库，暂未选择开源许可证。
+当前版本：`0.1.7`，仍在快速迭代。仓库访问权限与许可证以对应仓库页面为准。
 
 ## 下载与安装
 
@@ -10,9 +10,9 @@ Astra Desktop 是一个运行在 macOS 上的本地 Agent 工作台。它通过 
 
 1. 在发布页的 **Assets** 中选择对应的 macOS DMG。M 系列芯片选择 **Apple Silicon（arm64）**，Intel 芯片选择 **Intel（x86_64）**。
 2. 打开 DMG，将 **Astra Desktop** 拖到「应用程序」，再从「应用程序」打开。
-3. 使用对话功能前，请安装 Astra CLI，并配置可用的模型账号或供应商。应用会尝试自动发现 Astra CLI。[运行要求](#运行要求)
+3. 安装 Astra CLI 0.2.15 或更新版本。打开桌面应用，点击「登录 MOI」，填写 Astra 部署地址并在浏览器完成授权。也可以在终端运行 `astra login`，再到桌面「设置 → 连接」刷新状态。桌面显示连接成功后，选择工作区并新建对话。[运行要求](#运行要求)
 
-0.1.2 的安装包使用临时签名，未通过 Apple 公证。首次打开时，macOS 可能拦截。确认安装包来自上方发布页后，可按 [Apple 的说明](https://support.apple.com/zh-cn/102445)在「系统设置 → 隐私与安全性」中允许打开。
+预览安装包使用临时签名，未通过 Apple 公证。首次打开时，macOS 可能拦截。确认安装包来自上方发布页后，可按 [Apple 的说明](https://support.apple.com/zh-cn/102445)在「系统设置 → 隐私与安全性」中允许打开。
 
 ## 核心能力
 
@@ -21,18 +21,15 @@ Astra Desktop 是一个运行在 macOS 上的本地 Agent 工作台。它通过 
 - 多工作区、多会话、消息排队、编辑重发、重新生成和会话分支。
 - 支持中文/英文本地语音转文字，录音结束后把可编辑文本插入当前输入栏。
 - 定时任务支持每日、每周和间隔执行，保存独立工作区、模型、权限与运行历史。
-- 子智能体活动展示、协作任务、工作区记忆和上下文压缩。
+- 子智能体活动展示、协作任务、工作区记忆和上下文压缩。新任务默认发送当前输入，工作区简报和记忆在本地展示。需要其他会话的上下文时，可以主动添加引用。
 - 实时展示命令、文件读取、工具调用和任务状态。
 - 支持 Astra CLI 提供的模型与推理强度，不把模型供应商写死在界面中。
 
-### 文件修改与检查点
+### 工作区变化与会话检查点
 
-- 在任务开始时捕获 Git 工作区基线。
-- 任务结束后展示文件变更、增删行数、Diff 和统计。
-- 撤销任务修改前检查后续变更，避免覆盖新的用户内容。
-- 在任务开始、工具步骤完成、任务完成、失败、中断和手动操作时创建检查点。
-- 最新检查点可在原会话继续；历史检查点可创建分支，也可确认后恢复文件并继续。
-- 检查点冻结消息快照并通过命名空间 Git ref 保留工作区与索引状态，支持崩溃恢复、80 条保留上限和跨对话恢复锁。
+- 任务结束后可以查看这段时间内的工作区变化和只读 Diff。变化可能包含用户、编辑器或其他会话的改动。Diff 超过 10 MB 时仍会显示文件列表和行数，可在工作区查看具体改动。
+- 任务起止和手动保存时记录会话检查点。检查点保存消息快照，Git 工作区和普通文件夹都可以用它在当前文件状态下继续聊天，或从历史检查点创建新会话。
+- 会话快照损坏或读取失败时，应用保留原文件。检查文件权限或从备份恢复后，可在受影响的会话中重试读取。
 
 ### 会话协作
 
@@ -45,8 +42,8 @@ Astra Desktop 是一个运行在 macOS 上的本地 Agent 工作台。它通过 
 
 - 通过 `astra work` 启动跨会话持久目标，记录完成标准、Task Graph、交付分支、验收进度和产物。
 - 工作中心支持按工作区筛选、同步状态、查看时间线，并向运行中的目标补充说明继续执行。
-- Work 记录独立持久化；应用重启后会将失联的运行标记为阻塞，避免误显示为仍在执行。
-- 旧版状态文件缺少 `restrictWorkspaces` 时按非受限模式迁移，不再误归档原有工作区与会话；显式开启的限制仍然生效。
+- Work 状态和失败原因来自 Astra CLI。桌面单独显示本地进程是否在运行。
+- 旧版索引缺少 `restrictWorkspaces` 时默认非受限。只有显式开启才应用工作区限制。
 
 ### 定时任务
 
@@ -61,7 +58,7 @@ Astra Desktop 是一个运行在 macOS 上的本地 Agent 工作台。它通过 
 - 已覆盖多工作区会话、子智能体、会话协作、消息排队与中断、MCP/OAuth、Skills 与插件诊断、内置浏览器、macOS 自动化、Codex 只读导入、检查点/继续/分支和本地发布。
 - Astra Desktop 当前通过 Astra CLI 的本地 stdio App Server 执行任务，不直接兼容 Codex App Server 协议。
 - 尚未对齐 Codex 的远程控制、Cloud Tasks、原生 fork/worktree、顶层 Agents 管理、独立 `review` 命令和 `migrate-rollouts`。
-- Codex Hooks 与 Apps 目前仅做兼容性诊断，尚未提供运行时执行；在线更新也未接入。
+- Codex Hooks 与 Apps 目前仅做兼容性诊断，尚未提供运行时执行；预览版通过 DMG 手动更新，不再提供在线更新器。
 
 ### 自动化与资源兼容
 
@@ -82,18 +79,20 @@ Astra Desktop 是一个运行在 macOS 上的本地 Agent 工作台。它通过 
 ### 桌面体验与发布
 
 - 陶土、森林、薄荷、海洋四套主题，支持浅色、深色和跟随系统。
-- 本地发布清单记录提交、构建时间、DMG、更新 ZIP 与 `app.asar` 的 SHA-256。
+- 本地发布清单记录提交、构建时间、DMG 与 `app.asar` 的 SHA-256。
 - 一键构建、备份、安装、运行版本核验和失败回滚。
 - 设置页直接显示应用版本和构建提交，便于识别旧安装包。
 
 ## 运行要求
 
 - macOS。当前真实安装与验收环境为 Apple Silicon（arm64）。
-- Node.js 26 和 pnpm 11。
+- 从源码构建需要 Node.js 26、pnpm 11 和 Xcode 命令行工具。
 - Git。
-- 可执行的 Astra CLI，以及可用的模型账号或供应商配置。
+- 可执行的 Astra CLI 0.2.15 或更新版本，以及可用的模型账号或供应商配置。
 
-应用会尝试自动发现 Astra CLI，也可以显式指定：
+使用 MOI 托管版时，使用部署提供的 Astra / MOI 安装程序，用 `astra --version` 检查版本。桌面会调用 `astra login` 并在授权完成后加载模型。也可在终端运行 `astra login`，再到「设置 → 连接」刷新状态。已有安装可用 `astra update check` 检查更新。安装方式见 [MOI CLI 文档](https://github.com/matrixorigin/moi-cli#requirements-and-installation)。
+
+应用会自动搜索 CLI，也支持显式指定路径。找不到 CLI 或版本过低时，「设置 → 连接」会显示安装或配置提示：
 
 ```sh
 export ASTRA_DESKTOP_BIN=/absolute/path/to/astra
@@ -115,6 +114,8 @@ pnpm dev
 ```
 
 Electron 使用 `electron-vite` 构建，React 渲染进程通过 preload 暴露受控 IPC API；主进程负责 Astra CLI、文件、Git、MCP、自动化和本地数据。
+
+CLI 的 stdio 回执决定会话绑定和任务结果。桌面只保存本地对话视图、工作区和文件交互状态。主进程的通信、会话持久化和 IPC 分别位于 `src/main/turn-execution.ts`、`src/main/conversation-persistence.ts` 和 `src/main/desktop-ipc.ts`。
 
 ## 检查与测试
 
@@ -157,7 +158,7 @@ cd /path/to/astra-desktop-worktrees/feat/my-feature
 ### 一键本地发布
 
 ```sh
-pnpm release:sync
+ASTRA_DESKTOP_PREVIEW_SIGNING=1 pnpm release:sync
 ```
 
 默认流程包括：
@@ -165,15 +166,15 @@ pnpm release:sync
 1. 要求 Git 工作区干净并记录发布提交。
 2. 执行类型检查和全部测试。
 3. 构建应用并只打包当前 Mac 架构的 DMG。
-4. 生成当前架构 DMG、更新 ZIP 和 `release/release-manifest.json`。
+4. 生成当前架构 DMG 和 `release/release-manifest.json`。
 5. 正常退出旧应用，备份后安装到 `/Applications/Astra Desktop.app`。
-6. 校验 DMG、更新 ZIP、安装文件、签名、运行提交和设置页。
+6. 校验 DMG、安装文件、签名、运行提交和设置页。
 7. 失败时恢复旧版本；成功后正常重新打开应用。
 
 只打包、不替换正式应用：
 
 ```sh
-pnpm release:sync -- --no-install
+ASTRA_DESKTOP_PREVIEW_SIGNING=1 pnpm release:sync -- --no-install
 ```
 
 独立校验已有发布：
@@ -182,27 +183,11 @@ pnpm release:sync -- --no-install
 pnpm release:verify
 ```
 
-标准 `pnpm dist` 会构建 Intel 与 Apple Silicon DMG，生成发布清单和 `release/update-feed/`。展开应用的清理、验收证据和发布检查清单见 [docs/RELEASE.md](docs/RELEASE.md)。
+标准 `pnpm dist` 会构建 Intel 与 Apple Silicon DMG，并生成发布清单。展开应用的清理、验收证据和发布检查清单见 [docs/RELEASE.md](docs/RELEASE.md)。
 
-### 给其他用户提供更新
+### 分发新版
 
-1. 在发布机上运行 `pnpm dist`。
-2. 将 `release/update-feed/` 的**全部内容**上传到一个固定、可公开读取的 HTTPS 静态站点或对象存储目录。不同版本应使用不同的地址，例如按版本建立目录，避免旧版安装包覆盖后无法回退。
-3. 将目录地址写入构建环境变量后重新打包，或让用户在“工作台设置 → 应用更新 → 更新源”中保存地址：
-   ```sh
-   ASTRA_DESKTOP_UPDATE_FEED_URL=https://updates.example.com/astra/0.1.1 pnpm dist
-   ```
-4. 用户启动应用时会自动检查；只有点击“下载更新”后才下载，下载完成后由用户确认“安装并重启”。
-
-更新源地址优先级为：用户设置、运行时环境变量、打包时环境变量。除本机验收外只接受 HTTPS，地址不能携带账号、查询参数或片段。仓库和发布清单都不保存凭据。
-
-本地验收可使用回环地址，不会向外部服务发布内容：
-
-```sh
-python3 -m http.server 18765 --bind 127.0.0.1 --directory release/update-feed
-```
-
-随后在设置页填写 `http://127.0.0.1:18765`。
+通过发布渠道提供对应架构的 DMG 和 SHA-256 清单。使用者退出应用后，打开新版 DMG 手动安装。
 
 ## 配置与数据安全
 

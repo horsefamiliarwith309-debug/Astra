@@ -53,7 +53,7 @@ export function sideTaskContinuationPrompt(parent: Conversation, prompt: string)
 }
 
 export function canRestartUnrestorableThread(error: string): boolean {
-  return /no restorable canonical state|could not be restored|resume authentication failed|session.*not found|cannot be resumed.*does not exist/i.test(error)
+  return /no restorable canonical state|\bsession not found\b|cannot be resumed: the server reports it does not exist/i.test(error)
 }
 
 export function findEmptyConversation(
@@ -69,6 +69,7 @@ export function findEmptyConversation(
     && !conversation.archivedAt
     && conversation.messages.length === 0
     && !conversation.resumeUnavailable
+    && !conversation.snapshotReadError
     && !busyIds.has(conversation.id)
     && conversation.id === activeConversationId
   )) || conversations.find((conversation) => (
@@ -78,6 +79,7 @@ export function findEmptyConversation(
     && !conversation.archivedAt
     && conversation.messages.length === 0
     && !conversation.resumeUnavailable
+    && !conversation.snapshotReadError
     && !busyIds.has(conversation.id)
   ))
 }
@@ -95,6 +97,7 @@ export function normalizeEmptyConversations(
   }
   const normalized = conversations.filter((conversation) => (
     conversation.messages.length > 0
+    || Boolean(conversation.snapshotReadError)
     || Boolean(conversation.scheduledRunId)
     || busyIds.has(conversation.id)
     || keepEmptyIds.has(conversation.id)

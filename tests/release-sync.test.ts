@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import {
+  assertAppArchitecture,
   assertReleasableStatus,
   assertRuntimeBuild,
   createReleaseManifest,
@@ -18,23 +18,22 @@ describe('release manifest and installation verification', () => {
   let releaseDir = ''
   let appPath = ''
   let artifactPath = ''
-  let updateZipPath = ''
 
   beforeEach(async () => {
     root = await mkdtemp(path.join(os.tmpdir(), 'astra-release-sync-'))
     releaseDir = path.join(root, 'release')
     appPath = path.join(releaseDir, `mac-${process.arch}`, 'Astra Desktop.app')
     artifactPath = path.join(releaseDir, 'Astra Desktop-0.1.0-arm64.dmg')
-    updateZipPath = path.join(releaseDir, 'Astra Desktop-0.1.0-arm64-mac.zip')
     await mkdir(path.dirname(artifactPath), { recursive: true })
     await mkdir(path.join(appPath, 'Contents', 'Resources'), { recursive: true })
+    await mkdir(path.join(appPath, 'Contents', 'MacOS'), { recursive: true })
     await writeFile(path.join(root, 'package.json'), JSON.stringify({
       version: '0.1.0',
       build: { productName: 'Astra Desktop' },
     }))
     await writeFile(artifactPath, 'signed dmg fixture')
-    await writeFile(updateZipPath, 'signed update zip fixture')
     await writeFile(path.join(appPath, 'Contents', 'Resources', 'app.asar'), 'application fixture')
+    await copyFile(process.execPath, path.join(appPath, 'Contents', 'MacOS', 'Astra Desktop'))
   })
 
   afterEach(async () => {
@@ -45,7 +44,7 @@ describe('release manifest and installation verification', () => {
     return createReleaseManifest({
       repoRoot: root,
       releaseDir,
-      artifactPaths: [artifactPath, updateZipPath],
+      artifactPaths: [artifactPath],
       appEntries: [{ arch: process.arch, appPath }],
       commit: '1234567890abcdef',
       builtAt: '2026-11-28T06:00:00.000Z',
@@ -62,12 +61,13 @@ describe('release manifest and installation verification', () => {
     await expect(verifyReleaseManifest(manifestPath)).resolves.toMatchObject({ version: '0.1.0' })
     const persisted = JSON.parse(await readFile(manifestPath, 'utf8'))
     expect(persisted.productName).toBe('Astra Desktop')
-    expect(persisted.artifacts.map((artifact) => artifact.file)).toContain('latest-mac.yml')
-    const updateMetadata = await readFile(path.join(releaseDir, 'latest-mac.yml'), 'utf8')
-    const sha512 = createHash('sha512').update('signed update zip fixture').digest('base64')
-    expect(updateMetadata).toContain('version: 0.1.0')
-    expect(updateMetadata).toContain('url: "Astra Desktop-0.1.0-arm64-mac.zip"')
-    expect(updateMetadata).toContain(`sha512: "${sha512}"`)
+    expect(persisted.artifacts.map((artifact) => artifact.file)).not.toContain('latest-mac.yml')
+  })
+
+  it('rejects an app whose executable architecture does not match its release entry', async () => {
+    const otherArch = process.arch === 'arm64' ? 'x64' : 'arm64'
+    await expect(assertAppArchitecture(appPath, process.arch)).resolves.toBeUndefined()
+    await expect(assertAppArchitecture(appPath, otherArch)).rejects.toThrow('发布架构不匹配')
   })
 
   it('rejects a DMG that changed after the manifest was created', async () => {

@@ -1,10 +1,11 @@
 #!/usr/bin/env node
+import { appendFileSync, existsSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import readline from 'node:readline'
 
 const args = process.argv.slice(2)
 if (args.includes('--version')) {
-  console.log('astra 0.0.0-notifications-test')
+  console.log('astra 0.2.15-notifications-test')
   process.exit(0)
 }
 if (args[0] === 'auth' && args[1] === 'status') {
@@ -31,17 +32,35 @@ function complete(turnId, text) {
 input.on('line', (line) => {
   if (!line.trim()) return
   const frame = JSON.parse(line)
+  const gate = process.env.ASTRA_QA_BIND_GATE
+  if (frame.method === 'thread/resume' && gate && existsSync(gate)) {
+    const token = String(process.pid)
+    appendFileSync(`${gate}.log`, `${token}\n`)
+    const timer = setInterval(() => {
+      if (!existsSync(`${gate}.${token}`)) return
+      clearInterval(timer)
+      send({ jsonrpc: '2.0', id: frame.id, result: {} })
+    }, 20)
+    return
+  }
   if (frame.method === 'thread/start') {
     send({ jsonrpc: '2.0', id: frame.id, result: { thread: { id: `fake-thread-${randomUUID()}` } } })
     return
   }
   if (frame.method === 'turn/start') {
+    if (process.env.ASTRA_QA_TURN_LOG) appendFileSync(process.env.ASTRA_QA_TURN_LOG, `${JSON.stringify(frame.params.input)}\n`)
     turnSequence += 1
     const turnId = `fake-turn-${turnSequence}`
     const prompt = promptText(frame.params || {})
     send({ jsonrpc: '2.0', id: frame.id, result: { turn: { id: turnId } } })
     setTimeout(() => {
       if (prompt.includes('审批')) {
+        for (const [id, command] of [['prepare', 'pwd'], ['inspect', 'git status --short']]) {
+          const item = { id, type: 'dynamicToolCall', name: 'shell', arguments: { description: command } }
+          send({ jsonrpc: '2.0', method: 'item/started', params: { item } })
+          send({ jsonrpc: '2.0', method: 'item/completed', params: { item } })
+        }
+
         const approval = {
           id: `approval-${turnId}`,
           threadId: frame.params.threadId,
