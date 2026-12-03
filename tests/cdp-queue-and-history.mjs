@@ -134,7 +134,7 @@ try {
   }, 'conversation finishing')
   const loggedTurns = async () => (await readFile(turnLog, 'utf8')).trim().split('\n').map((line) => JSON.parse(line)[0].text)
 
-  await waitFor(async () => (await evaluate('window.astraDesktop?.getSnapshot().then((value) => value.auth.signedIn)')), 'connected CLI fixture')
+  await waitFor(async () => (await evaluate('window.astraDesktop?.getSnapshot().then((value) => value.astraVersion && value.auth.state === "not_configured")')), 'ready CLI fixture')
   await sendSelectedMessage(evaluate, '需要审批以保持第一轮运行')
   const approval = await waitFor(async () => (await snapshot()).approvals[0], 'first turn approval')
   await call('sendMessage', '草稿甲，准备取消', [], { workspaceId: 'workspace', conversationId: fixtureChat.id }, 'queue')

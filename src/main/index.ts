@@ -1,14 +1,15 @@
 import { app, BrowserWindow, clipboard, dialog, powerMonitor, protocol, shell } from 'electron'
-import type { ChildProcessWithoutNullStreams } from 'node:child_process'
-import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
+import electronUpdater from 'electron-updater'
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { access, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { UpdateService } from './update-service'
 import { AstraProcess, turnParams } from './astra-process'
-import { AstraLoginFlow } from './auth-login'
 import { AppCloseGuard } from './app-close-guard'
 import { describeTurnError, isIntentionalInterruption, withActiveRunRetry } from './turn-recovery'
 import { countRunningTasks, pauseRunningTurns } from './turn-shutdown'
-import { findExecutable, readAuth, readModels, readSupportedVersion, refreshCredentials, runCli, startThreadWithAuthRecovery } from './cli'
+import { cliError, findExecutable, loginMoi, logoutMoi, moiCliArgs, moiDeploymentUrl, readAuth, readModels, readSupportedVersion, refreshCredentials, requireMoiCliSupport, runCli, startThreadWithAuthRecovery } from './cli'
 import { DesktopStore } from './store'
 import { DesktopIpc, type DesktopCommands } from './desktop-ipc'
 import { ConversationPersistence } from './conversation-persistence'
@@ -92,6 +93,7 @@ import type {
   FileAttachmentInput,
   FileAccessSnapshot,
   ModelInfo,
+  MoiSession,
   NotificationTarget,
   ScheduledTask,
   ScheduledTaskRun,
@@ -122,6 +124,8 @@ let collaborationServiceStatus: CollaborationServiceStatus = {
   detail: '协作服务正在启动。',
   updatedAt: new Date().toISOString(),
 }
+const updateReadyPath = process.env.ASTRA_DESKTOP_UPDATE_READY_PATH
+delete process.env.ASTRA_DESKTOP_UPDATE_READY_PATH
 const singleInstanceLock = app.requestSingleInstanceLock()
 let window: BrowserWindow | null = null
 const desktopIpc = new DesktopIpc(() => window)
@@ -129,6 +133,8 @@ let conversationBrowsers: ConversationBrowsers | null = null
 let desktopDriver: DesktopAutomationDriver | null = null
 let automationService: AutomationService | null = null
 let automationBridge: AutomationBridge | null = null
+let updateService: UpdateService | null = null
+let updateCheckTimer: NodeJS.Timeout | undefined
 let voiceInputService: VoiceInputService | null = null
 let scheduledTaskService: ScheduledTaskService | null = null
 const scheduledRunWaiters = new Map<string, () => void>()
@@ -136,15 +142,15 @@ const scheduledAdmissions = new Map<string, Promise<void>>()
 const scheduledCancellations = new Map<string, Promise<ScheduledTaskRun>>()
 let executable = ''
 let version = ''
-let auth: AuthInfo = { signedIn: false, summary: '正在检查 Astra CLI…', loginState: 'idle' }
-const loginFlow = new AstraLoginFlow({
-  readStatus: readAuth,
-  onChange: async (next) => {
-    if (next.signedIn) await replaceCliModels(await readModels(executable).catch(() => []))
-    auth = next
-    await broadcast()
-  },
-})
+let auth: AuthInfo = { state: 'checking' }
+let authRevision = 0
+let pendingNativeThreads = 0
+let authRead: Promise<AuthInfo> | undefined
+let authReadError: unknown
+let configuredMoiDeployment: string | undefined
+let authChange: Promise<AuthInfo> | undefined
+let quittingAfterAuth = false
+let modelError: string | undefined
 let models: ModelInfo[] = []
 let documentsAccessStatus: DocumentsAccessStatus = 'unknown'
 interface ActiveTurn {
@@ -269,7 +275,7 @@ function workspaceForConversation(conversation: Conversation): Workspace {
 function activeConversation(): Conversation | null {
   const data = store.getCurrent()
   const id = data.settings.activeConversationId
-  return data.conversations.find((item) => item.id === id) || null
+  return data.conversations.find((item) => item.id === id && visibleConversation(item)) || null
 }
 
 function selectedConversationTarget(): ConversationTarget {
@@ -282,7 +288,7 @@ function resolveConversationTarget(target: ConversationTarget): Conversation | n
     throw new Error('工作区已不存在。')
   }
   if (target.conversationId === null) return null
-  const conversation = data.conversations.find((item) => item.id === target.conversationId && item.workspaceId === target.workspaceId)
+  const conversation = data.conversations.find((item) => item.id === target.conversationId && item.workspaceId === target.workspaceId && visibleConversation(item))
   if (!conversation) throw new Error('会话已不存在。')
   return conversation
 }
@@ -303,28 +309,40 @@ async function snapshot(publish = false): Promise<DesktopSnapshot> {
     }
     await store.save()
   }
+  const conversations = data.conversations.filter(visibleConversation)
+  const visibleIds = new Set(conversations.map((conversation) => conversation.id))
+  const scheduledTasks = data.scheduledTasks.filter((task) => task.moiOwner === moiOwner(auth.session))
+  const activeConversationId = data.settings.activeConversationId && visibleIds.has(data.settings.activeConversationId)
+    ? data.settings.activeConversationId
+    : null
   return desktopIpc.versionSnapshot({
-    auth,
-    collaborationTasks: data.collaborationTasks,
+    auth: { ...auth, signedIn: auth.state === 'signed_in' },
+    authRevision,
+    moiDeployment: auth.session?.astraUrl ?? data.settings.moiDeployment ?? configuredMoiDeployment,
+    modelError,
+    collaborationTasks: data.collaborationTasks.filter((task) => visibleIds.has(task.targetConversationId)),
     build: { commit: buildInfo.commit, time: buildInfo.time, appVersion: app.getVersion() },
     astraVersion: version,
     astraPath: executable,
     models,
     workspaces: orderWorkspaces(data.workspaces),
-    conversations: snapshotConversations(data.conversations, data.settings.activeConversationId),
-    subagents: snapshotConversations(data.subagents, data.settings.activeConversationId, (conversation) => conversation.parentId === data.settings.activeConversationId),
-    works: data.works,
-    scheduledTasks: data.scheduledTasks || [],
-    scheduledRuns: data.scheduledRuns || [],
+    conversations: snapshotConversations(conversations, activeConversationId),
+    subagents: snapshotConversations(data.subagents.filter((conversation) => Boolean(conversation.parentId && visibleIds.has(conversation.parentId))), activeConversationId,
+      (conversation) => Boolean(activeConversationId && conversation.parentId === activeConversationId)),
+    works: data.works.filter((work) => work.moiOwner === moiOwner(auth.session)),
+    scheduledTasks,
+    scheduledRuns: data.scheduledRuns.filter((run) => scheduledTasks.some((task) => task.id === run.taskId)),
+    update: updateService?.snapshot(),
     voice: voiceInputService?.snapshot() || { status: 'idle', locale: 'zh-CN', elapsedMs: 0 },
-    runningConversationIds: runningConversationIds(),
-    quietConversationIds: [...activeTurns.values()].filter((turn) => turn.quiet).map((turn) => turn.conversationId),
-    approvals: [...approvals.values()].map(({ approval }) => approval),
+    runningConversationIds: runningConversationIds().filter((id) => visibleIds.has(id)),
+    quietConversationIds: [...activeTurns.values()].filter((turn) => turn.quiet && visibleIds.has(turn.conversationId))
+      .map((turn) => turn.conversationId),
+    approvals: [...approvals.values()].map(({ approval }) => approval).filter((approval) => visibleIds.has(approval.conversationId)),
     notifications: notificationCenter.snapshot(),
     automation: currentAutomationState(),
     codexImport: data.codexImport || null,
     fileAccess: currentFileAccess(data.fileAccessGuideCompleted),
-    settings: data.settings,
+    settings: { ...data.settings, activeConversationId },
   }, publish)
 }
 
@@ -348,6 +366,10 @@ function runningTaskCount(): number {
   return countRunningTasks(runningConversationIds(), workProcesses)
 }
 
+function hasActiveUpdateOperations(): boolean {
+  return Boolean(authChange || authTasksRunning() || oauthFlows.size)
+}
+
 function trackTurnSettlement(settlement: Promise<void>): void {
   turnSettlements.add(settlement)
   void settlement.then(
@@ -356,37 +378,28 @@ function trackTurnSettlement(settlement: Promise<void>): void {
   )
 }
 
-async function replaceCliModels(nextModels: ModelInfo[]): Promise<void> {
-  models = nextModels
-  const data = await store.load()
-  if (models.length > 0 && !models.some((model) => model.name === data.settings.model)) {
-    data.settings.model = models[0].name
-    await store.save()
-  }
-}
-
 async function refreshCliConnection(): Promise<AuthInfo> {
-  if (loginFlow.pending) return auth
+  if (authChange) return auth
   try {
     const candidate = await findExecutable()
     const nextVersion = await readSupportedVersion(candidate)
-    const [nextAuth, nextModels] = await Promise.all([
-      readAuth(candidate),
-      readModels(candidate).catch(() => []),
-    ])
-    if (loginFlow.pending) return auth
+    if (authChange) return auth
     executable = candidate
     version = nextVersion
-    auth = nextAuth
-    await replaceCliModels(nextModels)
   } catch (error) {
-    if (loginFlow.pending) return auth
+    if (authChange) return auth
     executable = ''
     version = ''
     models = []
-    auth = { signedIn: false, summary: errorText(error), loginState: 'idle' }
+    modelError = undefined
+    return publishAuth({ state: 'no_cli', summary: errorText(error) })
   }
-  return auth
+  const previous = auth
+  const next = await readDesktopAuth()
+  if (previous.state === next.state && previous.session?.generation === next.session?.generation) {
+    void refreshModelsForAuth()
+  }
+  return next
 }
 
 async function confirmCloseWithRunningTasks(taskCount: number): Promise<boolean> {
@@ -424,7 +437,181 @@ async function stopProcessInstance(current: AstraProcess): Promise<void> {
   await current.stop()
 }
 
-async function startProcess(workspace: Workspace, conversationId = '', execution?: TurnExecutionContext): Promise<AstraProcess> {
+function moiOwner(session?: MoiSession): string | undefined {
+  return session && JSON.stringify([session.environment, session.subject])
+}
+
+function visibleConversation(conversation: Conversation): boolean {
+  if (!conversation.moiOwner && conversation.source === 'codex' && !conversation.runtimeId) return true
+  return conversation.moiOwner === moiOwner(auth.session)
+}
+
+async function publishAuth(next: AuthInfo): Promise<AuthInfo> {
+  const sessionChanged = auth.session?.generation !== next.session?.generation
+    || moiOwner(auth.session) !== moiOwner(next.session)
+    || auth.session?.astraUrl !== next.session?.astraUrl
+  const stateChanged = auth.state !== next.state
+  const changed = sessionChanged || stateChanged || auth.summary !== next.summary || auth.operationError !== next.operationError
+  auth = next
+  if (sessionChanged) {
+    authRevision += 1
+    models = []
+    modelError = undefined
+    notificationCenter.clear()
+    for (const id of subagentPollers.keys()) {
+      const parent = store.getCurrent().conversations.find((item) => item.id === id)
+      if (!parent || !visibleConversation(parent)) stopSubagentPolling(id)
+    }
+    const busy = new Set([...activeTurns.values()].map((turn) => turn.process))
+    await Promise.all([...liveProcesses].filter((current) => !busy.has(current)).map(stopProcessInstance))
+  }
+  if (changed) await broadcast()
+  if (auth === next && !authChange && (sessionChanged || stateChanged)) {
+    void refreshModelsForAuth()
+  }
+  return next
+}
+
+async function readDesktopAuth(): Promise<AuthInfo> {
+  if (!executable) return auth
+  if (authRead) return authRead
+  const pending = (async () => {
+    let result: AuthInfo
+    try {
+      result = await readAuth(executable)
+      authReadError = undefined
+      if (result.state === 'signed_in') {
+        try {
+          await requireMoiCliSupport(executable)
+        } catch (error) {
+          authReadError = error
+          result = { ...result, state: 'error', summary: errorText(error) }
+        }
+      }
+    } catch (error) {
+      authReadError = error
+      result = { state: 'error', summary: errorText(error) }
+    }
+    return publishAuth({ ...result, operationError: auth.operationError })
+  })()
+  authRead = pending
+  try {
+    return await pending
+  } finally {
+    if (authRead === pending) authRead = undefined
+  }
+}
+
+async function refreshModelsForAuth(): Promise<void> {
+  const revision = authRevision
+  const { state, session } = auth
+  if (state !== 'signed_in' && state !== 'not_configured') return
+  try {
+    const catalog = await readModels(executable, session?.astraUrl)
+    if (revision !== authRevision || authChange || auth.state !== state) return
+    const current = await readDesktopAuth()
+    if (revision !== authRevision || authChange || current.state !== state) return
+    models = catalog
+    modelError = undefined
+    const data = await store.load()
+    if (models.length > 0 && !models.some((model) => model.name === data.settings.model)) {
+      data.settings.model = models[0].name
+      await store.save()
+    }
+  } catch (error) {
+    if (revision !== authRevision || authChange || auth.state !== state) return
+    models = []
+    modelError = cliError(error).message
+  }
+  await broadcast()
+}
+
+async function requireRuntimeAuth(expectedRevision = authRevision): Promise<AuthInfo> {
+  if (authChange) throw new Error('MOI 登录状态正在变更，请稍后重试。')
+  const observed = await readDesktopAuth()
+  if (observed.state === 'error') throw new Error(observed.summary, { cause: authReadError })
+  if (authChange || expectedRevision !== authRevision) {
+    throw new Error('MOI 会话已变更。请在当前账号下重新操作。')
+  }
+  if (observed.state !== 'signed_in' && observed.state !== 'not_configured') {
+    throw new Error(observed.summary || 'Astra 会话尚未就绪，请在连接设置中检查 MOI 登录状态。')
+  }
+  return observed
+}
+
+function authTasksRunning(): boolean {
+  return Boolean(runningTaskCount() || turnSettlements.size || pausingForQuit || conversationCreations.size
+    || queuedTurnDrains.size || pendingCollaborationDispatches.size || workProcesses.size || workOperations.size
+    || pendingNativeThreads || store.getCurrent().scheduledRuns.some((run) => !TERMINAL_SCHEDULED_STATUSES.has(run.status)))
+}
+
+async function changeMoiLogin(input?: string): Promise<AuthInfo> {
+  if (!executable) throw new Error(auth.summary || '尚未检测到 Astra CLI。')
+  if (authChange) throw new Error('已有 MOI 登录操作正在进行。')
+  const deployment = input === undefined ? undefined : moiDeploymentUrl(input)
+  const expectedRevision = authRevision
+  let started = false
+  const operation = Promise.resolve().then(async () => {
+    const before = await readDesktopAuth()
+    if (expectedRevision !== authRevision) throw new Error('MOI 会话已变更，请确认当前账号后重试。')
+    if (authTasksRunning()) throw new Error('请等待本机任务和收尾操作完成后再切换账号或退出。')
+    if (before.state === 'refresh_in_progress') throw new Error('MOI 凭证正在刷新，请稍后再试。')
+    if (deployment === undefined && !before.session) throw new Error('当前没有可退出的 MOI 会话。')
+    started = true
+    await publishAuth({ ...before, state: deployment === undefined ? 'signing_out' : 'authorizing', operationError: undefined })
+    let operationError: string | undefined
+    try {
+      if (deployment === undefined) await logoutMoi(executable)
+      else await loginMoi(executable, deployment)
+    } catch (error) {
+      operationError = errorText(error)
+    }
+    const after = await readDesktopAuth()
+    if (!operationError && deployment !== undefined && (
+      after.state !== 'signed_in' || after.session?.astraUrl !== deployment || after.session.generation === before.session?.generation
+    )) {
+      operationError = '登录命令已结束，所选部署没有发布新的登录会话。'
+    }
+    if (!operationError && deployment === undefined && after.state !== 'signed_out') {
+      operationError = '退出命令已结束，本机登录状态尚未确认退出。'
+    }
+    const lastDeployment = after.session?.astraUrl ?? before.session?.astraUrl
+    if (lastDeployment) {
+      const data = store.getCurrent()
+      if (data.settings.moiDeployment !== lastDeployment) {
+        data.settings.moiDeployment = lastDeployment
+        await store.save()
+      }
+    }
+    return publishAuth({ ...after, operationError })
+  })
+  authChange = operation
+  try {
+    return await operation
+  } finally {
+    authChange = undefined
+    if (started || expectedRevision !== authRevision) {
+      void refreshModelsForAuth()
+    }
+  }
+}
+
+function waitForAuthBeforeQuit(event: Electron.Event): boolean {
+  if (!authChange) return false
+  event.preventDefault()
+  if (!quittingAfterAuth) {
+    quittingAfterAuth = true
+    void authChange.finally(() => {
+      quittingAfterAuth = false
+      app.quit()
+    }).catch(() => undefined) // The original IPC call reports the auth operation outcome.
+  }
+  return true
+}
+
+async function startProcess(
+  workspace: Workspace, session: MoiSession | undefined, revision: number, conversationId: string, execution?: TurnExecutionContext,
+): Promise<AstraProcess> {
   if (isCodexWorkspace(workspace) && !canUseImportedWorkspace(workspace)) {
     throw new Error('Codex 会话的工作目录不可用。可重新选择该工作区导入。')
   }
@@ -434,6 +621,7 @@ async function startProcess(workspace: Workspace, conversationId = '', execution
   }
   if (!executable) throw new Error(auth.summary)
   const data = await store.load()
+  await requireRuntimeAuth(revision)
   const scheduled = Boolean(execution?.scheduledRunId)
   const model = execution?.model || data.settings.model
   const collaborationToken = !scheduled && conversationId && collaborationServer ? crypto.randomUUID() : ''
@@ -442,12 +630,16 @@ async function startProcess(workspace: Workspace, conversationId = '', execution
   const binDirectory = path.dirname(automationWrapperPath())
   const current = new AstraProcess(executable, workspace.path, model, undefined, extraDirectories, {
     instructionsEnabled: workspace.instructionsEnabled !== false,
-    environment: !scheduled && conversationId ? {
-      ASTRA_DESKTOP_CONVERSATION_ID: conversationId,
-      ASTRA_DESKTOP_COLLABORATION_SOCKET: collaborationSocket,
-      ASTRA_DESKTOP_COLLABORATION_CLI: collaborationCli,
-      ASTRA_DESKTOP_COLLABORATION_TOKEN: collaborationToken,
-    } : {},
+    moiSession: session,
+    environment: {
+      ...(session ? { ASTRA_API_URL: session.astraUrl } : {}),
+      ...(!scheduled && conversationId ? {
+        ASTRA_DESKTOP_CONVERSATION_ID: conversationId,
+        ASTRA_DESKTOP_COLLABORATION_SOCKET: collaborationSocket,
+        ASTRA_DESKTOP_COLLABORATION_CLI: collaborationCli,
+        ASTRA_DESKTOP_COLLABORATION_TOKEN: collaborationToken,
+      } : {}),
+    },
   }, scheduled ? {} : {
     PATH: [binDirectory, process.env.PATH || ''].filter(Boolean).join(path.delimiter),
     ASTRA_DESKTOP_AUTOMATION_CONVERSATION: conversationId,
@@ -455,6 +647,7 @@ async function startProcess(workspace: Workspace, conversationId = '', execution
   })
   try {
     await current.start()
+    await requireRuntimeAuth(revision)
     liveProcesses.add(current)
     if (collaborationToken) collaborationSessions.set(conversationId, { token: collaborationToken, process: current })
     if (!scheduled && conversationId) automationProcesses.set(conversationId, current)
@@ -465,26 +658,36 @@ async function startProcess(workspace: Workspace, conversationId = '', execution
   }
 }
 
-async function startNativeThreadId(workspace: Workspace, execution?: TurnExecutionContext): Promise<string> {
-  const current = await startProcess(workspace, '', execution)
+async function startNativeThreadId(
+  workspace: Workspace, session: MoiSession | undefined, revision: number, execution?: TurnExecutionContext,
+): Promise<string> {
+  pendingNativeThreads += 1
+  let current: AstraProcess | undefined
   try {
-    return await startThread(current, workspace)
+    current = await startProcess(workspace, session, revision, '', execution)
+    const id = await startThread(current, workspace, session, revision)
+    await requireRuntimeAuth(revision)
+    return id
   } finally {
-    await stopProcessInstance(current)
+    try {
+      if (current) await stopProcessInstance(current)
+    } finally {
+      pendingNativeThreads -= 1
+    }
   }
 }
 
-async function startThread(current: AstraProcess, workspace: Workspace): Promise<string> {
+async function startThread(
+  current: AstraProcess, workspace: Workspace, session: MoiSession | undefined, revision: number,
+): Promise<string> {
   const result = await startThreadWithAuthRecovery(current, async () => {
+    await requireRuntimeAuth(revision)
     try {
-      await refreshCredentials(executable, workspace.path)
+      await refreshCredentials(executable, workspace.path, session)
     } finally {
-      const currentAuth = await readAuth(executable)
-      if (!loginFlow.pending) {
-        auth = currentAuth
-        await broadcast()
-      }
+      await readDesktopAuth()
     }
+    await requireRuntimeAuth(revision)
   })
   const id = (result.thread as { id?: string })?.id
   if (!id) throw new Error('Astra did not return a session ID.')
@@ -512,13 +715,18 @@ function waitForScheduledRun(runId: string): Promise<void> {
 }
 
 async function launchScheduledTask(task: ScheduledTask, run: ScheduledTaskRun): Promise<void> {
+  const revision = authRevision
+  const observed = await requireRuntimeAuth(revision)
+  if (task.moiOwner !== moiOwner(observed.session) || run.moiGeneration !== observed.session?.generation) {
+    throw new Error('MOI 会话已变更，定时任务仍属于提交时的账号和会话。')
+  }
   const data = await store.load()
   const workspace = data.workspaces.find((item) => item.id === task.workspaceId)
   if (!workspace) throw new Error('定时任务工作区不存在。')
   if (workspace.available === false) throw new Error(`项目目录不存在：${workspace.path}`)
   const execution = scheduledTaskExecution(task, run.id)
-  const threadId = await startNativeThreadId(workspace, execution)
-  assertScheduledRunActive(run.id)
+  const threadId = await startNativeThreadId(workspace, observed.session, revision, execution)
+  await assertScheduledRunActive(run.id)
   const now = new Date().toISOString()
   const conversation: Conversation = {
     id: threadId,
@@ -532,6 +740,7 @@ async function launchScheduledTask(task: ScheduledTask, run: ScheduledTaskRun): 
     resumeUnavailable: false,
     scheduledTaskId: task.id,
     scheduledRunId: run.id,
+    moiOwner: task.moiOwner,
   }
   data.conversations.unshift(conversation)
   const persistedRun = data.scheduledRuns.find((item) => item.id === run.id)
@@ -540,7 +749,7 @@ async function launchScheduledTask(task: ScheduledTask, run: ScheduledTaskRun): 
   await store.save()
   const completion = waitForScheduledRun(run.id)
   try {
-    await startTurn(conversation, task.prompt, [], undefined, false, execution)
+    await startTurn(conversation, task.prompt, [], undefined, false, execution, undefined, revision)
     await completion
   } finally {
     scheduledRunWaiters.delete(run.id)
@@ -553,7 +762,7 @@ function scheduledWorkspaceBusy(workspaceId: string): boolean {
   if (!workspace || workspace.available === false) return true
   if ([...activeTurns.values()].some((turn) => turn.workspaceId === workspaceId)) return true
   if ([...startingTurns].some((id) => data.conversations.find((item) => item.id === id)?.workspaceId === workspaceId)) return true
-  return data.works.some((work) => work.workspaceId === workspaceId && work.activity === 'working')
+  return data.works.some((work) => work.workspaceId === workspaceId && work.moiOwner === moiOwner(auth.session) && work.activity === 'working')
 }
 
 async function attachWorkspaceChangeSet(conversation: Conversation, message: ChatMessage | undefined, baseline: WorkspaceTreeSnapshot | undefined): Promise<void> {
@@ -657,16 +866,18 @@ function conversationChangeSet(conversationId: string, messageId: string): { con
 
 async function bindConversation(
   conversation: Conversation,
-  freshRuntime = false,
-  execution?: TurnExecutionContext,
+  freshRuntime: boolean,
+  execution: TurnExecutionContext,
+  session: MoiSession | undefined,
+  revision: number,
 ): Promise<{ current: AstraProcess; threadId: string; restartedRuntime: boolean; notifications: TurnNotifications }> {
   const workspace = workspaceForConversation(conversation)
-  const current = await startProcess(workspace, conversation.id, execution)
+  const current = await startProcess(workspace, session, revision, conversation.id, execution)
   const notifications = new TurnNotifications(
     (method, params) => handleNotification(conversation.id, current, method, params),
-    async () => {
+    async (error) => {
       if (activeTurns.get(conversation.id)?.process === current) {
-        await failTurn(conversation.id, 'Astra CLI 连接中断，未收到任务结果。', { connectionLost: true })
+        await failTurn(conversation.id, error?.message ?? 'Astra CLI 连接中断，未收到任务结果。', { connectionLost: true })
       }
     },
     trackTurnSettlement,
@@ -675,7 +886,7 @@ async function bindConversation(
   notifications.attach(current, () => releaseProcess(current))
   try {
     const { threadId, created, restartedRuntime } = await bindConversationThread(
-      current, conversation, () => startThread(current, workspace), freshRuntime,
+      current, conversation, () => startThread(current, workspace, session, revision), freshRuntime,
     )
     if (created) {
       conversation.runtimeId = threadId
@@ -730,7 +941,7 @@ function notifyTurnResult(
   status: 'completed' | 'failed' | 'interrupted',
   collaborationTaskId?: string,
 ): void {
-  if (collaborationTaskId || status === 'interrupted') return
+  if (collaborationTaskId || status === 'interrupted' || !visibleConversation(conversation)) return
   notificationCenter.notify({
     id: `turn:${conversation.id}:${message?.id || status}:${status}`,
     kind: status === 'completed' ? 'completed' : 'failed',
@@ -771,6 +982,7 @@ async function createSubagentConversation(
     updatedAt: now,
     source: 'astra',
     sideTask: true,
+    moiOwner: parent.moiOwner,
     parentId: parent.id,
     subagent: {
       name,
@@ -786,21 +998,26 @@ async function createSubagentConversation(
 }
 
 function hasRunningSubagents(conversationId: string): boolean {
-  return store.getCurrent().subagents.some((item) => item.parentId === conversationId && item.subagent?.status === 'running')
+  const data = store.getCurrent()
+  return data.conversations.some((item) => item.id === conversationId && visibleConversation(item))
+    && data.subagents.some((item) => item.parentId === conversationId && item.subagent?.status === 'running')
 }
 
 async function syncConversationSubagents(conversationId: string): Promise<void> {
   const existing = subagentSyncs.get(conversationId)
   if (existing) return existing
   const task = (async () => {
+    const revision = authRevision
+    const { session } = await requireRuntimeAuth(revision)
     const data = store.getCurrent()
-    const parent = data.conversations.find((item) => item.id === conversationId)
+    const parent = data.conversations.find((item) => item.id === conversationId && visibleConversation(item))
     if (!parent) return
     const candidates = data.subagents.filter((item) => item.parentId === conversationId)
     if (candidates.length === 0) return
     const workspace = workspaceForConversation(parent)
     const sessionId = parent.runtimeId || parent.id
-    const { stdout } = await runCli(executable, ['session', 'show', sessionId, '--execution', '--transcript', '--run-events'], workspace.path, 20_000)
+    const { stdout } = await runCli(executable, [...moiCliArgs(session), 'session', 'show', sessionId, '--execution', '--transcript', '--run-events'], workspace.path, 20_000)
+    await requireRuntimeAuth(revision)
     const inspection = parseAstraSessionInspection(JSON.parse(stdout))
     const parentRunId = activeTurns.get(conversationId)?.runId
     if (!parentRunId && candidates.some((item) => !item.subagent?.runId)) return
@@ -973,17 +1190,19 @@ async function handleNotification(conversationId: string, current: AstraProcess,
     }
     approvals.set(approval.id, { approval, process: current })
     if (approval.scheduledRunId) void scheduledTaskService?.noteApproval(approval).catch(() => undefined)
-    window?.webContents.send('astra:approval', approval)
-    notificationCenter.notify({
-      id: `approval:${approval.id}`,
-      kind: 'approval',
-      title: conversation.title,
-      body: `需要审批：${approval.header || approval.tool}`.slice(0, 160),
-      conversationId,
-      approvalId: approval.id,
-      scheduledTaskId: approval.scheduledTaskId,
-      scheduledRunId: approval.scheduledRunId,
-    }, store.getCurrent().settings)
+    if (visibleConversation(conversation)) {
+      window?.webContents.send('astra:approval', approval)
+      notificationCenter.notify({
+        id: `approval:${approval.id}`,
+        kind: 'approval',
+        title: conversation.title,
+        body: `需要审批：${approval.header || approval.tool}`.slice(0, 160),
+        conversationId,
+        approvalId: approval.id,
+        scheduledTaskId: approval.scheduledTaskId,
+        scheduledRunId: approval.scheduledRunId,
+      }, store.getCurrent().settings)
+    }
   } else if (method === 'turn/completed') {
     const status = String(params.status || 'failed')
     const interrupted = isIntentionalInterruption(status, interruptedTurns.has(conversationId))
@@ -1142,12 +1361,31 @@ const turnStallWatchdog = setInterval(() => {
 turnStallWatchdog.unref()
 
 async function listAstraHistory(): Promise<AstraHistoryItem[]> {
+  await conversationPersistence.hydrate()
   const data = await store.load()
   const items: AstraHistoryItem[] = []
+  const unclaimed = auth.session ? data.conversations.filter((conversation) => (
+    conversation.source !== 'codex' && !conversation.moiOwner && !conversation.snapshotReadError
+    && !data.deletedConversationIds.includes(conversation.id)
+  )) : []
+  for (const conversation of unclaimed) {
+    items.push({
+      id: conversation.id,
+      sourcePath: `desktop-history:${conversation.id}`,
+      title: conversation.title,
+      preview: (conversation.messages.find((message) => message.role === 'user') || conversation.messages[0])?.text.slice(0, 240) || '',
+      createdAt: conversation.createdAt,
+      updatedAt: conversation.updatedAt,
+      messageCount: conversation.messages.length,
+      status: isConversationBusy(conversation.id) ? 'running' : 'unclaimed',
+    })
+  }
   for (const sourcePath of await listAstraJournals()) {
     const journal = await readAstraJournal(sourcePath)
     if (!journal || data.deletedConversationIds.includes(journal.id)) continue
     const existing = data.conversations.find((conversation) => conversation.id === journal.id || conversation.runtimeId === journal.id || conversation.sourcePath === sourcePath)
+    if (existing && (existing.source === 'codex' || !visibleConversation(existing)
+      || unclaimed.some((conversation) => conversation.id === existing.id))) continue
     items.push({
       id: journal.id,
       sourcePath,
@@ -1159,24 +1397,38 @@ async function listAstraHistory(): Promise<AstraHistoryItem[]> {
       status: existing ? (isConversationBusy(existing.id) ? 'running' : 'update') : 'new',
     })
   }
-  return items
+  return items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
 }
 
-async function importHistory(sourcePaths: string[]): Promise<{ imported: number; updated: number }> {
-  const selectedPaths = resolveAstraJournalSelection(await listAstraJournals(), sourcePaths)
-  if (selectedPaths.length === 0) return { imported: 0, updated: 0 }
-  await conversationPersistence.hydrate()
-  const data = await store.load()
+async function importHistory(sourcePaths: string[], revision = authRevision): Promise<{ imported: number; updated: number }> {
+  const observed = await requireRuntimeAuth(revision)
+  const owner = moiOwner(observed.session)
   const workspace = activeWorkspace()
+  const candidates = await listAstraHistory()
+  const selectedPaths = resolveAstraJournalSelection(candidates.map((item) => item.sourcePath), sourcePaths)
+  if (selectedPaths.length === 0) return { imported: 0, updated: 0 }
+  const data = await store.load()
   let imported = 0
   let updated = 0
   for (const sourcePath of selectedPaths) {
+    const candidate = candidates.find((item) => item.sourcePath === sourcePath)!
+    if (candidate.status === 'running') continue
+    if (candidate.status === 'unclaimed') {
+      const existing = data.conversations.find((conversation) => conversation.id === candidate.id)
+      if (!existing || existing.moiOwner || existing.snapshotReadError || isConversationBusy(existing.id)) continue
+      await requireRuntimeAuth(revision)
+      existing.moiOwner = owner
+      await store.save()
+      updated += 1
+      continue
+    }
     const journal = await readAstraJournal(sourcePath)
     if (!journal) continue
     if (data.deletedConversationIds.includes(journal.id)) continue
     const existing = data.conversations.find((conversation) => conversation.id === journal.id || conversation.runtimeId === journal.id || conversation.sourcePath === sourcePath)
+    await requireRuntimeAuth(revision)
     if (existing) {
-      if (isConversationBusy(existing.id) || existing.snapshotReadError || !extendConversationFromJournal(existing, journal)) continue
+      if (!visibleConversation(existing) || isConversationBusy(existing.id) || existing.snapshotReadError || !extendConversationFromJournal(existing, journal)) continue
       await conversationPersistence.save(existing)
       updated += 1
       continue
@@ -1190,6 +1442,7 @@ async function importHistory(sourcePaths: string[]): Promise<{ imported: number;
       createdAt: journal.createdAt,
       updatedAt: journal.updatedAt,
       source: 'astra',
+      moiOwner: owner,
     }
     conversation.sourcePath = await saveAstraConversationSnapshot(conversation)
     data.conversations.unshift(conversation)
@@ -1315,17 +1568,18 @@ async function getWorkspaceBriefing(workspaceId?: string) {
     ? data.workspaces.find((item) => item.id === workspaceId)
     : activeWorkspace()) || data.workspaces[0]
   if (!workspace) throw new Error('工作区不存在。')
-  const [memories, project] = await Promise.all([
-    Promise.resolve(workspaceMemories().listMemories(workspace.id)),
-    readProjectKnowledge(workspace.path),
-  ])
-  return buildWorkspaceBriefing(workspace, memories, data.conversations, project)
+  const project = await readProjectKnowledge(workspace.path)
+  const conversations = data.conversations.filter(visibleConversation)
+  const visibleIds = new Set(conversations.map((conversation) => conversation.id))
+  const memories = workspaceMemories().listMemories(workspace.id)
+    .filter((memory) => !memory.sourceConversationId || visibleIds.has(memory.sourceConversationId))
+  return buildWorkspaceBriefing(workspace, memories, conversations, project)
 }
 
 async function getUsageSummary(range: Parameters<typeof summarizeUsage>[1]['range'], workspaceId?: string) {
   await conversationPersistence.hydrate()
   const data = await store.load()
-  return summarizeUsage(data.conversations, { range, workspaceId })
+  return summarizeUsage(data.conversations.filter(visibleConversation), { range, workspaceId })
 }
 
 function indexConversationForSearch(conversation: Conversation): void {
@@ -1355,7 +1609,9 @@ async function rebuildConversationSearch(): Promise<void> {
 }
 
 async function searchConversations(query: string, allWorkspaces = false) {
-  return workspaceMemories().searchConversations(String(query || '').slice(0, 500), allWorkspaces ? null : activeWorkspace().id)
+  const data = await store.load()
+  const visibleIds = data.conversations.filter(visibleConversation).map((conversation) => conversation.id)
+  return workspaceMemories().searchConversations(String(query || '').slice(0, 500), allWorkspaces ? null : activeWorkspace().id, visibleIds)
 }
 
 async function referenceConversations(ids: string[]): Promise<Conversation> {
@@ -1365,7 +1621,7 @@ async function referenceConversations(ids: string[]): Promise<Conversation> {
   await conversationPersistence.hydrate()
   const data = await store.load()
   const references = uniqueIds.map((id) => {
-    const conversation = data.conversations.find((item) => item.id === id)
+    const conversation = data.conversations.find((item) => item.id === id && visibleConversation(item))
     if (!conversation) throw new Error('部分引用会话不存在。')
     return conversationReference(conversation, workspaceForConversation(conversation))
   })
@@ -1384,11 +1640,11 @@ async function attachConversationReferences(conversationId: string, ids: string[
   if (uniqueIds.length === 0 || uniqueIds.length > 5) throw new Error('每次最多引用 5 个会话。')
   await conversationPersistence.hydrate()
   const data = await store.load()
-  const conversation = data.conversations.find((item) => item.id === conversationId)
+  const conversation = data.conversations.find((item) => item.id === conversationId && visibleConversation(item))
   if (!conversation) throw new Error('当前对话不存在。')
   const references = uniqueIds.map((id) => {
     if (id === conversationId) throw new Error('不能引用当前对话自身。')
-    const source = data.conversations.find((item) => item.id === id)
+    const source = data.conversations.find((item) => item.id === id && visibleConversation(item))
     if (!source) throw new Error('部分引用会话不存在。')
     return conversationReference(source, workspaceForConversation(source))
   })
@@ -1441,7 +1697,7 @@ async function finishCollaborationTask(
     await conversationPersistence.save(origin)
   }
   await store.save()
-  if (origin && receipt) {
+  if (origin && receipt && visibleConversation(origin)) {
     const statusLabel = status === 'completed' ? '已完成' : status === 'interrupted' ? '已停止' : '失败'
     notificationCenter.notify({
       id: `collaboration:${task.id}`,
@@ -1485,8 +1741,10 @@ async function performCollaborationDispatch(
   requestId?: string,
   retryOf?: string,
 ): Promise<CollaborationTask> {
+  const revision = authRevision
   await conversationPersistence.hydrate()
   const data = await store.load()
+  const observed = await requireRuntimeAuth(revision)
   if (requestId && !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,99}$/.test(requestId)) throw new Error('协作请求 ID 格式不正确。')
   if (requestId) {
     const existing = data.collaborationTasks.find((task) => task.id === requestId)
@@ -1495,8 +1753,8 @@ async function performCollaborationDispatch(
       return existing
     }
   }
-  const origin = data.conversations.find((item) => item.id === originConversationId)
-  const target = data.conversations.find((item) => item.id === targetConversationId)
+  const origin = data.conversations.find((item) => item.id === originConversationId && visibleConversation(item))
+  const target = data.conversations.find((item) => item.id === targetConversationId && visibleConversation(item))
   const depth = validateCollaborationDispatch(origin, target, instruction, data.collaborationTasks)
   const now = new Date().toISOString()
   const task: CollaborationTask = {
@@ -1521,12 +1779,13 @@ async function performCollaborationDispatch(
     status: 'queued',
     tools: [],
     collaborationTaskId: task.id,
+    moiGeneration: observed.session?.generation,
   })
   target!.updatedAt = now
   await conversationPersistence.save(target!)
   await store.save()
   await broadcast()
-  await drainQueuedMessages(targetConversationId).catch(() => undefined)
+  await drainQueuedMessages(targetConversationId)
   return data.collaborationTasks.find((item) => item.id === task.id) || task
 }
 
@@ -1609,8 +1868,9 @@ async function continueCollaborationTask(taskId: string): Promise<Conversation> 
   const task = data.collaborationTasks.find((item) => item.id === taskId)
   if (!task) throw new Error('协作任务不存在。')
   if (task.status !== 'completed') throw new Error('只有已完成的结果才能继续审阅。')
-  const origin = data.conversations.find((item) => item.id === task.originConversationId)
+  const origin = data.conversations.find((item) => item.id === task.originConversationId && visibleConversation(item))
   if (!origin) throw new Error('来源对话不存在。')
+  const observed = await requireRuntimeAuth()
   if (origin.archivedAt || origin.resumeUnavailable) throw new Error('来源对话当前无法继续。')
   const now = new Date().toISOString()
   origin.messages.push({
@@ -1621,6 +1881,7 @@ async function continueCollaborationTask(taskId: string): Promise<Conversation> 
     status: 'queued',
     tools: [],
     continuationOfTaskId: task.id,
+    moiGeneration: observed.session?.generation,
   })
   origin.updatedAt = now
   await conversationPersistence.save(origin)
@@ -1637,10 +1898,10 @@ async function handleCollaborationRequest(request: CollaborationRequest): Promis
   }
   await conversationPersistence.hydrate()
   const data = await store.load()
-  const origin = data.conversations.find((item) => item.id === request.originConversationId)
+  const origin = data.conversations.find((item) => item.id === request.originConversationId && visibleConversation(item))
   if (!origin) throw new Error('来源对话不存在或已被删除。')
   if (request.command === 'list') {
-    return data.conversations.filter((conversation) => conversation.workspaceId === origin.workspaceId)
+    return data.conversations.filter((conversation) => conversation.workspaceId === origin.workspaceId && visibleConversation(conversation))
       .map((conversation) => ({
         ...conversationListItem(conversation, isConversationBusy(conversation.id)),
         self: conversation.id === origin.id,
@@ -1648,7 +1909,7 @@ async function handleCollaborationRequest(request: CollaborationRequest): Promis
       }))
   }
   if (request.command === 'read') {
-    const target = data.conversations.find((item) => item.id === request.args[0] && item.workspaceId === origin.workspaceId)
+    const target = data.conversations.find((item) => item.id === request.args[0] && item.workspaceId === origin.workspaceId && visibleConversation(item))
     if (!target) throw new Error('目标对话不存在或不在当前工作区。')
     return conversationReadout(target, isConversationBusy(target.id))
   }
@@ -1739,8 +2000,9 @@ async function recoverCollaborationTasksAfterRestart(): Promise<void> {
   await Promise.allSettled(plan.resumeConversationIds.map((conversationId) => drainQueuedMessages(conversationId)))
 }
 
-async function createConversation(target = selectedConversationTarget()): Promise<Conversation> {
+async function createConversation(target = selectedConversationTarget(), revision = authRevision): Promise<Conversation> {
   const data = await store.load()
+  const observed = await requireRuntimeAuth(revision)
   const workspace = data.workspaces.find((item) => item.id === target.workspaceId)
   if (!workspace) throw new Error('工作区已不存在。')
   const activate = (id: string) => {
@@ -1753,7 +2015,7 @@ async function createConversation(target = selectedConversationTarget()): Promis
   const creation = (async (): Promise<Conversation> => {
     await conversationPersistence.hydrate()
     const busyIds = new Set(runningConversationIds())
-    const empty = findEmptyConversation(data.conversations, workspace.id, target.conversationId, busyIds)
+    const empty = findEmptyConversation(data.conversations.filter(visibleConversation), workspace.id, target.conversationId, busyIds)
     if (empty) {
       empty.unread = false
       activate(empty.id)
@@ -1762,7 +2024,7 @@ async function createConversation(target = selectedConversationTarget()): Promis
       return empty
     }
     const selection = conversationModel(null, data.settings, models)
-    const id = await startNativeThreadId(workspace, resolveTurnExecutionContext(data.settings, undefined, selection))
+    const id = await startNativeThreadId(workspace, observed.session, revision, resolveTurnExecutionContext(data.settings, undefined, selection))
     if (!data.workspaces.some((item) => item.id === workspace.id)) throw new Error('工作区已不存在。')
     const now = new Date().toISOString()
     const conversation: Conversation = {
@@ -1776,6 +2038,7 @@ async function createConversation(target = selectedConversationTarget()): Promis
       updatedAt: now,
       source: 'astra',
       resumeUnavailable: false,
+      moiOwner: moiOwner(observed.session),
     }
     data.conversations.unshift(conversation)
     activate(id)
@@ -1799,6 +2062,7 @@ async function startTurn(
   freshRuntime = false,
   execution?: TurnExecutionContext,
   onMessageRecorded?: () => void,
+  revision = authRevision,
 ): Promise<void> {
   const conversationId = conversation.id
   if (conversation.snapshotReadError) throw new Error(conversation.snapshotReadError)
@@ -1821,6 +2085,10 @@ async function startTurn(
   let finishAdmission: (() => void) | undefined
   let baselineTransferred = false
   try {
+    const observed = await requireRuntimeAuth(revision)
+    if (!visibleConversation(conversation) || (queuedMessage && queuedMessage.moiGeneration !== observed.session?.generation)) {
+      throw new Error('此任务属于另一个 MOI 账号或会话，请使用提交时的会话。')
+    }
     const data = await store.load()
     const effectiveExecution = resolveTurnExecutionContext(data.settings, execution, conversationModel(conversation, data.settings, models))
     if (effectiveExecution.scheduledRunId) assertScheduledRunActive(effectiveExecution.scheduledRunId)
@@ -1933,9 +2201,14 @@ async function startTurn(
         await stopProcessInstance(current)
         current = null
       }
-      const bound = await bindConversation(conversation, freshRuntime, effectiveExecution)
+      const bound = await bindConversation(conversation, freshRuntime, effectiveExecution, observed.session, revision)
       current = bound.current
-      if (effectiveExecution.scheduledRunId) assertScheduledRunActive(effectiveExecution.scheduledRunId)
+      if (observed.session && !conversation.moiOwner) {
+        conversation.moiOwner = moiOwner(observed.session)
+        await store.save()
+      }
+      if (effectiveExecution.scheduledRunId) await assertScheduledRunActive(effectiveExecution.scheduledRunId)
+      await requireRuntimeAuth(revision)
       if (queuedMessageId && !assistantMessage) {
         // Keep the draft editable during preparation. Claim the current value at the RPC boundary.
         queuedMessage = findDraft()
@@ -2038,8 +2311,10 @@ async function startTurn(
       || store.getCurrent().scheduledRuns.some((run) => run.id === scheduledRunId && run.status === 'interrupted'))) {
       interruptedTurns.add(conversationId)
     }
-    await failTurn(conversationId, describeTurnError(error), { assistantMessageId: assistantMessage?.id })
-    await finishCollaborationTask(queuedMessage?.collaborationTaskId, 'failed', undefined, describeTurnError(error))
+    if (pendingUserMessageId) {
+      await failTurn(conversationId, describeTurnError(error), { assistantMessageId: assistantMessage?.id })
+      await finishCollaborationTask(queuedMessage?.collaborationTaskId, 'failed', undefined, describeTurnError(error))
+    }
     if (current) await stopProcessInstance(current)
     if (conversation.messages.some(isQueuedInterjection)) {
       setImmediate(() => void drainQueuedMessages(conversationId).catch(() => undefined))
@@ -2061,17 +2336,22 @@ async function startTurn(
 }
 
 async function compactConversation(id: string): Promise<void> {
+  const revision = authRevision
+  const { session } = await requireRuntimeAuth(revision)
   await conversationPersistence.hydrate()
   const data = await store.load()
-  const conversation = data.conversations.find((item) => item.id === id)
+  const conversation = data.conversations.find((item) => item.id === id && visibleConversation(item))
   if (!conversation) throw new Error('Conversation not found.')
   if (isConversationBusy(id)) throw new Error('请先停止运行中的任务，再手动压缩上下文。')
   if (conversation.source === 'codex' && !conversation.runtimeId) throw new Error('Codex 导入会话需要先接续一次，才能手动压缩。')
   if (conversation.resumeUnavailable) throw new Error('这个历史会话只读，无法手动压缩。')
   if (conversation.messages.length === 0) throw new Error('空会话没有可压缩的上下文。')
   const workspace = workspaceForConversation(conversation)
-  const saved = await runCli(executable, ['session', 'save-continuation', conversation.runtimeId || conversation.id], workspace.path, 120_000)
-  parseSavedContinuation(saved.stdout, conversation.runtimeId || conversation.id)
+  const sessionId = conversation.runtimeId || conversation.id
+  const saved = await runCli(executable, [...moiCliArgs(session), 'session', 'save-continuation', sessionId], workspace.path, 120_000)
+    .catch((error) => { throw new Error(`保存 Astra 会话 ${sessionId} 的续接点失败。${cliError(error).message}`, { cause: error }) })
+  parseSavedContinuation(saved.stdout, sessionId)
+  await requireRuntimeAuth(revision)
   const now = new Date().toISOString()
   const existing = conversation.context
   conversation.context = {
@@ -2149,9 +2429,11 @@ async function sendMessage(
   files: FileAttachmentInput[] = [],
   target = selectedConversationTarget(),
   mode: SendMessageMode = 'steer',
+  revision = authRevision,
 ): Promise<SendMessageResult> {
   let recorded = false
   try {
+    const observed = await requireRuntimeAuth(revision)
     const prompt = text.trim()
     if (!prompt && files.length === 0) throw new Error('Enter a message or attach a file first.')
     await conversationPersistence.hydrate()
@@ -2160,8 +2442,9 @@ async function sendMessage(
     if (conversation?.source === 'codex' && conversation.resumeUnavailable) {
       throw new Error('此 Codex 会话仅可查看。可重新导入该工作区后续聊。')
     }
-    if (!conversation || conversation.resumeUnavailable) conversation = await createConversation(target)
+    if (!conversation || conversation.resumeUnavailable) conversation = await createConversation(target, revision)
     const attachments = await saveFileAttachments(files)
+    await requireRuntimeAuth(revision)
     // Attachment I/O can overlap a conversation deletion or workspace switch.
     resolveConversationTarget({ workspaceId: conversation.workspaceId, conversationId: conversation.id })
     if (conversation.archivedAt) delete conversation.archivedAt
@@ -2174,6 +2457,7 @@ async function sendMessage(
       createdAt: now,
       status: 'queued',
       tools: [],
+      moiGeneration: observed.session?.generation,
       ...(attachments.length ? { attachments } : {}),
       ...(interjection ? { interjection } : {}),
     }
@@ -2412,13 +2696,15 @@ async function deleteConversations(ids: string[]): Promise<void> {
 }
 
 async function startSideTask(id: string): Promise<Conversation> {
+  const revision = authRevision
+  const observed = await requireRuntimeAuth(revision)
   await conversationPersistence.hydrate()
   const data = await store.load()
-  const parent = data.conversations.find((conversation) => conversation.id === id)
+  const parent = data.conversations.find((conversation) => conversation.id === id && visibleConversation(conversation))
   if (!parent) throw new Error('Conversation not found.')
   const workspace = workspaceForConversation(parent)
   const selection = conversationModel(parent, data.settings, models)
-  const threadId = await startNativeThreadId(workspace, resolveTurnExecutionContext(data.settings, undefined, selection))
+  const threadId = await startNativeThreadId(workspace, observed.session, revision, resolveTurnExecutionContext(data.settings, undefined, selection))
   const now = new Date().toISOString()
   const title = `侧边任务 · ${parent.title.length > 36 ? `${parent.title.slice(0, 36)}…` : parent.title}`
   const conversation: Conversation = {
@@ -2433,6 +2719,7 @@ async function startSideTask(id: string): Promise<Conversation> {
     source: 'astra',
     resumeUnavailable: false,
     sideTask: true,
+    moiOwner: moiOwner(observed.session),
     parentId: parent.id,
     contextSeeded: false,
   }
@@ -2451,9 +2738,11 @@ async function createMessageBranch(
   promptOverride?: string,
   messageSnapshot?: ChatMessage,
 ): Promise<{ conversation: Conversation; prompt?: string; attachments: FileAttachment[] }> {
+  const revision = authRevision
+  const observed = await requireRuntimeAuth(revision)
   await conversationPersistence.hydrate()
   const data = await store.load()
-  const parent = data.conversations.find((conversation) => conversation.id === conversationId)
+  const parent = data.conversations.find((conversation) => conversation.id === conversationId && visibleConversation(conversation))
   if (!parent) throw new Error('Conversation not found.')
   const plan = action === 'branch'
     ? planConversationBranch(parent, messageId, action)
@@ -2466,7 +2755,7 @@ async function createMessageBranch(
   }
   const workspace = workspaceForConversation(parent)
   const selection = conversationModel(parent, data.settings, models)
-  const id = await startNativeThreadId(workspace, resolveTurnExecutionContext(data.settings, undefined, selection))
+  const id = await startNativeThreadId(workspace, observed.session, revision, resolveTurnExecutionContext(data.settings, undefined, selection))
   const now = new Date().toISOString()
   const conversation: Conversation = {
     id,
@@ -2480,6 +2769,7 @@ async function createMessageBranch(
     source: 'astra',
     resumeUnavailable: false,
     sideTask: true,
+    moiOwner: moiOwner(observed.session),
     parentId: parent.id,
     contextSeeded: false,
     branchSeed: action === 'regenerate' || plan.messages.length > 0,
@@ -2615,7 +2905,10 @@ async function openExternalUrl(value: string): Promise<void> {
 async function getCapabilityCenter(): Promise<CapabilityCenterSnapshot> {
   const data = await store.load()
   const operationLogs = await capabilityEventStore().list()
-  const center = await readCapabilityCenter(executable, activeWorkspace().path, [...data.conversations, ...data.subagents], operationLogs, codexImportRoot())
+  const visible = data.conversations.filter(visibleConversation)
+  const visibleIds = new Set(visible.map((conversation) => conversation.id))
+  const center = await readCapabilityCenter(executable, activeWorkspace().path,
+    [...visible, ...data.subagents.filter((conversation) => Boolean(conversation.parentId && visibleIds.has(conversation.parentId)))], operationLogs, codexImportRoot())
   return { ...center, collaborationService: { ...collaborationServiceStatus } }
 }
 
@@ -2629,8 +2922,9 @@ async function activateMainWindow(): Promise<void> {
 
 async function revealNotification(target: NotificationTarget): Promise<void> {
   const data = await store.load()
-  const conversation = data.conversations.find((item) => item.id === target.conversationId)
-  if (!conversation && !target.scheduledTaskId) throw new Error('通知对应的会话已不存在。')
+  const conversation = data.conversations.find((item) => item.id === target.conversationId && visibleConversation(item))
+  const task = data.scheduledTasks.find((item) => item.id === target.scheduledTaskId && item.moiOwner === moiOwner(auth.session))
+  if (!conversation && !task) throw new Error('当前账号下没有这条通知对应的会话或定时任务。')
   if (conversation) {
     data.settings.activeWorkspaceId = conversation.workspaceId
     data.settings.activeConversationId = conversation.id
@@ -2650,30 +2944,35 @@ async function toggleNotificationDoNotDisturb(): Promise<void> {
   await broadcast()
 }
 
-async function settleWorkProcess(record: WorkRecord, code: number | null, signal: NodeJS.Signals | null): Promise<WorkRecord | null> {
+async function settleWorkProcess(record: WorkRecord, code: number | null, signal: NodeJS.Signals | null, stderr = ''): Promise<WorkRecord | null> {
   workProcesses.delete(record.id)
   const data = await store.load()
   const existing = data.works.find((item) => item.id === record.id)
   if (!existing) return null
   if (existing.activity !== 'working') return existing
+  const diagnostic = stderr.trim()
   const work: WorkRecord = {
     ...existing,
     activity: 'idle',
-    processNote: code === 0 ? undefined : `本地 Astra Work 进程已退出（${code ?? signal ?? 'unknown'}）。`,
+    processNote: code === 0 ? undefined : `本地 Astra Work 进程已退出（${code ?? signal ?? 'unknown'}）。${diagnostic ? `\n${diagnostic}` : ''}`,
   }
   data.works = data.works.map((item) => item.id === record.id ? work : item)
   await store.save()
   await broadcast()
-  return await observeWork(work).catch(() => work)
+  if (code === 0 && record.moiOwner === moiOwner(auth.session)) return await observeWork(work, authRevision)
+  return work
 }
 
-async function observeWork(existing: WorkRecord): Promise<WorkRecord> {
+async function observeWork(existing: WorkRecord, revision: number): Promise<WorkRecord> {
   const data = store.getCurrent()
   const workspace = data.workspaces.find((item) => item.id === existing.workspaceId)
   if (!workspace) throw new Error('工作区不存在。')
-  const work = await showAstraWork(executable, workspace.path, existing.id, workspace.id, existing)
+  const { session } = await requireRuntimeAuth(revision)
+  const work = await showAstraWork(executable, workspace.path, existing.id, workspace.id, existing, session)
+  await requireRuntimeAuth(revision)
   const current = data.works.find((item) => item.id === existing.id)
-  if (current !== existing) return current || work
+  if (!current) throw new Error('没有找到这个 Work。')
+  if (current !== existing) return current
   data.works = data.works.map((item) => item.id === existing.id ? work : item)
   await store.save()
   await broadcast()
@@ -2688,7 +2987,7 @@ function trackWorkProcess(work: WorkRecord, process: ChildProcessWithoutNullStre
   })
 }
 
-async function startWork(input: WorkStartInput): Promise<WorkRecord> {
+async function startWork(input: WorkStartInput, revision = authRevision): Promise<WorkRecord> {
   const data = await store.load()
   const workspace = input.workspaceId
     ? data.workspaces.find((item) => item.id === input.workspaceId)
@@ -2698,39 +2997,43 @@ async function startWork(input: WorkStartInput): Promise<WorkRecord> {
   if (workOperations.has(operationKey)) throw new Error('这个工作区正在创建 Work。')
   workOperations.add(operationKey)
   try {
-    const launched = await launchAstraWorkStart(executable, workspace.path, input, workspace.id, {
-      onExit: (record, code, signal) => { void settleWorkProcess(record, code, signal).catch((error) => console.error('Work observation failed:', error)) },
+    const { session } = await requireRuntimeAuth(revision)
+    const launched = await launchAstraWorkStart(executable, workspace.path, input, workspace.id, session, {
+      onExit: (record, code, signal, stderr) => { void settleWorkProcess(record, code, signal, stderr).catch((error) => console.error('Work settlement failed:', error)) },
     })
+    launched.record.moiOwner = moiOwner(session)
     trackWorkProcess(launched.record, launched.process)
     data.works = [launched.record, ...data.works.filter((item) => item.id !== launched.record.id)]
     await store.save()
-    const record = launched.process.exitCode !== null || launched.process.signalCode !== null
-      ? await settleWorkProcess(launched.record, launched.process.exitCode, launched.process.signalCode) || launched.record
-      : launched.record
+    if (launched.process.exitCode !== null || launched.process.signalCode !== null) {
+      await settleWorkProcess(launched.record, launched.process.exitCode, launched.process.signalCode)
+    }
     await broadcast()
-    return record
+    await requireRuntimeAuth(revision)
+    return data.works.find((work) => work.id === launched.record.id) ?? launched.record
   } finally {
     workOperations.delete(operationKey)
   }
 }
 
 async function refreshWork(id: string): Promise<WorkRecord> {
+  const revision = authRevision
   const data = await store.load()
-  const existing = data.works.find((item) => item.id === id)
+  const existing = data.works.find((item) => item.id === id && item.moiOwner === moiOwner(auth.session))
   if (!existing) throw new Error('没有找到这个 Work。')
   const operationKey = `work:${id}`
   if (workOperations.has(operationKey)) throw new Error('这个 Work 正在更新。')
   workOperations.add(operationKey)
   try {
-    return await observeWork(existing)
+    return await observeWork(existing, revision)
   } finally {
     workOperations.delete(operationKey)
   }
 }
 
-async function continueWork(input: WorkContinueInput): Promise<WorkRecord> {
+async function continueWork(input: WorkContinueInput, revision = authRevision): Promise<WorkRecord> {
   const data = await store.load()
-  const existing = data.works.find((item) => item.id === input.id)
+  const existing = data.works.find((item) => item.id === input.id && item.moiOwner === moiOwner(auth.session))
   if (!existing) throw new Error('没有找到这个 Work。')
   const workspace = data.workspaces.find((item) => item.id === existing.workspaceId)
   if (!workspace) throw new Error('工作区不存在。')
@@ -2739,17 +3042,20 @@ async function continueWork(input: WorkContinueInput): Promise<WorkRecord> {
   if (workOperations.has(operationKey)) throw new Error('这个 Work 正在更新。')
   workOperations.add(operationKey)
   try {
-    const launched = await launchAstraWorkContinue(executable, workspace.path, existing, input.message, {
-      onExit: (record, code, signal) => { void settleWorkProcess(record, code, signal).catch((error) => console.error('Work observation failed:', error)) },
+    const { session } = await requireRuntimeAuth(revision)
+    const launched = await launchAstraWorkContinue(executable, workspace.path, existing, input.message, session, {
+      onExit: (record, code, signal, stderr) => { void settleWorkProcess(record, code, signal, stderr).catch((error) => console.error('Work settlement failed:', error)) },
     })
+    launched.record.moiOwner = moiOwner(session)
     trackWorkProcess(launched.record, launched.process)
     data.works = data.works.map((item) => item.id === input.id ? launched.record : item)
     await store.save()
-    const record = launched.process.exitCode !== null || launched.process.signalCode !== null
-      ? await settleWorkProcess(launched.record, launched.process.exitCode, launched.process.signalCode) || launched.record
-      : launched.record
+    if (launched.process.exitCode !== null || launched.process.signalCode !== null) {
+      await settleWorkProcess(launched.record, launched.process.exitCode, launched.process.signalCode)
+    }
     await broadcast()
-    return record
+    await requireRuntimeAuth(revision)
+    return data.works.find((work) => work.id === launched.record.id) ?? launched.record
   } finally {
     workOperations.delete(operationKey)
   }
@@ -2809,6 +3115,57 @@ function desktopCommands(): DesktopCommands {
       return voiceInputService.requestPermissions()
     },
     openVoicePrivacySettings: (section) => openVoicePrivacySettings(section, (url) => shell.openExternal(url)),
+    checkForUpdates: () => requireUpdateService().check(),
+    downloadUpdate: () => requireUpdateService().download(),
+    installUpdate: async () => {
+      if (hasActiveUpdateOperations()) throw new Error('请等待本机任务和收尾操作完成后再安装更新。')
+      const service = requireUpdateService()
+      const installation = service.installation()
+      if (!installation) throw new Error('更新尚未下载完成。')
+      service.markInstalling()
+      const helperPath = path.join(process.resourcesPath, 'app.asar.unpacked', 'out', 'main', 'update-restart.mjs')
+      const appPath = path.dirname(path.dirname(path.dirname(process.execPath)))
+      try {
+        await access(helperPath)
+        const restart = spawn(process.execPath, [
+          helperPath,
+          appPath,
+          String(process.pid),
+          installation.version,
+          installation.file,
+          installation.sha512,
+          installation.signing,
+          path.join(app.getPath('userData'), 'update-install-error.log'),
+          ...process.argv.slice(1),
+        ], {
+          detached: true,
+          stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+          env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+        })
+        try {
+          await new Promise<void>((resolve, reject) => {
+            restart.once('message', (reply: string | { error: string; detail: string }) => {
+              if (reply === 'prepared') resolve()
+              else if (typeof reply === 'object') reject(new Error(reply.error, { cause: reply.detail }))
+              else reject(new Error(`安装进程返回了未知状态：${String(reply)}`))
+            })
+            restart.once('error', reject)
+            restart.once('exit', (code, signal) => reject(new Error(`安装进程在准备完成前退出（${code ?? signal}）。`)))
+          })
+          if (hasActiveUpdateOperations()) throw new Error('请等待本机任务和收尾操作完成后再安装更新。')
+          restart.send('commit')
+          restart.unref()
+          app.quit()
+        } catch (error) {
+          if (restart.connected) restart.disconnect()
+          throw error
+        }
+      } catch (error) {
+        console.error('Astra Desktop 无法准备更新：', error)
+        service.installationFailed(error)
+        throw error
+      }
+    },
     chooseWorkspace: async () => {
       const result = await dialog.showOpenDialog(window!, {
         title: 'Choose an Astra project',
@@ -3068,7 +3425,8 @@ function desktopCommands(): DesktopCommands {
     refreshWork,
     continueWork,
     createScheduledTask: async (input) => {
-      const task = await requireScheduledTaskService().create(input)
+      const observed = await requireRuntimeAuth()
+      const task = await requireScheduledTaskService().create(input, moiOwner(observed.session))
       await broadcast()
       return task
     },
@@ -3087,6 +3445,7 @@ function desktopCommands(): DesktopCommands {
       await broadcast()
     },
     runScheduledTaskNow: async (id) => {
+      await requireRuntimeAuth()
       const run = await requireScheduledTaskService().runNow(id)
       await broadcast()
       return run
@@ -3096,7 +3455,9 @@ function desktopCommands(): DesktopCommands {
       const data = await store.load()
       const id = workspaceId || activeWorkspace().id
       if (!data.workspaces.some((workspace) => workspace.id === id)) throw new Error('工作区不存在。')
+      const visibleIds = new Set(data.conversations.filter(visibleConversation).map((conversation) => conversation.id))
       return workspaceMemories().listMemories(id)
+        .filter((memory) => !memory.sourceConversationId || visibleIds.has(memory.sourceConversationId))
     },
     createWorkspaceMemory: async (workspaceId, kind, content) => {
       const data = await store.load()
@@ -3124,7 +3485,7 @@ function desktopCommands(): DesktopCommands {
     },
     selectConversation: async (id) => {
       const data = await store.load()
-      const conversation = data.conversations.find((item) => item.id === id)
+      const conversation = data.conversations.find((item) => item.id === id && visibleConversation(item))
       if (!conversation) throw new Error('Conversation not found.')
       data.settings.activeWorkspaceId = conversation.workspaceId
       data.settings.activeConversationId = id
@@ -3156,8 +3517,11 @@ function desktopCommands(): DesktopCommands {
       await interruptConversation(conversationId)
     },
     respondApproval: async (id, decision) => {
+      await requireRuntimeAuth()
       const entry = approvals.get(id)
-      if (!entry) throw new Error('Approval not found.')
+      if (!entry || !store.getCurrent().conversations.some((item) => item.id === entry.approval.conversationId && visibleConversation(item))) {
+        throw new Error('Approval not found.')
+      }
       if (entry.approval.scheduledRunId && decision === 'always') throw new Error('定时任务只允许单次批准或拒绝。')
       await respondToApproval(entry.process, id, decision, async () => {
         if (entry.approval.scheduledRunId) {
@@ -3172,16 +3536,16 @@ function desktopCommands(): DesktopCommands {
     takeoverAutomation: async () => requireDesktopDriver().takeover(),
     resumeAutomation: async () => requireDesktopDriver().resume(),
     stopAutomation: async () => requireDesktopDriver().stop(),
-    startLogin: async () => {
-      if (!executable || !version) throw new Error('请先安装或配置受支持的 Astra CLI，再重新检查。')
-      void loginFlow.start(executable).catch(() => console.error('Failed to publish Astra login state.'))
-      return auth
-    },
     refreshAuth: async () => {
       const connection = await refreshCliConnection()
       await broadcast()
       return connection
     },
+    loginMoi: (deployment) => {
+      if (typeof deployment !== 'string' || !deployment.trim()) throw new Error('请输入 Astra 部署地址。')
+      return changeMoiLogin(deployment)
+    },
+    logoutMoi: () => changeMoiLogin(),
     openWorkspace: async (id) => {
       const data = await store.load()
       const selected = id
@@ -3348,10 +3712,23 @@ async function setupFeatureServices(): Promise<void> {
   voiceInputService.subscribe((state) => {
     window?.webContents.send('astra:voiceState', state)
   })
+  updateService = new UpdateService({
+    packaged: app.isPackaged,
+    currentVersion: app.getVersion(),
+    defaultFeedUrl: buildInfo.updateFeedUrl,
+    preview: buildInfo.updatePreview,
+    runtimeFeedUrl: buildInfo.updateTest ? process.env.ASTRA_DESKTOP_UPDATE_FEED_URL : undefined,
+    allowLoopback: buildInfo.updateTest,
+    updater: electronUpdater.autoUpdater,
+  })
+  updateService.subscribe((state) => desktopIpc.send('astra:updateState', state))
   scheduledTaskService = new ScheduledTaskService({
     store,
     launcher: launchScheduledTask,
     busyChecker: scheduledWorkspaceBusy,
+    authScope: () => !authChange && (auth.state === 'signed_in' || auth.state === 'not_configured')
+      ? { owner: moiOwner(auth.session), generation: auth.session?.generation }
+      : null,
     callbacks: {
       onRunChange: (run) => {
         if (TERMINAL_SCHEDULED_STATUSES.has(run.status)) {
@@ -3367,6 +3744,11 @@ async function setupFeatureServices(): Promise<void> {
       onError: (error) => console.error('Scheduled task error:', errorText(error)),
     },
   })
+}
+
+function requireUpdateService(): UpdateService {
+  if (!updateService) throw new Error('更新服务尚未就绪。')
+  return updateService
 }
 
 function requireScheduledTaskService(): ScheduledTaskService {
@@ -3420,7 +3802,10 @@ async function createWindow(): Promise<void> {
   })
   conversationBrowsers = new ConversationBrowsers(window)
   window.on('close', (event) => {
-    closeGuard.handleClose(event)
+    if (!waitForAuthBeforeQuit(event)) closeGuard.handleClose(event)
+  })
+  window.on('focus', () => {
+    if (executable && !authChange) void readDesktopAuth()
   })
   window.on('closed', () => {
     conversationBrowsers?.destroy()
@@ -3460,16 +3845,43 @@ if (!singleInstanceLock) {
     desktopIpc.register(desktopCommands())
     await setupFeatureServices()
     await createWindow()
+    const autoCheckUpdate = () => {
+      const service = updateService
+      if (!service || ['downloading', 'downloaded', 'installing'].includes(service.snapshot().phase)) return
+      void service.check().catch((error) => console.error('自动检查更新失败：', error))
+    }
+    autoCheckUpdate()
+    updateCheckTimer = setInterval(autoCheckUpdate, 60 * 60_000)
+    const updateFailurePath = path.join(app.getPath('userData'), 'update-install-error.log')
+    try {
+      await access(updateFailurePath)
+      const previousFailurePath = path.join(app.getPath('userData'), 'update-last-error.log')
+      await rename(updateFailurePath, previousFailurePath)
+      const failure = await readFile(previousFailurePath, 'utf8')
+      console.error('Astra Desktop 上次更新失败：', failure)
+      requireUpdateService().reportRestartFailure(`${failure.split('\n', 1)[0]}。诊断记录在 ${previousFailurePath}`)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
     notificationCenter.setPreferences((await store.load()).settings)
     notificationCenter.start()
     await ensureImportedResourcesActivated(
       codexImportRoot(),
       path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), '.codex')),
     ).catch(() => undefined)
+    const deployment = process.env.ASTRA_API_URL
+    if (deployment) {
+      try {
+        configuredMoiDeployment = moiDeploymentUrl(deployment)
+      } catch (error) {
+        await publishAuth({ ...auth, operationError: 'ASTRA_API_URL。' + errorText(error) })
+      }
+    }
     await refreshCliConnection()
     await recoverCollaborationTasksAfterRestart()
     await scheduledTaskService?.start()
     await broadcast()
+    if (updateReadyPath) await writeFile(updateReadyPath, `${process.pid}:${app.getVersion()}`, { flag: 'wx', mode: 0o600 })
   }).catch((error) => {
     console.error('Astra Desktop failed to start:', error)
     dialog.showErrorBox('Astra Desktop could not start', errorText(error))
@@ -3483,9 +3895,9 @@ if (!singleInstanceLock) {
     void scheduledTaskService?.tick().catch((error) => console.error('Scheduled task catch-up failed:', errorText(error)))
   })
   app.on('before-quit', (event) => {
-    if (closeGuard.handleClose(event)) return
+    if (waitForAuthBeforeQuit(event) || closeGuard.handleClose(event)) return
     clearInterval(turnStallWatchdog)
-    loginFlow.stop()
+    clearInterval(updateCheckTimer)
     void collaborationServer?.stop()
     collaborationServer = null
     memoryStore?.close()
@@ -3497,6 +3909,7 @@ if (!singleInstanceLock) {
     void automationBridge?.stop()
     void scheduledTaskService?.stop()
     voiceInputService?.dispose()
+    updateService?.dispose()
     notificationCenter.destroy()
   })
   app.on('activate', () => {

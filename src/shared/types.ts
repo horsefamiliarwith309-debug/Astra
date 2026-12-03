@@ -41,10 +41,19 @@ export interface ModelInfo {
   active: boolean
 }
 
+export interface MoiSession {
+  environment: string
+  astraUrl: string
+  subject: string
+  generation: string
+}
+
 export interface AuthInfo {
-  signedIn: boolean
-  summary: string
-  loginState: 'idle' | 'waiting' | 'error'
+  state: 'checking' | 'no_cli' | 'not_configured' | 'signed_out' | 'authorizing' | 'signing_out'
+    | 'signed_in' | 'refresh_in_progress' | 'reauthentication_required' | 'error'
+  session?: MoiSession
+  summary?: string
+  operationError?: string
 }
 
 export interface Workspace {
@@ -118,6 +127,7 @@ export type ChatMessage = {
   usage?: TokenUsage
   model?: string
   collaborationTaskId?: string
+  moiGeneration?: string
   continuationOfTaskId?: string
   interjection?: boolean
   changes?: WorkspaceChangeSet
@@ -265,7 +275,7 @@ export interface AstraHistoryItem {
   createdAt: string
   updatedAt: string
   messageCount: number
-  status: 'new' | 'update' | 'running'
+  status: 'new' | 'update' | 'running' | 'unclaimed'
 }
 
 export interface WorkspaceChange {
@@ -346,6 +356,7 @@ export interface WorkArtifact {
 
 export interface WorkRecord {
   id: string
+  moiOwner?: string
   workspaceId: string
   goal: string
   doneWhen: string[]
@@ -409,6 +420,7 @@ export interface ScheduledTask {
   createdAt: string
   updatedAt: string
   lastRunAt?: string
+  moiOwner?: string
   lastError?: string
 }
 
@@ -420,6 +432,7 @@ export interface ScheduledTaskRun {
   reasoningEffort?: string
   permissionMode: ScheduledTaskPermissionMode
   trigger: ScheduledTaskRunTrigger
+  moiGeneration?: string
   scheduledFor?: string
   status: ScheduledTaskRunStatus
   createdAt: string
@@ -564,6 +577,7 @@ export interface Conversation {
   subagent?: SubagentMetadata
   scheduledTaskId?: string
   scheduledRunId?: string
+  moiOwner?: string
 }
 
 export type ConversationMetadataPatch = {
@@ -849,8 +863,34 @@ export interface FileAccessSnapshot {
   showGuide: boolean
 }
 
+export type UpdatePhase = 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'installing' | 'up-to-date' | 'unconfigured' | 'unsupported' | 'error'
+
+export interface UpdateProgressSnapshot {
+  percent: number
+  bytesPerSecond: number
+  transferred: number
+  total: number
+}
+
+export interface UpdateSnapshot {
+  phase: UpdatePhase
+  currentVersion: string
+  availableVersion?: string
+  releaseNotes?: string
+  progress?: UpdateProgressSnapshot
+  checkedAt?: string
+  error?: string
+  restartError?: string
+  feedConfigured: boolean
+  canDownload: boolean
+  canInstall: boolean
+}
+
 export interface DesktopSnapshot {
-  auth: AuthInfo
+  auth: AuthInfo & { signedIn: boolean }
+  authRevision: number
+  moiDeployment?: string
+  modelError?: string
   collaborationTasks?: CollaborationTask[]
   build?: {
     commit: string
@@ -867,6 +907,7 @@ export interface DesktopSnapshot {
   scheduledTasks?: ScheduledTask[]
   scheduledRuns?: ScheduledTaskRun[]
   voice?: VoiceInputState
+  update?: UpdateSnapshot
   runningConversationIds: string[]
   quietConversationIds?: string[]
   revision?: number
@@ -885,6 +926,7 @@ export interface DesktopSnapshot {
     activeConversationId: string | null
     notificationsEnabled?: boolean
     notificationDoNotDisturb?: boolean
+    moiDeployment?: string
   }
 }
 
@@ -901,6 +943,9 @@ export type DesktopApi = {
   checkVoicePermissions(): Promise<VoicePermissionSnapshot>
   requestVoicePermissions(): Promise<VoicePermissionSnapshot>
   openVoicePrivacySettings(section: 'microphone' | 'speech' | 'dictation'): Promise<void>
+  checkForUpdates(): Promise<UpdateSnapshot>
+  downloadUpdate(): Promise<UpdateSnapshot>
+  installUpdate(): Promise<void>
   chooseWorkspace(): Promise<Workspace | null>
   addWorkspace(path: string): Promise<Workspace>
   createWorkspace(name: string): Promise<Workspace>
@@ -925,9 +970,9 @@ export type DesktopApi = {
   newConversation(): Promise<Conversation>
   getWorkspaceBriefing(workspaceId?: string): Promise<WorkspaceBriefing>
   getUsageSummary(range: UsageRange, workspaceId?: string): Promise<UsageSummary>
-  startWork(input: WorkStartInput): Promise<WorkRecord>
+  startWork(input: WorkStartInput, revision: number): Promise<WorkRecord>
   refreshWork(id: string): Promise<WorkRecord>
-  continueWork(input: WorkContinueInput): Promise<WorkRecord>
+  continueWork(input: WorkContinueInput, revision: number): Promise<WorkRecord>
   createScheduledTask(input: ScheduledTaskInput): Promise<ScheduledTask>
   updateScheduledTask(id: string, patch: ScheduledTaskPatch): Promise<ScheduledTask>
   setScheduledTaskEnabled(id: string, enabled: boolean): Promise<ScheduledTask>
@@ -948,7 +993,7 @@ export type DesktopApi = {
   retryCollaborationTask(taskId: string): Promise<CollaborationTask>
   continueCollaborationTask(taskId: string): Promise<Conversation>
   listAstraHistory(): Promise<AstraHistoryItem[]>
-  importHistory(sourcePaths: string[]): Promise<{ imported: number; updated: number }>
+  importHistory(sourcePaths: string[], revision?: number): Promise<{ imported: number; updated: number }>
   importCodex(options?: CodexImportOptions): Promise<CodexImportResult>
   resetCodexImport(): Promise<CodexImportResetResult>
   detectCodex(options?: CodexImportOptions): Promise<CodexDetection>
@@ -967,7 +1012,7 @@ export type DesktopApi = {
   branchFromMessage(conversationId: string, messageId: string): Promise<Conversation>
   resendMessage(conversationId: string, messageId: string, text: string): Promise<void>
   regenerateMessage(conversationId: string, messageId: string): Promise<void>
-  sendMessage(text: string, files?: FileAttachmentInput[], target?: ConversationTarget, mode?: SendMessageMode): Promise<SendMessageResult>
+  sendMessage(text: string, files?: FileAttachmentInput[], target?: ConversationTarget, mode?: SendMessageMode, revision?: number): Promise<SendMessageResult>
   updateConversationModel(target: ConversationTarget, patch: Partial<ConversationModelSelection>): Promise<void>
   updateQueuedMessage(conversationId: string, messageId: string, text: string): Promise<void>
   cancelQueuedMessage(conversationId: string, messageId: string): Promise<void>
@@ -988,8 +1033,9 @@ export type DesktopApi = {
   takeoverAutomation(): Promise<AutomationState>
   resumeAutomation(): Promise<AutomationState>
   stopAutomation(): Promise<AutomationState>
-  startLogin(): Promise<AuthInfo>
   refreshAuth(): Promise<AuthInfo>
+  loginMoi(deployment: string): Promise<AuthInfo>
+  logoutMoi(): Promise<AuthInfo>
   openWorkspace(id?: string): Promise<void>
   browser: {
     open(target: ConversationTarget, url?: string): Promise<BrowserSnapshot>
@@ -1008,6 +1054,7 @@ export type DesktopApi = {
   onSnapshot(listener: (snapshot: DesktopSnapshot) => void): () => void
   onBrowserState(listener: (event: { scope: string; state: BrowserSnapshot }) => void): () => void
   onAutomationState(listener: (state: AutomationState) => void): () => void
+  onUpdateState(listener: (state: UpdateSnapshot) => void): () => void
   onVoiceState(listener: (state: VoiceInputState) => void): () => void
   onCodexImportProgress(listener: (progress: CodexImportProgress) => void): () => void
 }

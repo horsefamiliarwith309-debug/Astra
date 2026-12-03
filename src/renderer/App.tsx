@@ -61,7 +61,7 @@ import {
 import zhCN from 'antd/locale/zh_CN'
 import { MAX_FILE_ATTACHMENTS } from '@shared/constants'
 import { classifyFile, FILE_ACCEPT, formatFileSize, maxBytesForFile } from '@shared/files'
-import type { AutomationState, ChatMessage, CodexDetection, CodexImportOptions, CodexImportProgress, Conversation, ConversationMetadataPatch, ConversationTarget, DesktopApi, DesktopSnapshot, DocumentPreview, ExternalCapabilities, FileAttachmentInput, McpTestResult, NotificationTarget, PermissionMode, SendMessageMode, TaskCheckpoint, Workspace, WorkspaceMetadataPatch } from '@shared/types'
+import type { AuthInfo, AutomationState, ChatMessage, CodexDetection, CodexImportOptions, CodexImportProgress, Conversation, ConversationMetadataPatch, ConversationTarget, DesktopApi, DesktopSnapshot, DocumentPreview, ExternalCapabilities, FileAttachmentInput, McpTestResult, NotificationTarget, PermissionMode, SendMessageMode, TaskCheckpoint, UpdateSnapshot, Workspace, WorkspaceMetadataPatch } from '@shared/types'
 import { conversationTargetKey, VISIBLE_PERMISSION_MODES } from '@shared/types'
 import { conversationModel } from '@shared/conversation-model'
 import { DEFAULT_APPEARANCE, normalizeAppearance, resolveThemeMode, type AppearancePreferences, type ResolvedThemeMode } from '@shared/appearance'
@@ -89,6 +89,7 @@ import { CollaborationCenter } from './CollaborationCenter'
 import { FileAccessControl } from './FileAccessControl'
 import { BuildFossil, WycccMoment, WycccObservatory } from './WycccSecrets'
 import { isWycccQuery, nextClickTimes, useWycccSecrets } from './wyccc-secrets'
+import { UpdateSettings } from './UpdateSettings'
 import { acceptSnapshot, applyMessageDelta } from './streamed-messages'
 import { MemoryCenter } from './MemoryCenter'
 import { NotificationButton, NotificationSettings } from './NotificationCenter'
@@ -186,6 +187,23 @@ type SidebarDisplayGroup = {
   showAll?: boolean
 }
 
+const authLabels: Record<AuthInfo['state'], string> = {
+  checking: '正在检查 Astra CLI',
+  no_cli: '未找到 Astra CLI',
+  not_configured: '尚未登录 MOI',
+  signed_out: '已退出本机 MOI',
+  authorizing: '请在浏览器中完成登录',
+  signing_out: '正在退出本机 MOI',
+  signed_in: '已登录 MOI',
+  refresh_in_progress: '正在刷新 MOI 凭证',
+  reauthentication_required: '需要重新登录 MOI',
+  error: '无法读取 MOI 登录状态',
+}
+
+const moiLoginAvailable = (state: AuthInfo['state']) => (
+  state === 'not_configured' || state === 'signed_out' || state === 'reauthentication_required' || state === 'error'
+)
+
 function Sidebar({
   snapshot,
   activeWorkspace,
@@ -205,6 +223,8 @@ function Sidebar({
   onOpenWork,
   onOpenScheduled,
   onSettings,
+  onMoiLogin,
+  onMoiLogout,
   onCollapse,
   onClose,
   onLogo,
@@ -238,6 +258,8 @@ function Sidebar({
   onOpenWork: () => void
   onOpenScheduled: () => void
   onSettings: () => void
+  onMoiLogin: () => void
+  onMoiLogout: () => void
   onCollapse: () => void
   onClose?: () => void
   onLogo: () => void
@@ -600,11 +622,27 @@ function Sidebar({
         )}
       </nav>
       <div className="sidebar-footer">
-        <button type="button" className="account-row" onClick={onSettings}>
-          <span className={`account-dot ${snapshot.auth.signedIn ? 'online' : ''}`} />
-          <span>{snapshot.auth.signedIn ? 'Astra 已连接' : '需要登录'}</span>
-          <SettingOutlined />
-        </button>
+        {snapshot.auth.state === 'signed_in' ? (
+          <Dropdown trigger={['click']} placement="topLeft" menu={{
+            items: [
+              { key: 'switch', label: '切换 MOI 账号', onClick: onMoiLogin },
+              { key: 'settings', label: '连接设置', onClick: onSettings },
+              { key: 'logout', label: '退出本机 MOI 登录', danger: true, onClick: onMoiLogout },
+            ],
+          }}>
+            <button type="button" className="account-row" aria-label="MOI 账号菜单" title={snapshot.auth.session?.subject}>
+              <span className="account-dot online" />
+              <span>{snapshot.auth.session?.subject}</span>
+              <DownOutlined />
+            </button>
+          </Dropdown>
+        ) : (
+          <button type="button" className="account-row" onClick={moiLoginAvailable(snapshot.auth.state) ? onMoiLogin : onSettings}>
+            <span className="account-dot" />
+            <span>{moiLoginAvailable(snapshot.auth.state) ? '登录 MOI' : authLabels[snapshot.auth.state]}</span>
+            <SettingOutlined />
+          </button>
+        )}
         <div className="version-row">Astra CLI {snapshot.astraVersion || '检测中'}</div>
       </div>
     </aside>
@@ -820,8 +858,20 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   const [drafts, setDrafts] = useState<Record<string, ComposerDraft>>({})
   const [sendingScopes, setSendingScopes] = useState<Set<string>>(() => new Set())
   const submittingRef = useRef(new Set<string>())
+  const [updateState, setUpdateState] = useState<UpdateSnapshot>()
+  const [updateBusy, setUpdateBusy] = useState(false)
+  const [updateActionError, setUpdateActionError] = useState('')
+  const [updateRestarting, setUpdateRestarting] = useState(false)
+  const updateClick = useRef(false)
+  const updateHandoff = useRef(false)
+  const composerDirty = useRef(false)
+  const attachmentReads = useRef(0)
   const [error, setError] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [moiLoginOpen, setMoiLoginOpen] = useState(false)
+  const [moiDeployment, setMoiDeployment] = useState('')
+  const [moiSubmitting, setMoiSubmitting] = useState(false)
+  const [moiError, setMoiError] = useState('')
   const [workspaceCreatorOpen, setWorkspaceCreatorOpen] = useState(false)
   const [workspaceName, setWorkspaceName] = useState('')
   const [creatingWorkspace, setCreatingWorkspace] = useState(false)
@@ -881,6 +931,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const followLatestRef = useRef(true)
   const documentRequestRef = useRef(0)
+  const accountRevisionRef = useRef(0)
   const inputRef = useRef<ComponentRef<typeof Input.TextArea>>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const logoClickTimes = useRef<number[]>([])
@@ -895,8 +946,13 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
     }
   }, [])
 
+  useEffect(() => window.astraDesktop.onUpdateState(setUpdateState), [])
+
   useEffect(() => {
-    const unsubscribe = window.astraDesktop.onSnapshot((next) => setSnapshot((current) => acceptSnapshot(current, next)))
+    const unsubscribe = window.astraDesktop.onSnapshot((next) => {
+      accountRevisionRef.current = Math.max(accountRevisionRef.current, next.authRevision)
+      setSnapshot((current) => acceptSnapshot(current, next))
+    })
     const unsubscribeEvents = window.astraDesktop.onEvent((event) => {
       if (event.messageDelta) setSnapshot((current) => applyMessageDelta(current, event))
     })
@@ -935,6 +991,12 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
     secrets.celebrateHandshake()
   }, [snapshot, secrets.celebrateHandshake])
 
+  useEffect(() => {
+    if (snapshot?.auth.state !== 'refresh_in_progress') return
+    const timer = window.setInterval(() => void window.astraDesktop.refreshAuth(), 3_000)
+    return () => window.clearInterval(timer)
+  }, [snapshot?.auth.state])
+
   const conversation = snapshot?.conversations.find((item) => item.id === snapshot.settings.activeConversationId) || null
   const codexHistoryOnly = conversation?.source === 'codex' && conversation.resumeUnavailable
   const conversationReadOnly = codexHistoryOnly || Boolean(conversation?.snapshotReadError)
@@ -943,9 +1005,6 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   ))
   const queuedMessages = conversation?.messages.filter((message) => message.role === 'user' && message.status === 'queued') || []
   const running = snapshot?.runningConversationIds.includes(conversation?.id || '') || false
-  const authWaiting = snapshot?.auth.loginState === 'waiting'
-  const authFailed = snapshot?.auth.loginState === 'error'
-  const loginLabel = authWaiting ? '等待授权' : authFailed ? '重新登录' : '登录并连接'
   const approval = snapshot?.approvals.find((item) => item.conversationId === conversation?.id) || null
   const scheduledApproval = snapshot?.approvals.find((item) => item.scheduledRunId && (view !== 'chat' || item.conversationId !== conversation?.id)) || null
   const activeWorkspace = snapshot?.workspaces.find((item) => item.id === snapshot?.settings.activeWorkspaceId)
@@ -958,6 +1017,8 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   const composerKey = conversationTargetKey(conversationTarget)
   const { text: draft, files: pendingFiles } = drafts[composerKey] || EMPTY_COMPOSER
   const sending = sendingScopes.has(composerKey)
+  composerDirty.current = Object.values(drafts).some((entry) => Boolean(entry.text || entry.files.length))
+    || sendingScopes.size > 0 || Boolean(queuedEditValue || messageEditValue)
   const updateDraft = useCallback((update: (current: ComposerDraft) => ComposerDraft) => {
     setDrafts((current) => {
       const next = update(current[composerKey] || EMPTY_COMPOSER)
@@ -1005,6 +1066,28 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
     setSelectedIds((current) => current.filter((id) => conversations.some((conversation) => conversation.id === id)))
   }, [conversations])
 
+
+  useEffect(() => {
+    setDrafts({})
+    setAstraImportOpen(false)
+    setQueuedEditTarget(null)
+    setQueuedEditValue('')
+    setMessageEditTarget(null)
+    setMessageEditValue('')
+    setDispatchTarget(null)
+    setReferenceOpen(false)
+    setContextOpen(false)
+    setRenameTarget(null)
+    setGroupTarget(null)
+    setNotificationTarget(null)
+    setPaletteSearch([])
+    setError('')
+    documentRequestRef.current += 1
+    setDocumentPreview(null)
+    setDocumentLoading(false)
+    setDocumentError('')
+    setBrowserOpen(false)
+  }, [snapshot?.authRevision])
 
   const handleChatScroll = useCallback(() => {
     const element = scrollRef.current
@@ -1435,6 +1518,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
+      if (updateHandoff.current) return
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'n') {
         event.preventDefault()
         newConversation()
@@ -1625,25 +1709,35 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   }, [])
 
   async function addFiles(files: File[]) {
-    if (files.length === 0) return
+    if (files.length === 0 || updateHandoff.current) return
     const available = MAX_FILE_ATTACHMENTS - pendingFiles.length
     if (available <= 0) {
       message.warning('每条消息最多添加 4 个文件。')
       return
     }
     if (files.length > available) message.warning(`每条消息最多添加 4 个文件，已忽略多余文件。`)
+    const revision = accountRevisionRef.current
+    attachmentReads.current += 1
     const results = await Promise.allSettled(files.slice(0, available).map(readAttachment))
+    attachmentReads.current -= 1
+    if (revision !== accountRevisionRef.current) return
     const accepted = results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])
-    if (accepted.length) setPendingFiles((current) => [...current, ...accepted].slice(0, MAX_FILE_ATTACHMENTS))
+    if (accepted.length) {
+      composerDirty.current = true
+      setPendingFiles((current) => [...current, ...accepted].slice(0, MAX_FILE_ATTACHMENTS))
+    }
     const rejected = results.find((result) => result.status === 'rejected')
     if (rejected?.status === 'rejected') message.error(rejected.reason instanceof Error ? rejected.reason.message : String(rejected.reason))
   }
 
   async function submit(mode: SendMessageMode = 'steer') {
+    if (updateHandoff.current) return
     const text = draft.trim()
     if (conversationReadOnly || (!text && pendingFiles.length === 0) || submittingRef.current.has(composerKey) || checkpointBusy) return
     const files = pendingFiles
+    const revision = accountRevisionRef.current
     const restoreDraft = () => {
+      if (revision !== accountRevisionRef.current) return
       updateDraft((current) => ({
         text: [draft, current.text].filter(Boolean).join('\n'),
         files: [...files, ...current.files].slice(0, MAX_FILE_ATTACHMENTS),
@@ -1656,7 +1750,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
     inputRef.current?.focus()
     let failure: string | undefined
     try {
-      const result = await window.astraDesktop.sendMessage(text, files, conversationTarget, mode)
+      const result = await window.astraDesktop.sendMessage(text, files, conversationTarget, mode, snapshot?.authRevision)
       if (!result.ok) {
         if (!result.recorded) restoreDraft()
         failure = result.error
@@ -1671,6 +1765,33 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
     if (failure) {
       setError(failure)
       message.error(failure)
+    }
+  }
+
+  const update = updateState ?? snapshot?.update
+
+  async function updateAndRestart() {
+    if (!update || updateClick.current || !(update.canInstall || update.canDownload)) return
+    updateClick.current = true
+    setUpdateActionError('')
+    setUpdateBusy(true)
+    try {
+      if (!update.canInstall) {
+        const downloaded = await window.astraDesktop.downloadUpdate()
+        if (!downloaded.canInstall) throw new Error(downloaded.error || '下载未返回可安装的更新包。')
+      }
+      if (composerDirty.current || attachmentReads.current) {
+        throw new Error('更新已下载。请先处理未发送的消息或附件，再更新并重启。')
+      }
+      updateHandoff.current = true
+      setUpdateRestarting(true)
+      await window.astraDesktop.installUpdate()
+    } catch (error) {
+      setUpdateActionError(error instanceof Error ? error.message : String(error))
+      updateHandoff.current = false
+      setUpdateRestarting(false)
+      updateClick.current = false
+      setUpdateBusy(false)
     }
   }
 
@@ -1781,6 +1902,51 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
       setWorkspaceMetadataBusy(false)
     })
   }
+  const { auth } = snapshot
+  const authBusy = auth.state === 'authorizing' || auth.state === 'signing_out'
+  const showMoiLogin = () => {
+    setSettingsOpen(false)
+    setMoiDeployment(snapshot.moiDeployment || '')
+    setMoiError('')
+    setMoiLoginOpen(true)
+  }
+  const submitMoiLogin = async () => {
+    if (moiSubmitting || !moiDeployment.trim()) return
+    setMoiSubmitting(true)
+    setMoiError('')
+    try {
+      const result = await window.astraDesktop.loginMoi(moiDeployment.trim())
+      if (result.operationError || result.state !== 'signed_in') {
+        setMoiError(result.operationError || result.summary || authLabels[result.state])
+      } else {
+        setMoiLoginOpen(false)
+      }
+    } catch (cause) {
+      setMoiError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setMoiSubmitting(false)
+    }
+  }
+  const confirmMoiLogout = () => {
+    setSettingsOpen(false)
+    modal.confirm({
+      title: '退出本机 MOI 登录？',
+      content: 'Astra Desktop 和同一凭证目录下的本机 Astra CLI 都会退出此账号。',
+      okText: '退出本机登录',
+      cancelText: '取消',
+      okButtonProps: { danger: true },
+      onOk: () => execute(async () => {
+        const result = await window.astraDesktop.logoutMoi()
+        if (result.operationError || result.state !== 'signed_out') {
+          throw new Error(result.operationError || result.summary || authLabels[result.state])
+        }
+      }),
+    })
+  }
+  const refreshMoiStatus = () => void execute(() => window.astraDesktop.refreshAuth())
+  const moiLoginButton = moiLoginAvailable(auth.state)
+    ? <Button type="primary" onClick={showMoiLogin} disabled={moiSubmitting}>登录 MOI</Button>
+    : undefined
   const sidebarProps = {
     snapshot,
     activeWorkspace,
@@ -1807,6 +1973,8 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
     onOpenWork: openWorkView,
     onOpenScheduled: openScheduledView,
     onSettings: () => setSettingsOpen(true),
+    onMoiLogin: showMoiLogin,
+    onMoiLogout: confirmMoiLogout,
     onCollapse: () => setConversationPanelOpen(false),
     onToggleBatch: toggleBatch,
     onSelectionChange: setSelectedIds,
@@ -1828,17 +1996,28 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   }
 
   return (
-    <div className="desktop-shell">
+    <div className="desktop-shell" inert={updateRestarting || undefined}>
       <div className={`desktop-navigation ${conversationPanelOpen ? '' : 'is-collapsed'}`}>
         <div className="desktop-sidebar"><Sidebar {...sidebarProps} /></div>
       </div>
       <main className="main-panel">
+        {update && (update.canDownload || update.canInstall || update.restartError || updateBusy) && (
+          <Alert
+            className="update-banner"
+            showIcon
+            type={updateActionError || update.error || update.restartError ? 'error' : 'info'}
+            title={updateRestarting ? '正在准备更新并重启' : update.restartError ? '上次更新失败' : `Astra Desktop ${update.availableVersion} 可更新`}
+            description={updateActionError || update.restartError || update.error}
+            action={(update.canDownload || update.canInstall || updateBusy)
+              && <Button type="primary" loading={updateBusy} onClick={() => void updateAndRestart()}>更新并重启</Button>}
+          />
+        )}
         {view === 'scheduled' ? (
-          <ScheduledTasksCenter snapshot={snapshot} onBack={() => setView('chat')} onRefreshSnapshot={refresh} />
+          <ScheduledTasksCenter key={snapshot.authRevision} snapshot={snapshot} onBack={() => setView('chat')} onRefreshSnapshot={refresh} />
         ) : view === 'work' ? (
-          <WorkCenter snapshot={snapshot} onBack={() => setView('chat')} onRefreshSnapshot={refresh} />
+          <WorkCenter key={snapshot.authRevision} snapshot={snapshot} onBack={() => setView('chat')} onRefreshSnapshot={refresh} />
         ) : view === 'memory' ? (
-          <MemoryCenter snapshot={snapshot} onBack={() => setView('chat')} />
+          <MemoryCenter key={snapshot.authRevision} snapshot={snapshot} onBack={() => setView('chat')} />
         ) : view === 'imports' ? (
           <DataImportView
             snapshot={snapshot}
@@ -1883,6 +2062,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
           />
         ) : view === 'collaboration' ? (
           <CollaborationCenter
+            key={`collaboration:${snapshot.authRevision}`}
             snapshot={snapshot}
             onBack={() => setView('chat')}
             onRefresh={refresh}
@@ -1893,12 +2073,14 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
           />
         ) : view === 'capabilities' ? (
           <CapabilityCenter
+            key={`capabilities:${snapshot.authRevision}`}
             snapshot={snapshot}
             onBack={() => setView('chat')}
             onRefreshSnapshot={refresh}
           />
         ) : view === 'usage' ? (
           <UsageDashboard
+            key={`usage:${snapshot.authRevision}`}
             snapshot={snapshot}
             onBack={() => setView('chat')}
             onRefresh={refresh}
@@ -1978,28 +2160,15 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
           </div>
         </header>
 
-        {!snapshot.auth.signedIn && (
+        {(auth.state !== 'signed_in' || auth.operationError) && (
           <Alert
             className="connection-alert"
-            type={authFailed ? 'error' : 'warning'}
+            type={auth.state === 'error' || auth.operationError ? 'error' : authBusy || auth.state === 'refresh_in_progress' ? 'info' : 'warning'}
             showIcon
-            title={authWaiting ? '等待浏览器授权' : authFailed ? 'Astra 登录未完成' : 'Astra 尚未连接'}
-            description={snapshot.auth.summary}
-            action={(
-              <div className="connection-actions">
-                <Button
-                  type="primary"
-                  size="small"
-                  icon={<LinkOutlined />}
-                  loading={authWaiting}
-                  disabled={authWaiting || !snapshot.astraVersion}
-                  onClick={() => void execute(() => window.astraDesktop.startLogin())}
-                >
-                  {loginLabel}
-                </Button>
-                {!authWaiting && <Button className="connection-recheck" size="small" onClick={() => void execute(() => window.astraDesktop.refreshAuth(), '登录状态已刷新')}>重新检查</Button>}
-              </div>
-            )}
+            title={authLabels[auth.state]}
+            description={auth.operationError || auth.summary}
+            action={moiLoginButton || (auth.state === 'no_cli' || auth.state === 'refresh_in_progress'
+              ? <Button onClick={refreshMoiStatus}>重新检查</Button> : undefined)}
           />
         )}
         {error && <Alert className="error-alert" type="error" showIcon closable={{ onClose: () => setError('') }} title="操作失败" description={error} />}
@@ -2097,7 +2266,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
               </div>
               <div className="welcome-hint"><KeyOutlined /> Enter 发送 · Shift + Enter 换行 · 支持粘贴图片与拖拽文件 · ⌘N 新建会话</div>
             </div>
-            {activeWorkspace && <WorkspaceBriefingPanel workspaceId={activeWorkspace.id} compact />}
+            {activeWorkspace && <WorkspaceBriefingPanel key={`${snapshot.authRevision}:${activeWorkspace.id}`} workspaceId={activeWorkspace.id} compact />}
             </div>
           )}
         </div>
@@ -2300,6 +2469,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
         )}
         {view === 'chat' && (
           <ContextDrawer
+            key={`context:${snapshot.authRevision}`}
             open={contextOpen}
             onClose={() => setContextOpen(false)}
             conversation={conversation}
@@ -2326,7 +2496,32 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
         )}
       </main>
 
+      <Modal
+        open={moiLoginOpen}
+        title={auth.session && auth.state !== 'reauthentication_required' ? '切换 MOI 账号' : '登录 MOI'}
+        okText="登录 MOI"
+        cancelText="取消"
+        onOk={() => void submitMoiLogin()}
+        onCancel={() => { if (!moiSubmitting) setMoiLoginOpen(false) }}
+        confirmLoading={moiSubmitting}
+        okButtonProps={{ disabled: !moiDeployment.trim() }}
+        keyboard={!moiSubmitting}
+        closable={!moiSubmitting}
+        mask={{ closable: !moiSubmitting }}
+        destroyOnHidden
+      >
+        <div className="work-creator">
+          <label htmlFor="moi-deployment">Astra 部署地址</label>
+          <Input id="moi-deployment" value={moiDeployment} disabled={moiSubmitting} onChange={(event) => setMoiDeployment(event.target.value)}
+            autoComplete="url" placeholder="https://astra.example.com" onPressEnter={() => void submitMoiLogin()} />
+          {moiSubmitting && <Alert showIcon type="info" title="请在浏览器中完成登录" />}
+          {moiError && <Alert showIcon type="error" title="MOI 登录未完成" description={moiError} />}
+        </div>
+      </Modal>
+
       <AstraImportModal
+        key={`astra-history:${snapshot.authRevision}`}
+        authRevision={snapshot.authRevision}
         open={astraImportOpen}
         onClose={() => setAstraImportOpen(false)}
         onImported={(result) => {
@@ -2337,6 +2532,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
 
       {activeWorkspace && (
         <ConversationReferenceModal
+          key={`references:${snapshot.authRevision}`}
           open={referenceOpen}
           workspace={activeWorkspace}
           currentConversationId={conversation?.id || ''}
@@ -2639,24 +2835,34 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
           </section>
           <section className="settings-section">
             <h3>应用更新</h3>
-            <p className="settings-help">请退出应用，再手动安装发布渠道提供的新版 DMG。</p>
+            {update && (
+              <UpdateSettings
+                value={update}
+                updating={updateBusy}
+                actionError={updateActionError}
+                onCheck={() => window.astraDesktop.checkForUpdates()}
+                onUpdate={() => void updateAndRestart()}
+              />
+            )}
           </section>
           <section className="settings-section settings-connection">
             <h3>连接</h3>
-            <div className="connection-status"><span className={`account-dot ${snapshot.auth.signedIn ? 'online' : ''}`} /><div><strong>{snapshot.auth.signedIn ? '已登录 MOI' : authWaiting ? '等待浏览器授权' : authFailed ? '登录未完成' : '未登录'}</strong><p>{snapshot.auth.summary}</p></div></div>
+            <div className="connection-status">
+              <span className={`account-dot ${auth.state === 'signed_in' ? 'online' : ''}`} />
+              <div>
+                <strong>{authLabels[auth.state]}</strong>
+                {auth.session && <p>{auth.session.subject}<br />{auth.session.astraUrl}</p>}
+                {auth.summary && <p>{auth.summary}</p>}
+              </div>
+            </div>
+            {auth.operationError && <Alert className="work-alert" type="error" showIcon title={auth.operationError} />}
             <div className="settings-button-row">
-              {!snapshot.auth.signedIn && snapshot.astraVersion && (
-                <Button
-                  type="primary"
-                  icon={<LinkOutlined />}
-                  loading={authWaiting}
-                  disabled={authWaiting || !snapshot.astraVersion}
-                  onClick={() => void execute(() => window.astraDesktop.startLogin())}
-                >
-                  {loginLabel}
-                </Button>
+              {moiLoginButton}
+              <Button icon={<ReloadOutlined />} disabled={authBusy || auth.state === 'checking'} onClick={refreshMoiStatus}>刷新登录状态</Button>
+              {auth.state === 'signed_in' && <Button onClick={showMoiLogin}>切换 MOI 账号</Button>}
+              {auth.session && !authBusy && auth.state !== 'refresh_in_progress' && (
+                <Button danger onClick={confirmMoiLogout}>退出本机 MOI 登录</Button>
               )}
-              <Button icon={<ReloadOutlined />} disabled={authWaiting} onClick={() => void execute(() => window.astraDesktop.refreshAuth(), '登录状态已刷新')}>刷新登录状态</Button>
             </div>
             <button
               type="button"
@@ -2676,6 +2882,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
           </section>
           <section className="settings-section">
             <h3>默认模型</h3>
+            {snapshot.modelError && <Alert className="work-alert" type="error" showIcon title="读取模型失败" description={snapshot.modelError} />}
             <Select
               value={snapshot.settings.model}
               disabled={running}
