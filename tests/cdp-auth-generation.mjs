@@ -163,7 +163,7 @@ async function arm(command, replacement = true, selectedBinary = binary) {
   await writeFile(beforeLaunch, JSON.stringify({ command, replacement, selectedBinary }))
 }
 
-const writeFailure = (expression) => evaluate(`${expression}.then(() => "", (error) => error.message)`)
+const writeFailure = (expression) => evaluate(`${expression}.then((result) => result?.ok === false ? result.error : "", (error) => error.message)`)
 const revision = () => evaluate('window.astraDesktop.getSnapshot().then(({ authRevision }) => authRevision)')
 const firstAccountReady = () => waitFor('window.astraDesktop?.getSnapshot().then((state) => state.auth.session?.subject === "account-a")', 'the first account to load')
 

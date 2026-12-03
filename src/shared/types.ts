@@ -1,6 +1,7 @@
 import type { FileAttachmentKind } from '@shared/files'
 import type { AutomationState } from '@shared/automation'
 import type { ThemeMode, ThemePreset } from '@shared/appearance'
+import type { UsageRange, UsageSummary } from './usage'
 
 export type {
   AutomationMode,
@@ -14,6 +15,17 @@ export type {
 export const PERMISSION_MODES = ['prompt', 'accept_edits', 'plan', 'deny', 'auto', 'bypass'] as const
 export type PermissionMode = (typeof PERMISSION_MODES)[number]
 export const VISIBLE_PERMISSION_MODES = ['prompt', 'auto', 'bypass'] as const
+export type ConversationTarget = { workspaceId: string; conversationId: string | null }
+
+export type SendMessageMode = 'steer' | 'queue'
+
+export type SendMessageResult = { ok: true } | { ok: false; error: string; recorded: boolean }
+
+export type ConversationModelSelection = { model: string; reasoningEffort?: string }
+
+export function conversationTargetKey(target: ConversationTarget): string {
+  return JSON.stringify([target.workspaceId, target.conversationId])
+}
 export const WORKSPACE_COLORS = ['terracotta', 'blue', 'green', 'gold', 'purple', 'cyan', 'pink', 'slate'] as const
 export type WorkspaceColor = (typeof WORKSPACE_COLORS)[number]
 export const WORKSPACE_SHAPES = ['rounded', 'circle', 'square', 'diamond'] as const
@@ -117,6 +129,7 @@ export type ChatMessage = {
   collaborationTaskId?: string
   moiGeneration?: string
   continuationOfTaskId?: string
+  interjection?: boolean
   changes?: WorkspaceChangeSet
   checkpointIds?: string[]
   attachments?: FileAttachment[]
@@ -262,7 +275,7 @@ export interface AstraHistoryItem {
   createdAt: string
   updatedAt: string
   messageCount: number
-  status: 'new' | 'update' | 'running'
+  status: 'new' | 'update' | 'running' | 'unclaimed'
 }
 
 export interface WorkspaceChange {
@@ -533,7 +546,9 @@ export interface Conversation {
   title: string
   titleOverride?: string
   model: string
+  modelSelection?: ConversationModelSelection
   messages: ChatMessage[]
+  snapshotMessageCount?: number
   messageCount?: number
   preview?: string
   collaborationNoticeIds?: string[]
@@ -954,6 +969,7 @@ export type DesktopApi = {
   updateSettings(input: Partial<DesktopSnapshot['settings']>): Promise<void>
   newConversation(): Promise<Conversation>
   getWorkspaceBriefing(workspaceId?: string): Promise<WorkspaceBriefing>
+  getUsageSummary(range: UsageRange, workspaceId?: string): Promise<UsageSummary>
   startWork(input: WorkStartInput, revision: number): Promise<WorkRecord>
   refreshWork(id: string): Promise<WorkRecord>
   continueWork(input: WorkContinueInput, revision: number): Promise<WorkRecord>
@@ -977,7 +993,7 @@ export type DesktopApi = {
   retryCollaborationTask(taskId: string): Promise<CollaborationTask>
   continueCollaborationTask(taskId: string): Promise<Conversation>
   listAstraHistory(): Promise<AstraHistoryItem[]>
-  importHistory(sourcePaths: string[]): Promise<{ imported: number; updated: number }>
+  importHistory(sourcePaths: string[], revision?: number): Promise<{ imported: number; updated: number }>
   importCodex(options?: CodexImportOptions): Promise<CodexImportResult>
   resetCodexImport(): Promise<CodexImportResetResult>
   detectCodex(options?: CodexImportOptions): Promise<CodexDetection>
@@ -996,7 +1012,8 @@ export type DesktopApi = {
   branchFromMessage(conversationId: string, messageId: string): Promise<Conversation>
   resendMessage(conversationId: string, messageId: string, text: string): Promise<void>
   regenerateMessage(conversationId: string, messageId: string): Promise<void>
-  sendMessage(text: string, files?: FileAttachmentInput[], revision?: number): Promise<void>
+  sendMessage(text: string, files?: FileAttachmentInput[], target?: ConversationTarget, mode?: SendMessageMode, revision?: number): Promise<SendMessageResult>
+  updateConversationModel(target: ConversationTarget, patch: Partial<ConversationModelSelection>): Promise<void>
   updateQueuedMessage(conversationId: string, messageId: string, text: string): Promise<void>
   cancelQueuedMessage(conversationId: string, messageId: string): Promise<void>
   flushQueuedMessages(conversationId: string): Promise<void>
@@ -1010,7 +1027,7 @@ export type DesktopApi = {
   writeClipboard(text: string): Promise<void>
   exportConversation(id: string, format: 'markdown' | 'json'): Promise<string | null>
   reviewConversationChanges(conversationId: string, messageId: string): Promise<{ patch: string }>
-  interrupt(): Promise<void>
+  interrupt(conversationId?: string): Promise<void>
   respondApproval(id: string, decision: 'allow_once' | 'always' | 'deny'): Promise<void>
   getAutomationState(): Promise<AutomationState>
   takeoverAutomation(): Promise<AutomationState>
@@ -1021,21 +1038,21 @@ export type DesktopApi = {
   logoutMoi(): Promise<AuthInfo>
   openWorkspace(id?: string): Promise<void>
   browser: {
-    open(url?: string): Promise<BrowserSnapshot>
-    close(): Promise<void>
-    navigate(url: string): Promise<BrowserSnapshot>
-    back(): Promise<void>
-    forward(): Promise<void>
-    reload(): Promise<void>
-    stop(): Promise<void>
-    resize(bounds: BrowserBounds): Promise<void>
+    open(target: ConversationTarget, url?: string): Promise<BrowserSnapshot>
+    close(target: ConversationTarget): Promise<void>
+    navigate(target: ConversationTarget, url: string): Promise<BrowserSnapshot>
+    back(target: ConversationTarget): Promise<void>
+    forward(target: ConversationTarget): Promise<void>
+    reload(target: ConversationTarget): Promise<void>
+    stop(target: ConversationTarget): Promise<void>
+    resize(target: ConversationTarget, bounds: BrowserBounds): Promise<void>
   }
   onEvent(listener: (event: AstraEvent) => void): () => void
   onRunningChange(listener: (runningConversationIds: string[]) => void): () => void
   onApproval(listener: (approval: Approval) => void): () => void
   onNotificationNavigate(listener: (target: NotificationTarget) => void): () => void
   onSnapshot(listener: (snapshot: DesktopSnapshot) => void): () => void
-  onBrowserState(listener: (state: BrowserSnapshot) => void): () => void
+  onBrowserState(listener: (event: { scope: string; state: BrowserSnapshot }) => void): () => void
   onAutomationState(listener: (state: AutomationState) => void): () => void
   onUpdateState(listener: (state: UpdateSnapshot) => void): () => void
   onVoiceState(listener: (state: VoiceInputState) => void): () => void

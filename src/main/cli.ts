@@ -90,6 +90,15 @@ export function moiCliArgs(session?: Pick<MoiSession, 'astraUrl' | 'generation'>
   return session ? ['--api-url', session.astraUrl, '--expected-auth-generation', session.generation] : []
 }
 
+export async function requireMoiCliSupport(executable: string): Promise<void> {
+  try {
+    // Help only parses arguments; it does not load credentials or send a request.
+    await runCli(executable, ['--expected-auth-generation', '00000000-0000-0000-0000-000000000000', '--help'])
+  } catch (error) {
+    throw new Error('当前 Astra CLI 无法使用 MOI 账号代际校验（--expected-auth-generation）。请升级到部署提供的配套 CLI，然后在连接设置中刷新状态。桌面与终端仍共用 astra login 的本机凭据。', { cause: error })
+  }
+}
+
 export async function refreshCredentials(executable: string, cwd: string, session?: MoiSession): Promise<void> {
   try {
     await runCli(executable, [...moiCliArgs(session), 'refresh'], cwd, 35_000)
@@ -168,7 +177,8 @@ export async function readAuth(executable: string): Promise<AuthInfo> {
 }
 
 export async function loginMoi(executable: string, deployment: string): Promise<void> {
-  const endpoint = new URL('auth/methods', deployment).href
+  await requireMoiCliSupport(executable)
+  const endpoint = new URL('auth/methods', `${moiDeploymentUrl(deployment)}/`).href
   try {
     const response = await fetch(endpoint, { redirect: 'error', signal: AbortSignal.timeout(10_000) })
     if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`)
@@ -209,7 +219,7 @@ export async function readModels(executable: string, deployment?: string): Promi
       is_active?: boolean
     }>
   }
-  return (catalog.items || []).map((item) => {
+  return (catalog.items || []).filter((item) => item.is_active !== false).map((item) => {
     const capability = item.thinking_capability || {}
     const efforts = item.supported_reasoning_efforts
       || item.supportedReasoningEfforts

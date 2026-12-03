@@ -8,6 +8,14 @@ const args = process.argv.slice(2)
 const deployment = args[0] === '--api-url' ? args.splice(0, 2)[1] : undefined
 const expectedGeneration = args[0] === '--expected-auth-generation' ? args.splice(0, 2)[1] : undefined
 const moiStatePath = process.env.ASTRA_FAKE_MOI_STATE
+if (args.includes('--help')) {
+  if (moiStatePath && JSON.parse(readFileSync(moiStatePath, 'utf8')).unsupportedGeneration) {
+    console.error("unexpected argument '--expected-auth-generation'")
+    process.exit(2)
+  }
+  console.log('Usage: astra [--expected-auth-generation <GENERATION>]')
+  process.exit(0)
+}
 const readMoi = () => moiStatePath ? JSON.parse(readFileSync(moiStatePath, 'utf8')) : { version: 1, state: 'not_configured' }
 if (args.includes('--version')) {
   console.log('astra 0.2.15-test')
@@ -161,6 +169,7 @@ function recordTurn(params) {
     permissionMode: params.permissionMode,
     automationToken: process.env.ASTRA_DESKTOP_AUTOMATION_TOKEN || '',
     collaborationSocket: process.env.ASTRA_DESKTOP_COLLABORATION_SOCKET || '',
+    developerInstructions: params.developerInstructions || '',
     recordedAt: new Date().toISOString(),
     args,
   })}\n`)

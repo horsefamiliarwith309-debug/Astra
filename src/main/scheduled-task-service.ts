@@ -381,6 +381,13 @@ export class ScheduledTaskService {
       if (scope === null || (scope && task.moiOwner !== scope.owner)) throw new Error('定时任务不属于当前 MOI 账号。')
       this.requireWorkspace(task.workspaceId)
       if (this.activeRunId) throw new Error('Another scheduled task run is already active.')
+      let busy = false
+      try {
+        busy = await this.busyChecker(task.workspaceId)
+      } catch (error) {
+        throw new Error(`Workspace availability check failed: ${errorMessage(error)}`)
+      }
+      if (busy) throw new Error('Workspace is busy; wait for the current task to finish.')
       const now = this.nowIso()
       const run = this.makeRun(task, 'manual', undefined, now, scope?.generation)
       this.reserve(run)

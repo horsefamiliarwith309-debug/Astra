@@ -1,10 +1,10 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { findExecutable, isProfileLoginError, loginMoi, readAuth, refreshCredentials, requireSupportedVersion, startThreadWithAuthRecovery } from '../src/main/cli'
+import { findExecutable, isProfileLoginError, loginMoi, moiDeploymentUrl, readAuth, readModels, refreshCredentials, requireMoiCliSupport, requireSupportedVersion, startThreadWithAuthRecovery } from '../src/main/cli'
 
 const profileError = "profile 'moi-environment-ext_account' is not logged in"
 
@@ -23,6 +23,34 @@ describe('CLI compatibility', () => {
       await expect(findExecutable()).rejects.toThrow('ASTRA_DESKTOP_BIN 指向的 Astra CLI 不可执行')
     } finally {
       vi.unstubAllEnvs()
+    }
+  })
+
+  it('filters inactive models out of the desktop picker', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'astra-model-catalog-'))
+    const executable = path.join(root, 'catalog.mjs')
+    try {
+      await writeFile(executable, `#!/usr/bin/env node\nconsole.log(JSON.stringify({ items: [${JSON.stringify({ name: 'active-model', is_active: true })}, ${JSON.stringify({ name: 'inactive-model', is_active: false })}] }))`, { mode: 0o700 })
+      await chmod(executable, 0o700)
+      await expect(readModels(executable)).resolves.toMatchObject([{ name: 'active-model', active: true }])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it.each([true, false])('checks MOI generation support without starting a task (supported=%s)', async (supported) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'astra-cli-capability-'))
+    const executable = path.join(root, 'astra.mjs')
+    try {
+      const args = ['--expected-auth-generation', '00000000-0000-0000-0000-000000000000', '--help']
+      await writeFile(executable, `#!${process.execPath}\n
+        if (JSON.stringify(process.argv.slice(2)) !== ${JSON.stringify(JSON.stringify(args))}) process.exit(20)
+        ${supported ? 'process.exit(0)' : "console.error('unexpected argument --expected-auth-generation'); process.exit(2)"}
+      `, { mode: 0o700 })
+      if (supported) await expect(requireMoiCliSupport(executable)).resolves.toBeUndefined()
+      else await expect(requireMoiCliSupport(executable)).rejects.toThrow(/升级.*配套 CLI.*共用 astra login/)
+    } finally {
+      await rm(root, { recursive: true, force: true })
     }
   })
 })
@@ -78,7 +106,7 @@ describe('MOI CLI contract', () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'astra-desktop-auth-'))
     const executable = path.join(root, 'astra')
     try {
-      await writeFile(executable, `#!${process.execPath}\n${contents}\n`, { mode: 0o700 })
+      await writeFile(executable, `#!${process.execPath}\nif (process.argv.includes('--help')) process.exit(0)\n${contents}\n`, { mode: 0o700 })
       await verify(executable)
     } finally {
       await rm(root, { recursive: true, force: true })
@@ -124,13 +152,14 @@ describe('MOI CLI contract', () => {
     })
   })
 
-  it('requires UC discovery and runs non-interactive login against the selected deployment', async () => {
+  it.each(['', '/astra', '/gateway/astra/'])('preserves deployment prefix %s during UC discovery and CLI login', async (prefix) => {
     const server = createServer()
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-    const deployment = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    const deployment = moiDeploymentUrl(`http://127.0.0.1:${(server.address() as AddressInfo).port}${prefix}`)
+    const expectedPath = `${prefix.replace(/\/$/, '')}/auth/methods`
     let discovery: unknown = {}
     server.on('request', (req, res) => {
-      if (req.url !== '/auth/methods') {
+      if (req.url !== expectedPath) {
         res.writeHead(404).end()
         return
       }

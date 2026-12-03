@@ -8,12 +8,15 @@ import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import electron from 'electron'
+import { openAppNavigation, sendSelectedMessage } from './cdp-navigation.mjs'
 
 const repo = fileURLToPath(new URL('..', import.meta.url))
 const root = await mkdtemp(path.join(os.tmpdir(), 'astra-work-cdp-'))
 const evidence = process.env.QA_EVIDENCE
 const userData = path.join(root, 'user')
 const workspace = path.join(root, 'project')
+const stateRoot = path.join(root, 'astra-state')
+const journalRoot = path.join(stateRoot, 'sessions', 'v1', 'users', 'synthetic-user', 'sessions')
 const moiState = path.join(root, 'moi-status.json')
 let ucDeclared = false
 const server = createServer((req, res) => {
@@ -25,10 +28,26 @@ const server = createServer((req, res) => {
 server.listen(0, '127.0.0.1')
 await once(server, 'listening')
 const deployment = `http://127.0.0.1:${server.address().port}`
-await Promise.all([mkdir(userData), mkdir(workspace), evidence && mkdir(evidence, { recursive: true })])
+await Promise.all([mkdir(userData), mkdir(workspace), mkdir(journalRoot, { recursive: true }), evidence && mkdir(evidence, { recursive: true })])
+const now = new Date().toISOString()
+const legacyChats = ['legacy-owned-later', 'legacy-left-unclaimed'].map((id) => ({
+  id, workspaceId: 'local-project', title: id, model: 'test-model', source: 'astra', createdAt: now, updatedAt: now,
+  sourcePath: path.join(userData, 'conversations', 'astra', `${id}.json`),
+  messages: [
+    { id: `${id}-user`, role: 'user', text: 'Synthetic legacy history', status: 'completed', tools: [], createdAt: now },
+    { id: `${id}-assistant`, role: 'assistant', text: 'Synthetic prior result', status: 'completed', tools: [], createdAt: now, usage: { input: 10, output: 5 } },
+  ],
+}))
+await mkdir(path.join(userData, 'conversations', 'astra'), { recursive: true })
+for (const chat of legacyChats) await writeFile(chat.sourcePath, JSON.stringify({ version: 1, ...chat }))
+const journalPath = path.join(journalRoot, 'imported-journal.jsonl')
+const journalContent = JSON.stringify({ type: 'turn', turn: 1, ts: now, user_input: 'Synthetic imported history', assistant_output: 'Synthetic response', model: 'test-model' }) + '\n'
+await writeFile(journalPath, journalContent)
 await writeFile(path.join(userData, 'workspace.json'), JSON.stringify({
   workspaces: [{ id: 'local-project', path: workspace, name: 'Local project', available: true }],
-  conversations: [], works: [], restrictWorkspaces: false, fileAccessGuideCompleted: true,
+  conversations: legacyChats,
+  subagents: [{ id: 'legacy-subagent', parentId: legacyChats[0].id, workspaceId: 'local-project', title: 'Synthetic subagent', messages: [], model: 'test-model', createdAt: now, updatedAt: now }],
+  works: [], restrictWorkspaces: false, fileAccessGuideCompleted: true,
   settings: { model: 'test-model', permissionMode: 'prompt', activeWorkspaceId: 'local-project', activeConversationId: null },
 }))
 await writeFile(moiState, JSON.stringify({ version: 1, state: 'not_configured', delay: 1200 }))
@@ -74,7 +93,8 @@ async function launch() {
     env: {
       ...process.env,
       ASTRA_DESKTOP_BIN: path.join(repo, 'tests', 'fixtures', 'fake-astra.mjs'),
-      ASTRA_LOCAL_STATE_ROOT: path.join(root, 'astra-state'),
+      ASTRA_LOCAL_STATE_ROOT: stateRoot,
+      CODEX_HOME: path.join(root, 'codex'),
       MOI_AUTH_DIR: path.join(root, 'moi-credentials'),
       ASTRA_FAKE_MOI_STATE: moiState,
       ASTRA_FAKE_TURN_DELAY_MS: '3000',
@@ -138,6 +158,12 @@ async function screenshot(name, width = 1440, height = 900) {
   await delay(250)
   const overflow = await evaluate('document.body.scrollWidth - window.innerWidth')
   assert(overflow <= 1, `Unexpected horizontal overflow at ${width}: ${overflow}`)
+  assert(await evaluate(`(() => {
+    const modal = document.querySelector('.astra-import-modal');
+    if (!modal) return true;
+    const bounds = modal.getBoundingClientRect();
+    return bounds.top >= 0 && bounds.bottom <= innerHeight;
+  })()`), `History dialog footer is outside the ${width}x${height} viewport`)
   if (evidence) {
     const result = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
     await writeFile(path.join(evidence, `${name}.png`), Buffer.from(result.data, 'base64'))
@@ -187,8 +213,38 @@ try {
   await waitFor('!document.querySelector(".ant-modal")')
 
   const signedIn = await evaluate('window.astraDesktop.getSnapshot()')
+  assert.equal(signedIn.conversations.length, 0, 'Unowned histories must not be silently assigned at login')
+  assert.equal(signedIn.subagents.length, 0)
+  assert.equal((await evaluate('window.astraDesktop.getUsageSummary("all")')).totals.total, 0)
+  await openAppNavigation(evaluate, waitFor, '导入 Astra 历史')
+  await waitFor('document.querySelector(".astra-import-modal")?.textContent.includes("认领旧版历史")')
+  await screenshot('moi-legacy-claim-390', 390, 844)
+  await screenshot('moi-legacy-claim-1440')
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+  await waitFor('!document.querySelector(".astra-import-modal")')
+  await openAppNavigation(evaluate, waitFor, '导入 Astra 历史')
+  await waitFor('document.querySelector(".astra-import-modal")?.textContent.includes("认领旧版历史")')
+  await evaluate(`document.querySelector('input[aria-label="选择导入 legacy-owned-later"]').click()`)
+  await waitFor('document.querySelector(".astra-import-modal")?.textContent.includes("已选 1 个")')
+  await clickButton('导入选中（1）', '.astra-import-modal')
+  await waitFor('!document.querySelector(".astra-import-modal")')
+  const claimed = await evaluate('window.astraDesktop.getSnapshot()')
+  assert.deepEqual(claimed.conversations.map(({ id }) => id), ['legacy-owned-later'])
+  assert.equal(claimed.conversations[0].moiOwner, JSON.stringify(['test-deployment', 'account-a']))
+  assert.equal(claimed.subagents.length, 1)
+  assert.equal((await evaluate('window.astraDesktop.getUsageSummary("all")')).totals.total, 15)
+  const imported = await evaluate(`window.astraDesktop.importHistory([${JSON.stringify(journalPath)}], ${signedIn.authRevision})`)
+  assert.equal(imported.imported, 1)
+  assert((await evaluate('window.astraDesktop.getSnapshot()')).conversations.some(({ id }) => id === 'imported-journal'))
+  assert((await evaluate('window.astraDesktop.listAstraHistory()')).some(({ id, status }) => id === 'legacy-left-unclaimed' && status === 'unclaimed'))
+  assert.equal(await readFile(journalPath, 'utf8'), journalContent, 'History import must not rewrite its CLI journal')
+  await stop()
+  await launch()
+  await waitFor(statusIs('signed_in'))
+  assert.deepEqual((await evaluate('window.astraDesktop.getSnapshot()')).conversations.map(({ id }) => id).sort(), ['imported-journal', 'legacy-owned-later'])
 
-  await evaluate('window.astraDesktop.sendMessage("一个旧账号任务")')
+  await sendSelectedMessage(evaluate, '一个旧账号任务')
   const busyResult = await evaluate(`window.astraDesktop.loginMoi(${JSON.stringify(deployment)}).then(() => "", (error) => error.message)`)
   assert.match(busyResult, /等待本机任务/)
   await waitFor('window.astraDesktop.getSnapshot().then((value) => value.runningConversationIds.length === 0)')
@@ -213,8 +269,26 @@ try {
   await waitFor('window.astraDesktop.getSnapshot().then((value) => value.auth.session?.subject === "account-b")')
   const switched = await evaluate('window.astraDesktop.getSnapshot()')
   assert.equal(switched.conversations.length, 0)
+  assert.equal(switched.subagents.length, 0)
+  assert.equal((await evaluate('window.astraDesktop.getUsageSummary("all")')).totals.total, 0)
+  const otherAccountHistory = await evaluate('window.astraDesktop.listAstraHistory()')
+  assert(!otherAccountHistory.some(({ id }) => ['imported-journal', 'legacy-owned-later'].includes(id)))
+  const hiddenImport = await evaluate(`window.astraDesktop.importHistory([${JSON.stringify(journalPath)}, "desktop-history:legacy-owned-later"])`)
+  assert.deepEqual(hiddenImport, { imported: 0, updated: 0 })
+  const staleImport = await evaluate(`window.astraDesktop.importHistory(["desktop-history:legacy-left-unclaimed"], ${signedIn.authRevision}).then(() => "", (error) => error.message)`)
+  assert.match(staleImport, /会话已变更/)
+  assert.equal(await readFile(journalPath, 'utf8'), journalContent)
   const stale = await evaluate(`window.astraDesktop.startWork({ goal: "stale intent", doneWhen: [] }, ${signedIn.authRevision}).then(() => "", (error) => error.message)`)
   assert.match(stale, /会话已变更/)
+
+  await updateMoi({ unsupportedGeneration: true })
+  const unsupported = await evaluate('window.astraDesktop.refreshAuth()')
+  assert.equal(unsupported.state, 'error')
+  assert.match(unsupported.summary, /升级.*配套 CLI/)
+  await screenshot('moi-cli-upgrade-required-1440')
+  await updateMoi({ unsupportedGeneration: false })
+  await evaluate('window.astraDesktop.refreshAuth()')
+  await waitFor(statusIs('signed_in'))
 
   await stop()
   await launch()
@@ -228,7 +302,7 @@ try {
   await waitFor('document.querySelector(".connection-alert")?.textContent.includes("UC revocation unavailable")')
   assert.doesNotMatch(processOutput, /fake-private-challenge/)
   assert.deepEqual(errors, [])
-  console.log('Verified MOI login UI, restart, account isolation, and local logout against CLI fixtures.')
+  console.log('Verified MOI login, explicit legacy-history claim, journal import, restart persistence, account isolation, and local logout against CLI fixtures.')
 } finally {
   await stop()
   await new Promise((resolve) => server.close(resolve))
