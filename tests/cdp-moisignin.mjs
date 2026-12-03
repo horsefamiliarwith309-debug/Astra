@@ -18,16 +18,7 @@ const workspace = path.join(root, 'project')
 const stateRoot = path.join(root, 'astra-state')
 const journalRoot = path.join(stateRoot, 'sessions', 'v1', 'users', 'synthetic-user', 'sessions')
 const moiState = path.join(root, 'moi-status.json')
-let ucDeclared = false
-const server = createServer((req, res) => {
-  if (req.url !== '/auth/methods') return res.writeHead(404).end()
-  const uc = { issuer: 'https://uc.example.test', client_id: 'astra-cli', moi_api_url: 'https://moi.example.test', scope: 'openid', resource: 'astra-api' }
-  res.setHeader('content-type', 'application/json')
-  res.end(JSON.stringify(ucDeclared ? { uc } : { methods: ['password'] }))
-})
-server.listen(0, '127.0.0.1')
-await once(server, 'listening')
-const deployment = `http://127.0.0.1:${server.address().port}`
+const deployment = 'https://astra.example.test'
 await Promise.all([mkdir(userData), mkdir(workspace), mkdir(journalRoot, { recursive: true }), evidence && mkdir(evidence, { recursive: true })])
 const now = new Date().toISOString()
 const legacyChats = ['legacy-owned-later', 'legacy-left-unclaimed'].map((id) => ({
@@ -98,6 +89,7 @@ async function launch() {
       CODEX_HOME: path.join(root, 'codex'),
       MOI_AUTH_DIR: path.join(root, 'moi-credentials'),
       ASTRA_FAKE_MOI_STATE: moiState,
+      ASTRA_FAKE_MOI_DEPLOYMENT: deployment,
       ASTRA_FAKE_TURN_DELAY_MS: '3000',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -171,16 +163,6 @@ async function screenshot(name, width = 1440, height = 900) {
   }
 }
 
-async function setValue(selector, value) {
-  await evaluate(`(() => {
-    const input = document.querySelector(${JSON.stringify(selector)});
-    if (!input) throw new Error('Input not found: ' + ${JSON.stringify(selector)});
-    const prototype = input.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-    Object.getOwnPropertyDescriptor(prototype, 'value').set.call(input, ${JSON.stringify(value)});
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  })()`)
-}
-
 async function clickButton(label, rootSelector) {
   await evaluate(`(() => {
     const root = ${rootSelector ? `document.querySelector(${JSON.stringify(rootSelector)})` : 'document'};
@@ -195,25 +177,28 @@ const updateMoi = async (patch) => writeFile(moiState, JSON.stringify({ ...JSON.
 try {
   await launch()
   await waitFor(statusIs('not_configured'))
-  await clickButton('登录 MOI', '.connection-alert')
-  await waitFor('Boolean(document.querySelector("#moi-deployment"))')
-  await setValue('#moi-deployment', deployment)
-  await screenshot('moi-login-390', 390, 844)
-  await screenshot('moi-login-1440')
-  await clickButton('登录 MOI', '.ant-modal')
-  await waitFor('document.querySelector(".ant-modal")?.textContent.includes("部署没有声明")')
-  assert.equal(JSON.parse(await readFile(moiState)).state, 'not_configured')
-  ucDeclared = true
-  await evaluate('document.querySelector("#moi-deployment").focus()')
-  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 })
-  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 })
+  await screenshot('astra-login-one-click-390', 390, 844)
+  await screenshot('astra-login-one-click-1440')
+  assert.equal(await evaluate('Boolean(document.querySelector("#moi-deployment"))'), false)
+  await evaluate(`(() => {
+    const button = [...document.querySelectorAll('.connection-alert button')].find((item) => item.textContent.includes('登录并连接'));
+    if (!button) throw new Error('One-click login button not found');
+    button.focus();
+  })()`)
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r', unmodifiedText: '\r', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 36 })
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 36 })
   await waitFor(statusIs('authorizing'))
-  await waitFor('document.querySelector(".ant-modal")?.textContent.includes("请在浏览器中完成登录")')
+  await waitFor('document.querySelector(".connection-alert")?.textContent.includes("请在浏览器中完成登录")')
+  assert.equal(await evaluate(`[...document.querySelectorAll('.connection-alert button')].find((item) => item.textContent.includes('等待授权'))?.disabled`), true)
+  const duplicate = await evaluate('window.astraDesktop.startLogin().then(() => "", (error) => error.message)')
+  assert.match(duplicate, /已有 MOI 登录操作/)
   await waitFor(statusIs('signed_in'))
   await waitFor('window.astraDesktop.getSnapshot().then((value) => value.models.length > 0)')
-  await waitFor('!document.querySelector(".ant-modal")')
+  await screenshot('astra-login-connected-390', 390, 844)
+  await screenshot('astra-login-connected-1440')
 
   const signedIn = await evaluate('window.astraDesktop.getSnapshot()')
+  assert.equal(signedIn.auth.session.generationSupported, true)
   assert.equal(signedIn.conversations.length, 0, 'Unowned histories must not be silently assigned at login')
   assert.equal(signedIn.subagents.length, 0)
   assert.equal((await evaluate('window.astraDesktop.getUsageSummary("all")')).totals.total, 0)
@@ -247,14 +232,14 @@ try {
   assert.deepEqual((await evaluate('window.astraDesktop.getSnapshot()')).conversations.map(({ id }) => id).sort(), ['imported-journal', 'legacy-owned-later'])
 
   await sendSelectedMessage(evaluate, '一个旧账号任务')
-  const busyResult = await evaluate(`window.astraDesktop.loginMoi(${JSON.stringify(deployment)}).then(() => "", (error) => error.message)`)
+  const busyResult = await evaluate('window.astraDesktop.startLogin().then(() => "", (error) => error.message)')
   assert.match(busyResult, /等待本机任务/)
   await waitFor('window.astraDesktop.getSnapshot().then((value) => value.runningConversationIds.length === 0)')
   await updateMoi({ deny: true })
   const denied = await evaluate(`(async () => {
     for (let attempt = 0; attempt < 30; attempt += 1) {
       try {
-        return await window.astraDesktop.loginMoi(${JSON.stringify(deployment)})
+        return await window.astraDesktop.startLogin()
       } catch (error) {
         if (!error.message.includes("等待本机任务")) throw error
         await new Promise((resolve) => setTimeout(resolve, 100))
@@ -267,7 +252,7 @@ try {
   assert.equal(denied.session.generation, signedIn.auth.session.generation)
 
   await updateMoi({ deny: false, nextSubject: 'account-b', revokeError: true })
-  await evaluate(`window.astraDesktop.loginMoi(${JSON.stringify(deployment)})`)
+  await evaluate('window.astraDesktop.startLogin()')
   await waitFor('window.astraDesktop.getSnapshot().then((value) => value.auth.session?.subject === "account-b")')
   const switched = await evaluate('window.astraDesktop.getSnapshot()')
   assert.equal(switched.conversations.length, 0)
@@ -285,10 +270,11 @@ try {
   assert.match(stale, /会话已变更/)
 
   await updateMoi({ unsupportedGeneration: true })
-  const unsupported = await evaluate('window.astraDesktop.refreshAuth()')
-  assert.equal(unsupported.state, 'error')
-  assert.match(unsupported.summary, /升级.*配套 CLI/)
-  await screenshot('moi-cli-upgrade-required-1440')
+  const legacyCli = await evaluate('window.astraDesktop.refreshAuth()')
+  assert.equal(legacyCli.state, 'signed_in')
+  assert.equal(legacyCli.session.generationSupported, false)
+  assert.doesNotMatch(legacyCli.summary || '', /升级.*配套 CLI/)
+  await screenshot('astra-login-legacy-cli-connected-1440')
   await updateMoi({ unsupportedGeneration: false })
   await evaluate('window.astraDesktop.refreshAuth()')
   await waitFor(statusIs('signed_in'))
@@ -308,6 +294,5 @@ try {
   console.log('Verified MOI login, explicit legacy-history claim, journal import, restart persistence, account isolation, and local logout against CLI fixtures.')
 } finally {
   await stop()
-  await new Promise((resolve) => server.close(resolve))
   await rm(root, { recursive: true, force: true })
 }
