@@ -56,18 +56,62 @@ export async function readTaskCheckpointMessage(checkpoint: TaskCheckpoint): Pro
   }
 }
 
+const missingCheckpointAnchor = '此检查点无法与恢复后的消息确认对应关系。请从备份恢复原会话，或在已恢复的消息上重新保存检查点。'
+
+export async function restoreCheckpointMessageIds(conversation: Conversation, runtimeId: string): Promise<void> {
+  const checkpoints = (conversation.checkpoints || []).filter((checkpoint) => checkpoint.conversationId === conversation.id)
+  const existingIds = new Set(conversation.messages.map((message) => message.id))
+  const anchors = new Set(checkpoints.map((checkpoint) => checkpoint.messageId))
+  const candidates = new Map<string, Set<ChatMessage>>()
+  for (const checkpoint of checkpoints) {
+    if (existingIds.has(checkpoint.messageId)
+      || (checkpoint.runtimeId && checkpoint.runtimeId !== runtimeId)) continue
+    const frozen = await readTaskCheckpointMessage(checkpoint).catch(() => null)
+    if (!frozen?.text || frozen.id !== checkpoint.messageId) continue
+    const matches = conversation.messages.filter((message) => message.role === frozen.role && message.text === frozen.text)
+    if (matches.length !== 1 || anchors.has(matches[0].id)) continue
+    const choices = candidates.get(frozen.id) || new Set<ChatMessage>()
+    choices.add(matches[0])
+    candidates.set(frozen.id, choices)
+  }
+  // Keep the original ID only when the evidence identifies one recovered message for one original ID.
+  const targetCounts = new Map<ChatMessage, number>()
+  for (const choices of candidates.values()) {
+    for (const choice of choices) targetCounts.set(choice, (targetCounts.get(choice) || 0) + 1)
+  }
+  for (const [originalId, choices] of candidates) {
+    const target = [...choices][0]
+    if (choices.size === 1 && targetCounts.get(target) === 1) target.id = originalId
+  }
+  for (const message of conversation.messages) {
+    const ids = checkpoints.filter((checkpoint) => checkpoint.messageId === message.id).map((checkpoint) => checkpoint.id)
+    if (ids.length) message.checkpointIds = ids
+  }
+}
+
+export function markMissingCheckpointAnchors(conversation: Conversation): void {
+  const ids = new Set(conversation.messages.map((message) => message.id))
+  for (const checkpoint of conversation.checkpoints || []) {
+    if (!ids.has(checkpoint.messageId)) checkpoint.unavailableReason ||= missingCheckpointAnchor
+    else if (checkpoint.unavailableReason === missingCheckpointAnchor) delete checkpoint.unavailableReason
+  }
+}
+
 export async function checkpointHistory(conversation: Conversation, checkpoint: TaskCheckpoint): Promise<ChatMessage[]> {
+  if (conversation.snapshotReadError) throw new Error(conversation.snapshotReadError)
   const index = conversation.messages.findIndex((message) => message.id === checkpoint.messageId)
-  if (index < 0) throw new Error('检查点对应的消息已不存在。')
+  if (index < 0) throw new Error(checkpoint.unavailableReason || missingCheckpointAnchor)
   const history = structuredClone(conversation.messages.slice(0, index + 1))
   const snapshot = await readTaskCheckpointMessage(checkpoint)
-  if (snapshot) history[index] = snapshot
+  if (snapshot?.id === checkpoint.messageId) history[index] = snapshot
   return history
 }
 
-export function checkpointContinuationPrompt(checkpoint: TaskCheckpoint): string {
+export function checkpointContinuationPrompt(checkpoint: TaskCheckpoint, anchorText = ''): string {
   return [
-    `请从任务检查点继续：${checkpoint.label}。`,
+    `请从任务检查点继续：${checkpoint.label}（${checkpoint.createdAt}）。`,
+    ...(anchorText.trim() ? [`检查点消息摘录：
+${anchorText.trim().slice(0, 1800)}`] : []),
     '先核对当前文件和已有结果，只继续未完成的部分；不要重复执行已经完成的工具或覆盖后续改动。',
     '如果检查点之后已有用户修改，请保留这些修改并说明冲突。',
   ].join('\n')
