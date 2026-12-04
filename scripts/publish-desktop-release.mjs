@@ -51,21 +51,29 @@ export async function validateUpdateBundle(directory, { version, commit, reposit
 export async function publishUpdateBundle({ directory, version, commit, repository }, gh = (args) => run('gh', args)) {
   const { tag } = releaseIdentity(version, `refs/tags/v${version}`)
   const files = await validateUpdateBundle(directory, { version, commit, repository })
-  // A draft may have no Git tag yet; /releases/tags/:tag then returns 404.
-  // The authenticated collection includes drafts and gives us a stable release ID.
+  // A draft may have no Git tag yet, so /releases/tags/:tag returns 404.
+  // GitHub Actions' GITHUB_TOKEN may also omit drafts from the REST collection.
+  // gh release view resolves the version directly, including its draft fallback.
   const findRelease = async () => JSON.parse(await gh([
-    'api', '--paginate', '--slurp', `repos/${repository}/releases?per_page=100`,
-  ])).flat().find((item) => item.tag_name === tag)
-  let release = await findRelease()
-  if (release && (!release.draft || release.target_commitish !== commit)) throw new Error('只允许续传同一提交的草稿 Release；已发布版本不可覆盖。')
+    'release', 'view', tag, '--repo', repository,
+    '--json', 'databaseId,isDraft,targetCommitish,assets',
+  ]))
+  const isNotFound = (error) => /HTTP 404|not found|no release found/i.test(`${error?.message || ''}\n${error?.stderr || ''}`)
+  let release
+  try {
+    release = await findRelease()
+  } catch (error) {
+    if (!isNotFound(error)) throw error
+  }
+  if (release && (!release.isDraft || release.targetCommitish !== commit)) throw new Error('只允许续传同一提交的草稿 Release；已发布版本不可覆盖。')
   if (!release) {
     await gh(['release', 'create', tag, '--repo', repository, '--target', commit, '--draft', '--title', `Astra Desktop ${version}`, '--generate-notes'])
     release = await findRelease()
   }
-  if (!release?.id || !release.draft || release.target_commitish !== commit) throw new Error('无法定位同一提交的草稿 Release，停止上传。')
+  if (!release?.databaseId || !release.isDraft || release.targetCommitish !== commit) throw new Error('无法定位同一提交的草稿 Release，停止上传。')
   await gh(['release', 'upload', tag, '--repo', repository, '--clobber', ...files.map((file) => path.join(directory, file))])
-  const uploaded = JSON.parse(await gh(['api', `repos/${repository}/releases/${release.id}`]))
-  if (!uploaded.draft || uploaded.target_commitish !== commit) throw new Error('上传期间 Release 状态或提交发生变化，停止发布。')
+  const uploaded = await findRelease()
+  if (!uploaded.isDraft || uploaded.targetCommitish !== commit) throw new Error('上传期间 Release 状态或提交发生变化，停止发布。')
   if (uploaded.assets.length !== files.length) throw new Error('远端 Release 附件数量不匹配，保留草稿。')
   for (const file of files) {
     const asset = uploaded.assets.find((item) => item.name === file)
