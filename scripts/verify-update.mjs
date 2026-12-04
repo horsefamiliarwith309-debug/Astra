@@ -222,7 +222,7 @@ async function connect(target) {
   const clickButton = async (text, selector = '.update-banner button') => {
     const buttonCenter = `(() => {
       const button = [...document.querySelectorAll(${JSON.stringify(selector)})]
-        .find((item) => item.textContent.trim() === ${JSON.stringify(text)} && !item.disabled)
+        .find((item) => item.textContent.replace(/\\s/g, '') === ${JSON.stringify(text.replace(/\s/g, ''))} && !item.disabled && item.getBoundingClientRect().width > 0)
       if (!button) return null
       const { x, y, width, height } = button.getBoundingClientRect()
       const center = { x: x + width / 2, y: y + height / 2 }
@@ -300,22 +300,49 @@ try {
   const afterAutoCheck = await client.evaluate('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.update)')
   if (requests.some((request) => request.file.endsWith('.zip'))) throw new Error('启动检查阶段发生了自动下载。')
 
-  await client.waitFor('Boolean(document.querySelector(".update-banner")?.textContent.includes("更新并重启"))', '主界面没有自动显示更新提示。')
-  await client.screenshot('update-available-1440', 1440, 900)
-  await client.screenshot('update-available-390', 390, 844)
-  const narrow = await client.evaluate(`(() => {
-    const banner = document.querySelector('.update-banner').getBoundingClientRect()
-    return { viewport: innerWidth, rootWidth: document.documentElement.scrollWidth, left: banner.left, right: banner.right }
-  })()`)
-  if (narrow.viewport !== 390 || narrow.rootWidth !== 390 || narrow.left < 0 || narrow.right > 390) throw new Error(`窄屏更新提示越界：${JSON.stringify(narrow)}`)
-  await client.screenshot('update-available-1440', 1440, 900)
-
-  await client.evaluate(`window.astraDesktop.updateSettings({ themeMode: 'dark' })`)
+  await client.waitFor('Boolean(document.querySelector(".sidebar-update-hint"))', '左下角没有显示升级提示。')
+  if (await client.evaluate('Boolean(document.querySelector(".update-banner"))')) throw new Error('正常升级提示不应占用顶部横幅。')
   const initialPids = await appPids()
   if (initialPids.length !== 1) throw new Error(`验收基线实例数量异常：${initialPids.length}`)
+  await client.screenshot('update-available-1440', 1440, 900)
+  await client.evaluate('document.querySelector(".sidebar-update-hint").focus()')
+  await client.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r', unmodifiedText: '\r', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 36 })
+  await client.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 })
+  const confirmVisible = `Boolean([...document.querySelectorAll('[role="dialog"]')].find((item) => item.getBoundingClientRect().width && item.textContent.includes("确认升级 Astra Desktop")))`
+  await client.waitFor(confirmVisible, '键盘操作没有打开升级确认。')
+  const confirmation = await client.evaluate(`Array.from(document.querySelectorAll('[role="dialog"]')).find((item) => item.getBoundingClientRect().width && item.textContent.includes("确认升级 Astra Desktop")).textContent`)
+  if (!confirmation.includes(initial.build.appVersion) || !confirmation.includes(expectedVersion)) throw new Error('确认窗口缺少当前或目标版本。')
+  await client.screenshot('update-confirm-1440', 1440, 900)
+  await client.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+  await client.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+  await client.waitFor(`!(${confirmVisible})`, 'Escape 未取消确认。')
+  await client.waitFor('document.activeElement?.classList.contains("sidebar-update-hint")', '取消后焦点没有回到升级提示。')
+  await client.screenshot('update-mobile-before-navigation', 390, 844)
+  await client.clickButton('', 'button[aria-label="打开导航"]')
+  await client.waitFor('Boolean(document.querySelector(".drawer-navigation .sidebar-update-hint")?.offsetWidth)', '窄屏导航未显示升级提示。')
+  await client.screenshot('update-available-390', 390, 844)
+  const narrow = await client.evaluate(`(() => {
+    const hint = document.querySelector('.drawer-navigation .sidebar-update-hint').getBoundingClientRect()
+    return { viewport: innerWidth, rootWidth: document.documentElement.scrollWidth, left: hint.left, right: hint.right, width: hint.width, height: hint.height }
+  })()`)
+  if (narrow.viewport !== 390 || narrow.rootWidth !== 390 || narrow.left < 0 || narrow.right > 390 || narrow.width > 90 || narrow.height > 28) throw new Error(`窄屏升级提示尺寸或边界异常：${JSON.stringify(narrow)}`)
+  await client.clickButton('升级', '.sidebar-update-hint')
+  await client.waitFor(confirmVisible, '点击没有打开确认窗口。')
+  await client.screenshot('update-confirm-390', 390, 844)
+  await client.clickButton('暂不更新', '[role="dialog"] button')
+  await client.waitFor(`!(${confirmVisible})`, '未取消升级。')
+  if (requests.some((request) => request.file.endsWith('.zip')) || (await appPids())[0] !== initialPids[0]) throw new Error('确认前或取消时发生下载或重启。')
+  await client.screenshot('update-available-1440', 1440, 900)
+  await client.evaluate(`window.astraDesktop.updateSettings({ themeMode: 'dark' })`)
+  await client.screenshot('update-available-dark-1440', 1440, 900)
+  const confirmUpdate = async () => {
+    await client.clickButton('升级', '.sidebar-update-hint')
+    await client.waitFor(confirmVisible, '未显示更新确认。')
+    await client.clickButton('确认更新并重启', '[role="dialog"] button')
+  }
   let checksumFailure
   if (scenario === 'blocked') {
-    await client.clickButton('更新并重启')
+    await confirmUpdate()
     await client.waitFor('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.update?.phase === "error")', '损坏更新包未被拒绝。')
     const state = await client.evaluate('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.update)')
     if (!state.availableVersion || state.canInstall || !state.error?.toLowerCase().includes('checksum')) {
@@ -331,7 +358,7 @@ try {
     await client.evaluate(`document.querySelector(${JSON.stringify(composer)}).focus()`)
     await client.send('Input.insertText', { text: draft })
     await client.waitFor(`document.querySelector(${JSON.stringify(composer)}).value === ${JSON.stringify(draft)}`, '未写入验收草稿。')
-    await client.clickButton('更新并重启')
+    await confirmUpdate()
     await client.waitFor(`document.body.textContent.includes('请先处理未发送的消息或附件')`, '草稿没有阻止自动重启。')
     const blockedState = await client.evaluate('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.update)')
     if (!blockedState.canInstall || (await appPids())[0] !== initialPids[0]) throw new Error('草稿阻止重启后没有保留原进程或已下载的包。')
@@ -343,7 +370,7 @@ try {
     await client.waitFor(`document.querySelector(${JSON.stringify(composer)}).value === ''`, '未清空验收草稿。')
     await client.evaluate(`window.astraDesktop.sendMessage('一键更新验收任务')`)
     await client.waitFor('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.runningConversationIds.length === 1)', '测试任务未运行。')
-    await client.clickButton('更新并重启')
+    await confirmUpdate()
     await client.waitFor(`document.body.textContent.includes('请等待本机任务和收尾操作完成后再安装更新')`, '运行中的任务没有阻止重启。')
     if ((await appPids())[0] !== initialPids[0]) throw new Error('运行中的任务被更新打断。')
     await client.waitFor('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.runningConversationIds.length === 0)', '测试任务未结束。')
@@ -352,7 +379,7 @@ try {
   }
 
   const zipRequestsBeforeClick = requests.filter((request) => request.file.endsWith('.zip')).length
-  await client.clickButton('更新并重启')
+  await confirmUpdate()
   if (scenario === 'publisher') {
     await client.waitFor('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.update?.canInstall && Boolean(snapshot.update.error))', '临时签名的更新未被正式验证策略拒绝。')
     const failed = await client.evaluate('window.astraDesktop.getSnapshot().then((snapshot) => snapshot.update.error)')
@@ -400,6 +427,8 @@ try {
       restartedVersion: restarted.build.appVersion,
       startupCheck: afterAutoCheck.phase,
       automaticDownload: false,
+      confirmationCancelledWithoutDownload: true,
+      keyboardConfirmationVerified: true,
       checksumFailure,
       verifiedDraftBlocking: scenario === 'blocked',
       verifiedRunningTaskBlocking: scenario === 'blocked',
