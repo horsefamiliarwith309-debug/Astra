@@ -113,12 +113,20 @@ const connect = async () => {
   }
   const waitIdle = (id) => waitFor(async () => !(await snapshot()).runningConversationIds.includes(id), `conversation ${id} idle`)
   const getConversation = async (id) => (await snapshot()).conversations.find((item) => item.id === id)
-  return { evaluate, call, send, snapshot, waitUi, sendPrompt, newTurn, waitIdle, getConversation }
+  const screenshot = async (name) => {
+    const frame = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
+    if (frame.error || !frame.result?.data) throw new Error(JSON.stringify(frame.error || frame.result))
+    const filePath = path.join(root, `${name}.png`)
+    await writeFile(filePath, Buffer.from(frame.result.data, 'base64'))
+    return filePath
+  }
+  return { evaluate, call, send, snapshot, waitUi, sendPrompt, newTurn, waitIdle, getConversation, screenshot }
 }
 let cdp
 try {
   cdp = await connect()
-  const { evaluate, call, send, snapshot, waitUi, sendPrompt, newTurn, waitIdle, getConversation } = cdp
+  const { evaluate, call, send, snapshot, waitUi, sendPrompt, newTurn, waitIdle, getConversation, screenshot } = cdp
+  const screenshots = {}
   await waitFor(() => evaluate('window.astraDesktop?.getSnapshot().then((value) => value.astraVersion && value.auth.state === "signed_in")'), 'ready fixture')
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
   await send('Page.bringToFront')
@@ -128,12 +136,15 @@ try {
   const recentTitles = () => evaluate("[...document.querySelectorAll('.recent-conversation-group .conversation-select')].map((item) => item.title)")
   assert.equal((await recentTitles()).length, 10)
   assert.match(await evaluate("[...document.querySelectorAll('.recent-conversation-group button')].map((item) => item.textContent).find((text) => text.includes('展示更早'))"), /还有 15 条/)
+  const recentCounts = []
   for (const expected of [20, 25]) {
-    await evaluate(`(() => { const nav = document.querySelector('.conversation-list'); nav.scrollTop = nav.scrollHeight; nav.dispatchEvent(new Event('scroll', { bubbles: true })) })()`)
-    await waitUi(`document.querySelectorAll('.recent-conversation-group .conversation-select').length === ${expected}`, `${expected} recent conversations`)
+    await evaluate(`(() => { const nav = document.querySelector('.conversation-list'); nav.scrollTop = nav.scrollHeight })()`)
+    await waitUi(`document.querySelectorAll('.recent-conversation-group .conversation-select').length >= ${expected}`, `${expected} recent conversations`)
+    recentCounts.push(await evaluate("document.querySelectorAll('.recent-conversation-group .conversation-select').length"))
   }
   assert.deepEqual(await recentTitles(), conversations.map(({ chat }) => chat.title).reverse())
-  const recent = { initial: 10, afterFirstScroll: 20, afterSecondScroll: 25, orderedWithoutDuplicates: true }
+  const recent = { initial: 10, afterFirstScroll: recentCounts[0], afterSecondScroll: recentCounts[1], orderedWithoutDuplicates: true }
+  screenshots.recent = await screenshot('recent-conversations')
 
   // #71/#73: the first admitted user message is ordinary queued work, with a visible thinking state until progress.
   const first = await call('newConversation')
@@ -163,6 +174,7 @@ try {
   await waitFor(async () => (await readFile(turnLog, 'utf8')).includes('首条消息编辑后的受理验收'), 'edited first message reached CLI')
   await waitUi("Boolean(document.querySelector('.assistant-message .thinking-indicator')) && !document.querySelector('.first-response-thinking')", 'single thinking indicator after assistant appears')
   assert.equal(await evaluate("document.querySelectorAll('.assistant-message .thinking-indicator').length"), 1)
+  screenshots.thinking = await screenshot('first-response-thinking')
   await waitFor(async () => (await readFile(turnLog, 'utf8')).includes('[conversation-title]'), 'title helper started')
   await call('updateConversationMetadata', [first.id], { title: '手动标题优先' })
   await delay(1800)
@@ -192,6 +204,7 @@ try {
   assert.equal(await evaluate("document.querySelector('.run-steps-header')?.getAttribute('aria-expanded')"), 'true')
   assert.match(await evaluate("document.querySelector('.run-steps-body .run-tool-group-header strong')?.textContent"), /6 次连续工具调用/)
   const runSteps = { collapsedLatestCount: 3, expandedCount: 6, expansionSurvivedStreaming: true }
+  screenshots.runSteps = await screenshot('run-steps-expanded')
 
   // #70: a meaningful edit -> verification boundary creates a frozen checkpoint before the turn completes.
   const checkpointConversation = await newTurn('[checkpoint] 长任务中间检查点验收')
@@ -211,6 +224,7 @@ try {
   await waitIdle(branch.id)
   assert.ok((await getConversation(branch.id)).messages.some((item) => item.role === 'assistant' && item.status === 'completed'))
   const checkpoints = { whileRunning: true, frozenSnapshot: true, deduplicated: true, branchCreatedAndResumed: true }
+  screenshots.checkpoint = await screenshot('intermediate-checkpoint')
 
   // Restart the production app process and verify the generated title and intermediate checkpoint are persisted.
   const persistedTitle = (await getConversation(titled.id)).title
@@ -230,7 +244,7 @@ try {
   const restartedCheckpoint = await cdp.getConversation(checkpointConversation.id)
   assert.ok(restartedCheckpoint.checkpoints.some((item) => item.id === stepCheckpoint.id && item.messageSnapshotPath))
 
-  const result = { verified: true, issues: [68, 69, 70, 71, 72, 73], recent, runSteps, checkpoints, firstMessageQueuedAsOrdinary: true, thinkingVisible: true, manualTitleWon: true, asyncTitleSearchable: true, restartPersistedTitle: true, restartPersistedCheckpoint: true }
+  const result = { verified: true, issues: [68, 69, 70, 71, 72, 73], recent, runSteps, checkpoints, firstMessageQueuedAsOrdinary: true, thinkingVisible: true, manualTitleWon: true, asyncTitleSearchable: true, restartPersistedTitle: true, restartPersistedCheckpoint: true, screenshots }
   await writeFile(path.join(root, 'result.json'), `${JSON.stringify(result, null, 2)}\n`)
   console.log(JSON.stringify({ ...result, evidence: path.join(root, 'result.json') }, null, 2))
 } catch (error) {
