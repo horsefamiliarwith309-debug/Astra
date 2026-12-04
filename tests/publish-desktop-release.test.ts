@@ -49,15 +49,16 @@ describe('complete GitHub update releases', () => {
   function ghFixture({ existing = false, incomplete = false, networkError = false, alteredDigest = false, resumeDraft = false } = {}) {
     const calls: string[][] = []
     let created = false
-    const release = { id: 42, tag_name: `v${version}`, draft: resumeDraft || !existing, target_commitish: commit }
+    const release = { databaseId: 42, isDraft: resumeDraft || !existing, targetCommitish: commit }
     const gh = async (args: string[]) => {
       calls.push(args)
-      if (args[0] === 'release' && args[1] === 'create') created = true
-      if (args[0] !== 'api') return ''
+      if (args[0] === 'release' && args[1] === 'create') {
+        created = true
+        return ''
+      }
+      if (args[0] !== 'release' || args[1] !== 'view') return ''
       if (networkError) throw new Error('HTTP 503')
-      if (args.includes('--paginate')) return JSON.stringify([[...(existing || resumeDraft || created ? [release] : [])]])
-      // No tag exists while draft: only lookup by release ID is valid.
-      if (args[1] !== `repos/${repository}/releases/42`) throw new Error('HTTP 404')
+      if (!existing && !resumeDraft && !created) throw new Error('HTTP 404')
       const assets = await uploadedAssets()
       if (alteredDigest) assets[0].digest = 'sha256:' + '0'.repeat(64)
       return JSON.stringify({ ...release, assets: incomplete ? assets.slice(1) : assets })
@@ -94,9 +95,9 @@ describe('complete GitHub update releases', () => {
   it('publishes only after verifying uploaded asset digests', async () => {
     const { gh, calls } = ghFixture()
     await publishUpdateBundle(options(), gh)
-    expect(calls.map((args) => args.slice(0, 2).join(' '))).toEqual(['api --paginate', 'release create', 'api --paginate', 'release upload', 'api repos/matrixorigin/astra-desktop/releases/42', 'release edit'])
+    expect(calls.map((args) => args.slice(0, 2).join(' '))).toEqual(['release view', 'release create', 'release view', 'release upload', 'release view', 'release edit'])
     expect(calls[1]).toContain('--draft')
-    expect(calls.some((args) => args.some((arg) => arg.includes('/releases/tags/')))).toBe(false)
+    expect(calls.some((args) => args[0] === 'api')).toBe(false)
     expect(calls.at(-1)).toContain('--latest')
   })
   it('leaves incomplete uploads in draft', async () => {
@@ -109,10 +110,11 @@ describe('complete GitHub update releases', () => {
     await expect(publishUpdateBundle(options(), gh)).rejects.toThrow('远端附件校验失败')
     expect(calls.some((args) => args[1] === 'edit')).toBe(false)
   })
-  it('resumes a draft from the same commit', async () => {
+  it('resumes a draft from the same commit without relying on the REST release collection', async () => {
     const { gh, calls } = ghFixture({ resumeDraft: true })
     await publishUpdateBundle(options(), gh)
     expect(calls.some((args) => args[1] === 'create')).toBe(false)
+    expect(calls.some((args) => args[0] === 'api')).toBe(false)
     expect(calls.at(-1)).toContain('--latest')
   })
   it('does not overwrite a published version or interpret a network failure as missing release', async () => {
