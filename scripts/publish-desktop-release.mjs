@@ -51,16 +51,20 @@ export async function validateUpdateBundle(directory, { version, commit, reposit
 export async function publishUpdateBundle({ directory, version, commit, repository }, gh = (args) => run('gh', args)) {
   const { tag } = releaseIdentity(version, `refs/tags/v${version}`)
   const files = await validateUpdateBundle(directory, { version, commit, repository })
-  let release
-  try {
-    release = JSON.parse(await gh(['api', `repos/${repository}/releases/tags/${tag}`]))
-  } catch (error) {
-    if (!String(error.stderr || error.message).includes('HTTP 404')) throw error
-  }
+  // A draft may have no Git tag yet; /releases/tags/:tag then returns 404.
+  // The authenticated collection includes drafts and gives us a stable release ID.
+  const findRelease = async () => JSON.parse(await gh([
+    'api', '--paginate', '--slurp', `repos/${repository}/releases?per_page=100`,
+  ])).flat().find((item) => item.tag_name === tag)
+  let release = await findRelease()
   if (release && (!release.draft || release.target_commitish !== commit)) throw new Error('只允许续传同一提交的草稿 Release；已发布版本不可覆盖。')
-  if (!release) await gh(['release', 'create', tag, '--repo', repository, '--target', commit, '--draft', '--title', `Astra Desktop ${version}`, '--generate-notes'])
+  if (!release) {
+    await gh(['release', 'create', tag, '--repo', repository, '--target', commit, '--draft', '--title', `Astra Desktop ${version}`, '--generate-notes'])
+    release = await findRelease()
+  }
+  if (!release?.id || !release.draft || release.target_commitish !== commit) throw new Error('无法定位同一提交的草稿 Release，停止上传。')
   await gh(['release', 'upload', tag, '--repo', repository, '--clobber', ...files.map((file) => path.join(directory, file))])
-  const uploaded = JSON.parse(await gh(['api', `repos/${repository}/releases/tags/${tag}`]))
+  const uploaded = JSON.parse(await gh(['api', `repos/${repository}/releases/${release.id}`]))
   if (!uploaded.draft || uploaded.target_commitish !== commit) throw new Error('上传期间 Release 状态或提交发生变化，停止发布。')
   if (uploaded.assets.length !== files.length) throw new Error('远端 Release 附件数量不匹配，保留草稿。')
   for (const file of files) {

@@ -48,19 +48,19 @@ describe('complete GitHub update releases', () => {
   }
   function ghFixture({ existing = false, incomplete = false, networkError = false, alteredDigest = false, resumeDraft = false } = {}) {
     const calls: string[][] = []
-    let reads = 0
+    let created = false
+    const release = { id: 42, tag_name: `v${version}`, draft: resumeDraft || !existing, target_commitish: commit }
     const gh = async (args: string[]) => {
       calls.push(args)
+      if (args[0] === 'release' && args[1] === 'create') created = true
       if (args[0] !== 'api') return ''
-      reads++
-      if (reads === 1) {
-        if (networkError) throw new Error('HTTP 503')
-        if (existing || resumeDraft) return JSON.stringify({ draft: resumeDraft, target_commitish: commit })
-        throw new Error('HTTP 404')
-      }
+      if (networkError) throw new Error('HTTP 503')
+      if (args.includes('--paginate')) return JSON.stringify([[...(existing || resumeDraft || created ? [release] : [])]])
+      // No tag exists while draft: only lookup by release ID is valid.
+      if (args[1] !== `repos/${repository}/releases/42`) throw new Error('HTTP 404')
       const assets = await uploadedAssets()
       if (alteredDigest) assets[0].digest = 'sha256:' + '0'.repeat(64)
-      return JSON.stringify({ draft: true, target_commitish: commit, assets: incomplete ? assets.slice(1) : assets })
+      return JSON.stringify({ ...release, assets: incomplete ? assets.slice(1) : assets })
     }
     return { gh, calls }
   }
@@ -94,8 +94,9 @@ describe('complete GitHub update releases', () => {
   it('publishes only after verifying uploaded asset digests', async () => {
     const { gh, calls } = ghFixture()
     await publishUpdateBundle(options(), gh)
-    expect(calls.map((args) => args.slice(0, 2).join(' '))).toEqual(['api repos/matrixorigin/astra-desktop/releases/tags/v0.1.8', 'release create', 'release upload', 'api repos/matrixorigin/astra-desktop/releases/tags/v0.1.8', 'release edit'])
+    expect(calls.map((args) => args.slice(0, 2).join(' '))).toEqual(['api --paginate', 'release create', 'api --paginate', 'release upload', 'api repos/matrixorigin/astra-desktop/releases/42', 'release edit'])
     expect(calls[1]).toContain('--draft')
+    expect(calls.some((args) => args.some((arg) => arg.includes('/releases/tags/')))).toBe(false)
     expect(calls.at(-1)).toContain('--latest')
   })
   it('leaves incomplete uploads in draft', async () => {
