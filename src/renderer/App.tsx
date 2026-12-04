@@ -225,6 +225,9 @@ function Sidebar({
   onSettings,
   onMoiLogin,
   onMoiLogout,
+  update,
+  updating,
+  onUpdate,
   onCollapse,
   onClose,
   onLogo,
@@ -260,6 +263,9 @@ function Sidebar({
   onSettings: () => void
   onMoiLogin: () => void
   onMoiLogout: () => void
+  update?: UpdateSnapshot
+  updating: boolean
+  onUpdate: () => void
   onCollapse: () => void
   onClose?: () => void
   onLogo: () => void
@@ -643,6 +649,24 @@ function Sidebar({
             <SettingOutlined />
           </button>
         )}
+        <div className="version-row desktop-version-row">
+          <span>Astra Desktop {snapshot.build?.appVersion || update?.currentVersion}</span>
+          {update && (update.canDownload || update.canInstall || updating) && (
+            <Tooltip title={updating ? '正在下载并准备更新' : `升级至 ${update.availableVersion}`}>
+              <Button
+                className="sidebar-update-hint"
+                type="text"
+                size="small"
+                icon={<DownloadOutlined />}
+                loading={updating}
+                aria-label={updating ? '正在升级' : `升级至 ${update.availableVersion}`}
+                onClick={onUpdate}
+              >
+                {updating ? (update.progress ? `${Math.floor(update.progress.percent)}%` : '升级中') : '升级'}
+              </Button>
+            </Tooltip>
+          )}
+        </div>
         <div className="version-row">Astra CLI {snapshot.astraVersion || '检测中'}</div>
       </div>
     </aside>
@@ -860,6 +884,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
   const submittingRef = useRef(new Set<string>())
   const [updateState, setUpdateState] = useState<UpdateSnapshot>()
   const [updateBusy, setUpdateBusy] = useState(false)
+  const [updateConfirmOpen, setUpdateConfirmOpen] = useState(false)
   const [updateActionError, setUpdateActionError] = useState('')
   const [updateRestarting, setUpdateRestarting] = useState(false)
   const updateClick = useRef(false)
@@ -1766,9 +1791,17 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
 
   const update = updateState ?? snapshot?.update
 
+  function requestUpdate() {
+    if (!update || updateClick.current || !(update.canInstall || update.canDownload)) return
+    setNavigationOpen(false)
+    setSettingsOpen(false)
+    setUpdateConfirmOpen(true)
+  }
+
   async function updateAndRestart() {
     if (!update || updateClick.current || !(update.canInstall || update.canDownload)) return
     updateClick.current = true
+    setUpdateConfirmOpen(false)
     setUpdateActionError('')
     setUpdateBusy(true)
     try {
@@ -1953,6 +1986,9 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
     onSettings: () => setSettingsOpen(true),
     onMoiLogin: startAstraLogin,
     onMoiLogout: confirmMoiLogout,
+    update,
+    updating: updateBusy,
+    onUpdate: requestUpdate,
     onCollapse: () => setConversationPanelOpen(false),
     onToggleBatch: toggleBatch,
     onSelectionChange: setSelectedIds,
@@ -1979,15 +2015,15 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
         <div className="desktop-sidebar"><Sidebar {...sidebarProps} /></div>
       </div>
       <main className="main-panel">
-        {update && (update.canDownload || update.canInstall || update.restartError || updateBusy) && (
+        {update && (updateActionError || update.error || update.restartError) && (
           <Alert
             className="update-banner"
             showIcon
             type={updateActionError || update.error || update.restartError ? 'error' : 'info'}
-            title={updateRestarting ? '正在准备更新并重启' : update.restartError ? '上次更新失败' : `Astra Desktop ${update.availableVersion} 可更新`}
+            title={updateRestarting ? '正在准备更新并重启' : update.restartError ? '上次更新失败' : update.availableVersion ? `Astra Desktop ${update.availableVersion} 可更新` : '检查更新失败'}
             description={updateActionError || update.restartError || update.error}
             action={(update.canDownload || update.canInstall || updateBusy)
-              && <Button type="primary" loading={updateBusy} onClick={() => void updateAndRestart()}>更新并重启</Button>}
+              && <Button type="primary" loading={updateBusy} onClick={requestUpdate}>更新并重启</Button>}
           />
         )}
         {view === 'scheduled' ? (
@@ -2720,6 +2756,20 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
       </Modal>
       )}
 
+      <Modal
+        title="确认升级 Astra Desktop"
+        open={updateConfirmOpen}
+        onCancel={() => setUpdateConfirmOpen(false)}
+        onOk={() => void updateAndRestart()}
+        okText="确认更新并重启"
+        cancelText="暂不更新"
+        okButtonProps={{ disabled: updateBusy || !(update?.canDownload || update?.canInstall) }}
+      >
+        <p>当前版本 {update?.currentVersion} → 新版本 {update?.availableVersion}</p>
+        <p>{update?.canInstall ? '更新包已下载，确认后将安装并重启。' : '确认后将下载更新、验证并重启应用。'}请先完成运行中的任务，保存未发送的消息和附件。</p>
+        {update?.releaseNotes && <div className="update-confirm-notes">{update.releaseNotes}</div>}
+      </Modal>
+
       <Drawer open={navigationOpen} onClose={() => setNavigationOpen(false)} placement="left" size={360} closable={false} className="navigation-drawer">
         <div className="drawer-navigation">
           <Sidebar {...sidebarProps} onClose={() => setNavigationOpen(false)} />
@@ -2796,7 +2846,7 @@ function WorkspaceApp({ resolvedMode, onAppearanceChange }: WorkspaceAppProps) {
                 updating={updateBusy}
                 actionError={updateActionError}
                 onCheck={() => window.astraDesktop.checkForUpdates()}
-                onUpdate={() => void updateAndRestart()}
+                onUpdate={requestUpdate}
               />
             )}
           </section>
